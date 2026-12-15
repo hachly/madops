@@ -50,7 +50,7 @@ test.describe('the app shell', () => {
     await menu.getByRole('link', { name: 'Opportunities' }).click();
     await expect(page.getByRole('heading', { level: 1, name: 'Opportunities' })).toBeVisible();
     await expect(menu.getByRole('link', { name: 'Opportunities' })).toHaveAttribute('aria-current', 'page');
-    await expect(page).toHaveTitle('Opportunities · madOS');
+    await expect(page).toHaveTitle('Opportunities · madOps');
     const automation = menu.locator('[data-menu-group="automation"]');
     await expect(automation.locator('button')).toHaveCount(0);
     await expect(automation.locator('a')).toHaveCount(1);

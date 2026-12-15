@@ -1,4 +1,4 @@
 # GitHub accounts covered by an organisation's signed Contributor Licence Agreement (CLA.md, Part B).
 # One account per line, as "<account>  # <organisation>". Hachly adds and removes lines when an
-# organisation emails legal@mados.ai; the CLA check reads this file from the default branch only.
+# organisation emails legal@madops.ai; the CLA check reads this file from the default branch only.
 eldaragayev  # Hachly Limited

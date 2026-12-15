@@ -559,7 +559,7 @@ describe('Settings, folded to its groups', () => {
 });
 
 describe("a Brand's look reaches every signed-in User", () => {
-  it("regression: a User on a custom Role with no right in Brands reads their Brand's look and their own menu, is refused the menu as set, and a page they open names their Brand, never madOS", async () => {
+  it("regression: a User on a custom Role with no right in Brands reads their Brand's look and their own menu, is refused the menu as set, and a page they open names their Brand, never madOps or madOS", async () => {
     const brandId = h.world.subAccount('Acme').brandId;
     const name = h.world.brands.find((b) => b.id === brandId)?.name ?? '';
     expect(name, "guard: Acme's Brand has a name of its own").not.toBe('');
@@ -577,8 +577,8 @@ describe("a Brand's look reaches every signed-in User", () => {
         menu: menu.ok ? { contacts: keys.includes('contacts'), unseen: keys.filter((k) => ['conversations', 'opportunities', 'payments', 'brands'].includes(k)) } : code(menu),
         asSet: code(asSet),
         titled: title.includes(name),
-        madOS: /madOS/i.test(`${title}\n${body}`),
-      }).toEqual({ theme: { brandId, name }, menu: { contacts: true, unseen: [] }, asSet: 'forbidden', titled: true, madOS: false });
+        ours: /madOps|madOS/i.test(`${title}\n${body}`),
+      }).toEqual({ theme: { brandId, name }, menu: { contacts: true, unseen: [] }, asSet: 'forbidden', titled: true, ours: false });
     });
   });
 });

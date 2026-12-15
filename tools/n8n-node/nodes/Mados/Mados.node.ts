@@ -277,7 +277,7 @@ const properties: INodeProperties[] = [
     noDataExpression: true,
     default: 'contact',
     options: [
-      { name: 'Any Action', value: 'action', description: 'Run any madOS action the key may call, with JSON input' },
+      { name: 'Any Action', value: 'action', description: 'Run any madOps action the key may call, with JSON input' },
       { name: 'Appointment', value: 'appointment' },
       { name: 'Contact', value: 'contact' },
       { name: 'Message', value: 'message' },
@@ -374,7 +374,7 @@ const properties: INodeProperties[] = [
     noDataExpression: true,
     displayOptions: { show: { resource: ['action'] } },
     default: 'run',
-    options: [{ name: 'Run', value: 'run', action: 'Run any madOS action' }],
+    options: [{ name: 'Run', value: 'run', action: 'Run any madOps action' }],
   },
 
   idField('contactId', 'Contact ID', 'contact', ['get', 'update', 'addTag', 'removeTag'], "The Contact's ID"),
@@ -516,7 +516,7 @@ const properties: INodeProperties[] = [
   },
 
   { displayName: 'Action Name or ID', name: 'tool', type: 'options', required: true, typeOptions: { loadOptionsMethod: 'getTools' }, default: '', displayOptions: show('action', ['run']), description: 'Any action the key may call. Choose from the list, or specify its name (such as contacts.list) using an expression.' },
-  { displayName: 'Input (JSON)', name: 'input', type: 'json', default: '{}', displayOptions: show('action', ['run']), description: "The action's input as JSON, as the madOS API docs give it" },
+  { displayName: 'Input (JSON)', name: 'input', type: 'json', default: '{}', displayOptions: show('action', ['run']), description: "The action's input as JSON, as the madOps API docs give it" },
 
   {
     displayName: 'Options',
@@ -525,14 +525,14 @@ const properties: INodeProperties[] = [
     placeholder: 'Add Option',
     default: {},
     options: [
-      { displayName: 'Approval ID', name: 'approvalId', type: 'string', default: '', description: 'Carries on with a change a person approved in madOS' },
+      { displayName: 'Approval ID', name: 'approvalId', type: 'string', default: '', description: 'Carries on with a change a person approved in madOps' },
       {
         displayName: 'Operation ID',
         name: 'operationId',
         type: 'string',
         default: '',
         description:
-          'Makes a change act once for this value: run again with the same one and madOS answers what it did the first time. Without it, retries within one execution act once. Use something unique to the event, such as the trigger\'s event ID.',
+          'Makes a change act once for this value: run again with the same one and madOps answers what it did the first time. Without it, retries within one execution act once. Use something unique to the event, such as the trigger\'s event ID.',
       },
     ],
   },
@@ -560,14 +560,14 @@ async function commands(ctx: IExecuteFunctions | ILoadOptionsFunctions, sub: Cal
 }
 
 const description: INodeTypeDescription = {
-  displayName: 'madOS',
+  displayName: 'madOps',
   name: 'mados',
   icon: 'file:mados.svg',
   group: ['transform'],
   version: 1,
   subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
-  description: 'Work with Contacts, Opportunities, messages, notes, Tasks and appointments in madOS, or run any madOS action',
-  defaults: { name: 'madOS' },
+  description: 'Work with Contacts, Opportunities, messages, notes, Tasks and appointments in madOps, or run any madOps action',
+  defaults: { name: 'madOps' },
   inputs: ['main'],
   outputs: ['main'],
   usableAsTool: true,

@@ -2,14 +2,14 @@
 
 Effective 28 November 2026. Updated 1 December 2026.
 
-This agreement forms part of our terms of service. It applies whenever Hachly Limited processes personal data for you in the madOS hosted service. It is written to meet Article 28 of the UK GDPR and the EU GDPR.
+This agreement forms part of our terms of service. It applies whenever Hachly Limited processes personal data for you in the madOps™ (formerly madOS) hosted service. It is written to meet Article 28 of the UK GDPR and the EU GDPR.
 
 ## 1. Words used here
 
 - **"We", "us"**: Hachly Limited, as described in our terms of service.
 - **"You"**: the business that holds the Account.
 - **"Data protection law"**: the UK GDPR and the Data Protection Act 2018, the EU GDPR, and any other privacy law that applies to the processing, including the US state laws in section 15.
-- **"Customer Personal Data"**: personal data that you, your Sub-accounts or people acting for you put in or collect through madOS, which we process for you.
+- **"Customer Personal Data"**: personal data that you, your Sub-accounts or people acting for you put in or collect through madOps, which we process for you.
 - **"Sub-processor"**: a provider we engage that processes Customer Personal Data.
 - **"Breach"**: a breach of security that leads to the accidental or unlawful destruction, loss, change, disclosure of, or access to, Customer Personal Data.
 - **"EU SCCs"**: the standard contractual clauses approved by the European Commission in Implementing Decision (EU) 2021/914.
@@ -19,9 +19,9 @@ Words such as controller, processor, data subject and processing have the meanin
 
 ## 2. Roles
 
-2.1. **Two ways madOS is used.** Our customers use madOS in one of two ways. This agreement supports both, and one Account can use both, Sub-account by Sub-account.
+2.1. **Two ways madOps is used.** Our customers use madOps in one of two ways. This agreement supports both, and one Account can use both, Sub-account by Sub-account.
 
-- **You decide.** You use madOS for your own business, or you are an agency that uses client data for its own purposes. You are the controller. We are your processor.
+- **You decide.** You use madOps for your own business, or you are an agency that uses client data for its own purposes. You are the controller. We are your processor.
 - **You act for a client.** You are an agency that runs a Sub-account for a client. Usually the client is the controller, you are its processor, and we are your sub-processor.
 
 2.2. **When you act for a client,** you confirm that:
@@ -41,7 +41,7 @@ Any instruction from your client reaches us through you. You remain responsible 
 3.1. **We act only on your documented instructions.** Your instructions are:
 
 - this agreement and our terms of service;
-- how you set up and use madOS, including your settings, workflows, Live AI agents, Apps, API calls and the Channels you connect;
+- how you set up and use madOps, including your settings, workflows, Live AI agents, Apps, API calls and the Channels you connect;
 - any other written instruction that we agree to.
 
 This includes instructions about transfers to other countries.
@@ -62,7 +62,7 @@ Everyone we allow to process Customer Personal Data is bound by a duty of confid
 
 5.2. **Updates.** We may change our measures over time, as long as the overall level of protection does not go down.
 
-5.3. **Your part.** You are responsible for how you set up and use madOS. That includes your Users' Roles, Grants and keys, requiring passkeys or a second factor for your Users, your retention choices, and keeping your own sign-in details safe.
+5.3. **Your part.** You are responsible for how you set up and use madOps. That includes your Users' Roles, Grants and keys, requiring passkeys or a second factor for your Users, your retention choices, and keeping your own sign-in details safe.
 
 ## 6. Sub-processors
 
@@ -70,7 +70,7 @@ Everyone we allow to process Customer Personal Data is bound by a duty of confid
 
 6.2. **Notice of changes.** We will tell you about a new or replacement sub-processor at least 30 days before it processes Customer Personal Data. We will tell your Owners by email and update the list.
 
-6.3. **Objections.** You may object within those 30 days, on reasonable grounds relating to data protection, by writing to privacy@mados.ai. We will then work with you in good faith on a solution, such as not using that sub-processor for your data. If we cannot agree one, you may end the affected part of the service. We will refund any prepaid Plan fees for the period after it ends.
+6.3. **Objections.** You may object within those 30 days, on reasonable grounds relating to data protection, by writing to privacy@madops.ai. We will then work with you in good faith on a solution, such as not using that sub-processor for your data. If we cannot agree one, you may end the affected part of the service. We will refund any prepaid Plan fees for the period after it ends.
 
 6.4. **Urgent changes.** If we must replace a sub-processor at short notice to keep the service running or secure, we will tell you as soon as we can, and your right to object still applies.
 
@@ -89,7 +89,7 @@ Everyone we allow to process Customer Personal Data is bound by a duty of confid
 
 ## 8. Requests from data subjects
 
-8.1. **Tools in the app.** madOS gives you tools to find, correct, export and erase a person's data. An erasure reaches every copy we hold, including the Activity log's past values, search, caches and reports. Backup copies expire on their schedule instead of being edited (see section 11).
+8.1. **Tools in the app.** madOps gives you tools to find, correct, export and erase a person's data. An erasure reaches every copy we hold, including the Activity log's past values, search, caches and reports. Backup copies expire on their schedule instead of being edited (see section 11).
 
 8.2. **Requests sent to us.** If a person sends us a request about Customer Personal Data, we will pass it to you without undue delay. We will not answer it ourselves, except to tell the person we have passed it on, unless you ask us to.
 
@@ -128,7 +128,7 @@ If we do not know everything at once, we will send the rest in stages, without u
 
 ## 11. Deletion and return
 
-11.1. **During the agreement.** You can export Customer Personal Data at any time with the tools in madOS, and delete it at any time.
+11.1. **During the agreement.** You can export Customer Personal Data at any time with the tools in madOps, and delete it at any time.
 
 11.2. **When the agreement ends.** After your Account closes, an Owner can reopen it for 30 days, including to export. When that period ends, we delete Customer Personal Data from our live systems within 30 days.
 
@@ -211,9 +211,9 @@ Each party's liability under this agreement is subject to the limits in our term
 
 ## Annex 1: Details of the processing
 
-**Parties.** You, as the controller or processor (section 2), contactable at your Owners' email addresses. Us, as processor or sub-processor, contactable at privacy@mados.ai.
+**Parties.** You, as the controller or processor (section 2), contactable at your Owners' email addresses. Us, as processor or sub-processor, contactable at privacy@madops.ai.
 
-**Subject matter and duration.** Providing the madOS hosted service, for as long as the terms of service last and until deletion under section 11.
+**Subject matter and duration.** Providing the madOps hosted service, for as long as the terms of service last and until deletion under section 11.
 
 **Nature of the processing.** Collecting, storing, organising, searching, analysing, sending, receiving, recording, transcribing, transforming with AI, backing up and deleting data, as the service's features require.
 
@@ -233,7 +233,7 @@ Each party's liability under this agreement is subject to the limits in our term
 - website and email activity, such as page visits, opens and clicks, where you turn tracking on;
 - prompts, inputs and outputs of AI features.
 
-**Special categories.** madOS is not designed for special category data. Upload it only if you need it and have a legal basis. Do not upload protected health information under the US HIPAA rules unless HIPAA mode has been turned on for your Account in writing.
+**Special categories.** madOps is not designed for special category data. Upload it only if you need it and have a legal basis. Do not upload protected health information under the US HIPAA rules unless HIPAA mode has been turned on for your Account in writing.
 
 **How often.** Continuously, while you use the service.
 
@@ -272,7 +272,7 @@ Each party's liability under this agreement is subject to the limits in our term
 
 **How we build.** Dependencies are pinned and checked. Changes to sign-in, money and the staff console get a second review. Automated tests check that one customer cannot reach another's data, and that agents resist instructions hidden in content.
 
-**Incidents.** We follow a written procedure to find, contain and report incidents. Anyone can report a vulnerability to security@mados.ai.
+**Incidents.** We follow a written procedure to find, contain and report incidents. Anyone can report a vulnerability to security@madops.ai.
 
 **Physical security.** Our hosting provider secures its data centres and holds independent certifications for them.
 

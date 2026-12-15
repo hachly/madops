@@ -2,7 +2,7 @@
   "name": "n8n-nodes-mados",
   "version": "0.1.0",
   "private": true,
-  "description": "n8n nodes for madOS: act on Contacts, Opportunities, messages, notes, Tasks and appointments, run any madOS action, and start workflows from madOS events.",
+  "description": "n8n nodes for madOps: act on Contacts, Opportunities, messages, notes, Tasks and appointments, run any madOps action, and start workflows from madOps events.",
   "license": "MIT",
   "keywords": [
     "n8n-community-node-package",
@@ -35,6 +35,6 @@
     "eslint": "catalog:",
     "typescript": "catalog:"
   },
-  "homepage": "https://mados.ai",
+  "homepage": "https://madops.ai",
   "author": "Hachly Limited"
 }

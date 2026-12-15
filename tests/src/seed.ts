@@ -95,7 +95,7 @@ export function signInConfirmation(migrator: pg.Pool): ReturnType<typeof signInR
     return rows[0]?.seeded === true ? null : recipient(ask);
   };
 }
-export const INSTALL_ACCOUNT = 'madOS';
+export const INSTALL_ACCOUNT = 'madOps';
 
 export async function seedInstall(q: (text: string, values: unknown[]) => Promise<unknown>): Promise<void> {
   const account = newId();

@@ -95,7 +95,7 @@ export default {
     expect.ok(CHECKS.some((c) => message.toLowerCase().includes(c)), `the error names the failed check: ${message}`);
     const after = await brandNamed(h, expect, 'Bay');
     expect.equal({ neutral: after?.email.neutral, fromName: after?.email.fromName }, { neutral: true, fromName: 'Bay' }, "Bay's email still comes from the neutral domain under Bay's name");
-    expect.ok(after?.email.domain !== 'mail.bay.example' && !/mados/i.test(after?.email.domain ?? ''), 'and the neutral domain shows nothing of ours');
+    expect.ok(after?.email.domain !== 'mail.bay.example' && !/mados|madops/i.test(after?.email.domain ?? ''), 'and the neutral domain shows nothing of ours');
   },
   'brands.email-domain.ac4': async ({ h, expect }) => {
     const b = await bay(h, expect);

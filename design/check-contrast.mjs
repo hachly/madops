@@ -160,7 +160,7 @@ const pad = (s, n) => String(s).padEnd(n);
 let checked = 0;
 const failures = [];
 
-console.log('madOS contrast check, WCAG 2.2: text 4.5:1, large text and meaningful marks 3:1\n');
+console.log('madOps contrast check, WCAG 2.2: text 4.5:1, large text and meaningful marks 3:1\n');
 
 try {
   for (const theme of THEMES) {

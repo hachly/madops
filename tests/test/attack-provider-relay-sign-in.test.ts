@@ -286,7 +286,7 @@ describe('a connection at the relay', () => {
   });
 });
 
-describe("madOS's own link and return, as apps/api composes a Channel through a relay", () => {
+describe("madOps's own link and return, as apps/api composes a Channel through a relay", () => {
   const HOOKS = 'https://hooks.install-a.example';
   const BRAND = 'https://app.acme-agency.example';
   function composed(w: ReturnType<typeof world>, channel: string) {

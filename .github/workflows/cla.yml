@@ -50,7 +50,7 @@ jobs:
             [Contributor Licence Agreement](${{ github.server_url }}/${{ github.repository }}/blob/${{ github.event.repository.default_branch }}/CLA.md) once:
             you keep the copyright in your work and give Hachly Limited a licence to use and relicense it.
             To sign, comment on this pull request with exactly the sentence below.
-            If your company has signed Part B for you, ask it to tell legal@mados.ai to add your account.
+            If your company has signed Part B for you, ask it to tell legal@madops.ai to add your account.
           custom-allsigned-prcomment: Every author of this pull request has signed the Contributor Licence Agreement.
           signed-commit-message: "$contributorName signed the Contributor Licence Agreement in #$pullRequestNo"
           create-file-commit-message: The Contributor Licence Agreement's signatures

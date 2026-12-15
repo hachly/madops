@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { productName } from '@mados/shared';
 import { connectionMark, connectionStyles } from './connection-page.ts';
 
 const STATE_MS = 60 * 60_000;
@@ -183,14 +184,15 @@ export function signInPage(options: SignInPageOptions): Response {
   const heading = options.heading === undefined ? null : escapeHtml(options.heading);
   const workspace = heading && origin ? `<dl><dt>Workspace</dt><dd>${escapeHtml(new URL(origin).host)}</dd></dl>` : '';
   const who = options.confirm?.recipient;
+  const product = escapeHtml(who?.product ?? productName());
   const named = who ? `<dl>${[['Sub-account', who.subAccount], ['Account', who.account], ['Started by', who.user ?? 'Not named'], ['Goes back to', origin === null ? 'Shown on this page, to copy' : new URL(origin).host]].map(([t, d]) => `<dt>${escapeHtml(t ?? '')}</dt><dd>${escapeHtml(d ?? '')}</dd>`).join('')}</dl>` : workspace;
   const fields = Object.entries(options.confirm?.fields ?? {}).map(([n, v]) => `<input type="hidden" name="${escapeHtml(n)}" value="${escapeHtml(v)}">`).join('');
   const form = fields === '' ? '' : `<form method="get">${fields}<button name="answer" value="connect">Connect</button> <button name="answer" value="cancel">Cancel</button></form>`;
   const content = heading === null
     ? `${options.run ? said : ''}${body}<div id="copy"></div>`
-    : `<main><header><img src="${connectionMark}" alt="" width="32" height="32">${escapeHtml(who?.product ?? 'madOS')}</header><section><h1>${heading}</h1>${said}${lostBlock}${named}${form}${options.run?.body ?? shown}<div id="copy"></div></section></main>`;
+    : `<main><header><img src="${connectionMark}" alt="" width="32" height="32">${product}</header><section><h1>${heading}</h1>${said}${lostBlock}${named}${form}${options.run?.body ?? shown}<div id="copy"></div></section></main>`;
   const style = heading === null ? 'body{font-family:system-ui,sans-serif;max-width:40rem;margin:3rem auto;padding:0 1rem}' : connectionStyles;
-  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading === null ? 'Sign-in' : heading + ' · madOS'}</title><style>${style}</style></head><body>${content}${script}</body></html>`;
+  const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${heading === null ? 'Sign-in' : `${heading} · ${product}`}</title><style>${style}</style></head><body>${content}${script}</body></html>`;
   return new Response(html, {
     status,
     headers: {

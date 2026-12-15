@@ -1,4 +1,4 @@
-# madOS
+# madOps
 
 Every UI action is also an agent tool (API, MCP, CLI). Modules call each other only through tools and reach
 tenant data only through `withTenant(ctx, fn)` (`@mados/db`). Each Brand's product name is configured.

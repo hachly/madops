@@ -92,6 +92,13 @@
       "when": 1798100200000,
       "tag": "0013_retire_deleted_brand_hosts",
       "breakpoints": false
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798100300000,
+      "tag": "0014_install_named_madops",
+      "breakpoints": false
     }
   ]
 }

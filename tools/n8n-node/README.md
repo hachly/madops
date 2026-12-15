@@ -1,10 +1,10 @@
 # n8n-nodes-mados
 
-n8n nodes for madOS. **madOS** acts on Contacts, Opportunities, messages, notes, Tasks and
-appointments, and **Any Action** runs anything else madOS can do. **madOS Trigger** starts a
-workflow when something happens in madOS.
+n8n nodes for madOps. **madOps** acts on Contacts, Opportunities, messages, notes, Tasks and
+appointments, and **Any Action** runs anything else madOps can do. **madOps Trigger** starts a
+workflow when something happens in madOps.
 
-Each node calls the madOS API with an API key, as the `mados` CLI does: the same tools, rights,
+Each node calls the madOps API with an API key, as the `mados` CLI does: the same tools, rights,
 operation ids and Activity log.
 
 ## Install
@@ -12,7 +12,7 @@ operation ids and Activity log.
 ### From n8n's Community Nodes (self-hosted n8n)
 
 In n8n, go to **Settings, Community Nodes, Install**. Enter `n8n-nodes-mados`, agree to the
-notice, then choose **Install**. The nodes appear under "madOS" in the nodes panel.
+notice, then choose **Install**. The nodes appear under "madOps" in the nodes panel.
 
 ### Manual install (self-hosted n8n)
 
@@ -38,15 +38,15 @@ cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-mados-<version>.tgz
 
 Restart n8n.
 
-## Credentials: madOS API
+## Credentials: madOps API
 
 | Field | What to enter |
 |---|---|
-| App Address | The address you open madOS at, such as `https://app.youragency.com`. For a self-hosted madOS, your server's address. It must be `https://` (`http://` only for `localhost`). |
-| API Key | A key made in madOS under **Settings, API keys** (`psk_...`). |
+| App Address | The address you open madOps at, such as `https://app.youragency.com`. For a self-hosted madOps, your server's address. It must be `https://` (`http://` only for `localhost`). |
+| API Key | A key made in madOps under **Settings, API keys** (`psk_...`). |
 | Sub-account ID | Only for a key that reaches several Sub-accounts: the one its calls act in unless a node names another. Leave it empty for a key made for one Sub-account, or for a master key. |
 
-**Test** reads who the key is (`session.get`). Only the madOS nodes send the key, and only to the
+**Test** reads who the key is (`session.get`). Only the madOps nodes send the key, and only to the
 App Address. The key acts with the rights and Sub-accounts given to it:
 
 - Each operation needs the matching right, such as create in Contacts or send in Conversations.
@@ -55,12 +55,12 @@ App Address. The key acts with the rights and Sub-accounts given to it:
 - A master key lists every Sub-account in the nodes' Sub-account field. Any other key acts in its
   own Sub-account or the one the credential names.
 
-## The madOS node
+## The madOps node
 
 Every node has a **Sub-account** field. It defaults to the credential's Sub-account, or the
 key's own.
 
-| Resource | Operation | madOS tool |
+| Resource | Operation | madOps tool |
 |---|---|---|
 | Contact | Create | `contacts.create` |
 | Contact | Create or Update (by email or phone) | `contacts.upsert` |
@@ -77,7 +77,7 @@ key's own.
 | Appointment | Book, Get, Get Many | `calendars.bookings.create`, `.get`, `.list` |
 | Any Action | Run | any tool the key may call |
 
-Pipelines, stages, Users, Calendars and Sub-accounts are loaded from madOS into the dropdowns.
+Pipelines, stages, Users, Calendars and Sub-accounts are loaded from madOps into the dropdowns.
 Each node's output is the tool's answer. A list gives one item per Contact or appointment.
 
 Notes on some operations:
@@ -91,32 +91,32 @@ Notes on some operations:
   are days in the workflow's time zone.
 - **Task Update**: Assignees and Related Record IDs replace the whole list. Add one of them
   empty to remove every assignee or link.
-- **Any Action**: choose a tool and give its input as JSON, as the madOS API docs describe it.
+- **Any Action**: choose a tool and give its input as JSON, as the madOps API docs describe it.
   The list holds only what the key may call. A read is sent as a GET and a change as a POST, as
   the tool says.
 
 ### Operation ids: a retry acts once
 
-Every change carries an operation id (`Operation-Id`). madOS answers a repeat of that id with
+Every change carries an operation id (`Operation-Id`). madOps answers a repeat of that id with
 what it did the first time, and does nothing again.
 
 - By default the id is made from the execution, the node, its run and the item. When n8n retries
   a failed step (**Retry On Fail**), or you retry a failed execution from its list, the step reuses
   its ids, so a Contact added before the failure is not added twice. The first execution's id is
-  kept in the execution's custom data (`madosFirstExecution`) for this. madOS keeps an operation
+  kept in the execution's custom data (`madosFirstExecution`) for this. madOps keeps an operation
   id's answer for 24 hours.
 - An AI agent that uses the node as a tool runs it anew for each call: give it an Operation ID
   when a retried call must act once.
 - **Options, Operation ID** sets it yourself, for repeats across executions. A good choice is
   something unique to what started the workflow, such as the trigger's event id
-  (`{{ $('madOS Trigger').item.json.id }}`). Two nodes given the same value don't clash.
-- **Options, Approval ID** carries on with a change that a person had to approve in madOS.
+  (`{{ $('madOps Trigger').item.json.id }}`). Two nodes given the same value don't clash.
+- **Options, Approval ID** carries on with a change that a person had to approve in madOps.
 
-## The madOS Trigger
+## The madOps Trigger
 
 Choose the events and, if the key reaches several Sub-accounts, the Sub-account.
 
-madOS delivers only to an `https://` address that it can reach. n8n gives the trigger its
+madOps delivers only to an `https://` address that it can reach. n8n gives the trigger its
 public address from its `WEBHOOK_URL` setting, which n8n Cloud sets for you. Set it on a
 self-hosted n8n, such as `WEBHOOK_URL=https://n8n.youragency.com/`.
 
@@ -127,7 +127,7 @@ address. The address carries a mark of its n8n, workflow and node (`?madosOwner=
 copy of the workflow, on this n8n or another, never touches the original's subscription. Changing the events or the Sub-account makes a new subscription the next time the
 workflow is activated. Only the key that made a subscription can delete it, so deactivate the
 workflow before you put another key in its credential. Its old subscription otherwise stays in
-madOS under **Settings, Webhooks** until the old key deletes it or you delete it there.
+madOps under **Settings, Webhooks** until the old key deletes it or you delete it there.
 
 | Event | Needs view in |
 |---|---|
@@ -139,14 +139,14 @@ madOS under **Settings, Webhooks** until the old key deletes it or you delete it
 | `invoice.paid`, `payment.received` | Payments |
 | `form.submitted` | Sites |
 
-Every delivery must carry madOS's signature under that secret, or it is answered 401 and starts
+Every delivery must carry madOps's signature under that secret, or it is answered 401 and starts
 nothing:
 
 - `webhook-signature` holds `v1,` and the base64 HMAC-SHA256 of
   `<webhook-id>.<webhook-timestamp>.<body>`.
 - `webhook-timestamp` must be within 5 minutes of now.
 
-The workflow gets the event as madOS sends it:
+The workflow gets the event as madOps sends it:
 
 ```json
 {
@@ -159,7 +159,7 @@ The workflow gets the event as madOS sends it:
 }
 ```
 
-`data` holds only what the key may see. madOS tries a failed delivery again for 24 hours with the
+`data` holds only what the key may see. madOps tries a failed delivery again for 24 hours with the
 same event `id`, so use the `id` to drop a repeat.
 
 ## Development

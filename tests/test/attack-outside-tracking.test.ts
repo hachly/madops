@@ -432,7 +432,7 @@ describe('white label', () => {
     const body = await script.text();
     const key = /data-site-key="([^"]+)"/.exec(read.code)?.[1] ?? '';
     const api = await (await h.fetch(`${new URL(src).origin}/_ps/api?key=${encodeURIComponent(key)}`, { method: 'GET', headers: {} })).text();
-    const named = (text: string) => (/mados/i.exec(text) === null ? 'none' : text.slice(Math.max(0, (/mados/i.exec(text)?.index ?? 0) - 60), (/mados/i.exec(text)?.index ?? 0) + 60));
+    const named = (text: string) => (/mados|madops/i.exec(text) === null ? 'none' : text.slice(Math.max(0, (/mados|madops/i.exec(text)?.index ?? 0) - 60), (/mados|madops/i.exec(text)?.index ?? 0) + 60));
     expect({
       brandHost: brandHosts.includes(new URL(src).host),
       sitesDomain: new URL(src).host.endsWith('web.mados.localhost'),

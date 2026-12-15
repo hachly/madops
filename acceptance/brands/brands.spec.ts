@@ -26,7 +26,7 @@ export default {
       expect.equal(made.colours.primary.toLowerCase(), BAY_COLOURS.primary, 'with its colours');
       expect.ok(made.logoUrl !== null && made.faviconUrl !== null, 'with its logo and favicon');
       for (const shown of [made.appHost, made.logoUrl ?? '', made.faviconUrl ?? '']) {
-        expect.ok(!/mados/i.test(shown), `nothing of ours shows on its app host: ${shown}`);
+        expect.ok(!/mados|madops/i.test(shown), `nothing of ours shows on its app host: ${shown}`);
       }
       await loggedBy(h, expect, made.id, OWNER, 'creating Bay');
       const look = { name: 'Bay', logoUrl: made.logoUrl, faviconUrl: made.faviconUrl, primary: BAY_COLOURS.primary };

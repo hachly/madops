@@ -154,6 +154,6 @@ export default {
     const docs = await done(expect, account(h, OWNER), P.ApiDocsGet, {}, "opening the API docs on Harbor's host");
     expect.equal(docs.brandName, 'Harbor Digital', "the docs use Harbor's Brand");
     expect.equal(docs.host, h.world.brand('Harbor Digital').host, "on Harbor's app host");
-    expect.ok(!/mados/i.test(JSON.stringify(docs)), 'and never ours');
+    expect.ok(!/mados|madops/i.test(JSON.stringify(docs)), 'and never ours');
   },
 } satisfies Bindings;

@@ -4,6 +4,7 @@
 
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { decodeJwt } from 'jose';
+import { productName } from '@mados/shared';
 import { FRONT_ACCESS_PREFIX } from '../authenticate.ts';
 import type { Pool } from 'pg';
 import { MCP_CALLBACK_PATH, MCP_REGISTER_PATH, metadataAddress, plainName, redirectMatches, redirectsOf, type McpClients } from './mcp-clients.ts';
@@ -218,12 +219,12 @@ button{margin-top:16px;width:100%;padding:9px 12px;font:inherit;font-weight:600;
     return page(
       error === null ? 200 : 400,
       'Connect an assistant',
-      `<h1>Connect ${escape(who.name)} to madOS</h1><p>Enter your workspace address. You sign in there and choose what the assistant may use.</p>
+      `<h1>Connect ${escape(who.name)} to ${escape(productName())}</h1><p>Enter your workspace address. You sign in there and choose what the assistant may use.</p>
 <form method="post" action="/oauth/mcp/workspace"><input type="hidden" name="request" value="${escape(row.id)}"><input type="hidden" name="form" value="${escape(formToken(row.id, browser))}">
 <label for="workspace">Workspace address</label><input id="workspace" name="workspace" autocomplete="url" autocapitalize="none" spellcheck="false" required maxlength="253" placeholder="youragency.${escape(options.neutralDomain ?? 'example.com')}" value="${escape(workspace)}">
 ${error === null ? '' : `<p class="error">${escape(error)}</p>`}<button type="submit">Continue</button></form>
 ${options.signupHost ? `<p>No workspace yet? <a href="https://${escape(options.signupHost)}/sign-up?plan=free&amp;connect=${escape(row.id)}">Create a free one</a>. ${options.appHost ? `Signed up with Google? <a href="https://${escape(options.appHost)}/sign-in/social?provider=google&amp;connect=${escape(row.id)}">Continue with Google</a>.` : ''}</p>` : ''}
-<p class="small">${escape(who.domain === null ? `${who.name} named itself; madOS has not checked it.` : `From ${who.domain}.`)} It returns to ${escape(returnsTo)}.</p>`,
+<p class="small">${escape(who.domain === null ? `${who.name} named itself; ${productName()} has not checked it.` : `From ${who.domain}.`)} It returns to ${escape(returnsTo)}.</p>`,
       setCookies,
     );
   }

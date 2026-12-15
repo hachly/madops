@@ -2,7 +2,7 @@
 
 Effective 28 November 2026. Updated 1 December 2026.
 
-These terms are the agreement between Hachly Limited and the business that opens an Account on madOS, the hosted service at mados.ai. Please read them. They are written in plain English on purpose.
+These terms are the agreement between Hachly Limited and the business that opens an Account on madOps™ (formerly madOS), the hosted service at madops.ai. Please read them. They are written in plain English on purpose.
 
 ## 1. The agreement
 
@@ -10,11 +10,11 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 1.2. **Who you are.** "You" means the business that opens the Account. The person who accepts these terms confirms that they may bind that business.
 
-1.3. **Businesses only.** madOS is for business use. By accepting, you confirm you are acting for a business, trade or profession, not as a consumer.
+1.3. **Businesses only.** madOps is for business use. By accepting, you confirm you are acting for a business, trade or profession, not as a consumer.
 
 1.4. **What makes up the agreement.** These terms, our [acceptable use policy](acceptable-use-policy.md) and our [data processing agreement](data-processing-agreement.md) form one agreement. Our [privacy policy](privacy-policy.md) explains how we handle personal data as a controller. If they conflict, this order wins: the data processing agreement (for personal data), then these terms, then the acceptable use policy.
 
-1.5. **The software and the service are different things.** The madOS software is open source under the GNU Affero General Public License. These terms cover only our hosted service. Nothing here limits your rights under that licence. If you run your own copy, these terms do not apply to it.
+1.5. **The software and the service are different things.** The madOps software is open source under the GNU Affero General Public License. These terms cover only our hosted service. Nothing here limits your rights under that licence. If you run your own copy, these terms do not apply to it.
 
 ## 2. Your Account
 
@@ -24,7 +24,7 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 2.3. **You are responsible for everything done under your Account.** That includes what your Users, Sub-accounts, Apps, keys, Connected assistants, Live AI agents, workflows and Routines do. Set Grants, Roles and spending caps with care.
 
-2.4. **Tell us about misuse.** If you think someone has got into your Account, change the sign-in details and write to security@mados.ai at once.
+2.4. **Tell us about misuse.** If you think someone has got into your Account, change the sign-in details and write to security@madops.ai at once.
 
 2.5. **Verification.** We may ask you to verify your business or identity, in proportion to the risk, before some features work. Examples are sending texts, buying numbers, raising limits and large top-ups.
 
@@ -60,9 +60,9 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 4.1. **What the Wallet is for.** Usage is paid from a prepaid Wallet. Usage includes texts, emails, phone numbers, call minutes, AI and other metered features.
 
-4.2. **Phone and messaging prices.** When you use madOS to send or receive texts or calls, rent a phone number or register for US A2P 10DLC, we charge your Wallet our carrier's applicable rate plus our margin. Rates depend on the service, country, carrier, direction and number type. US A2P charges include one-time brand, campaign and vetting fees and recurring campaign fees. Carrier and regulatory charges are added only where the rate does not already include them, and telecom taxes where they apply. We use the rate in effect when the message or call takes place, when a registration fee is incurred, or when a new rental or campaign billing period begins. Topping up buys Wallet credit. It does not fix the price of future use.
+4.2. **Phone and messaging prices.** When you use madOps to send or receive texts or calls, rent a phone number or register for US A2P 10DLC, we charge your Wallet our carrier's applicable rate plus our margin. Rates depend on the service, country, carrier, direction and number type. US A2P charges include one-time brand, campaign and vetting fees and recurring campaign fees. Carrier and regulatory charges are added only where the rate does not already include them, and telecom taxes where they apply. We use the rate in effect when the message or call takes place, when a registration fee is incurred, or when a new rental or campaign billing period begins. Topping up buys Wallet credit. It does not fix the price of future use.
 
-4.3. **Other usage, and changes to prices.** Other metered features, such as email and AI, are charged at the prices on our published price list at the time of use. When our carrier changes an underlying rate, or a carrier, registry or regulator adds, changes or removes a fee, we update the affected madOS rate automatically, and the new rate applies from when it takes effect. We will give you at least 30 days' notice before we raise our own margin, or before a price on our published price list goes up for a reason of our own.
+4.3. **Other usage, and changes to prices.** Other metered features, such as email and AI, are charged at the prices on our published price list at the time of use. When our carrier changes an underlying rate, or a carrier, registry or regulator adds, changes or removes a fee, we update the affected madOps rate automatically, and the new rate applies from when it takes effect. We will give you at least 30 days' notice before we raise our own margin, or before a price on our published price list goes up for a reason of our own.
 
 4.4. **Reservations.** Before a paid action, the Wallet holds an amount for it, called a Reservation. When the outcome is known, the actual charge is taken and the rest is released. A paid action that the Wallet cannot cover does not start. A call ends when the Wallet cannot cover its next block of minutes. On AI calls, the caller hears a notice first.
 
@@ -86,11 +86,11 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 4.12. **Your own provider keys.** If you connect your own provider account, such as your own Twilio, email or AI provider, that provider bills you directly. We do not charge usage for traffic on your own keys. You accept responsibility for that provider account, its terms, its compliance and its costs.
 
-4.13. **Phone numbers, arrears and porting.** Monthly phone number rentals and carrier campaign fees are billed from the relevant Wallet. If carrier fees stay unpaid for 30 days in a row, we warn the Wallet's owner; if they are still unpaid 7 days later, or if an Account is closed, we may release the phone numbers or cancel the carrier campaign without liability. Released numbers can sometimes be restored within a short carrier window (typically 10 days) at carrier cost, but recovery is not guaranteed, and moving or restoring a number resets its carrier registrations. Phone numbers ported into madOS by a business remain that business's numbers, and we will cooperate reasonably with a valid port-out request while the Account or reopen window is active.
+4.13. **Phone numbers, arrears and porting.** Monthly phone number rentals and carrier campaign fees are billed from the relevant Wallet. If carrier fees stay unpaid for 30 days in a row, we warn the Wallet's owner; if they are still unpaid 7 days later, or if an Account is closed, we may release the phone numbers or cancel the carrier campaign without liability. Released numbers can sometimes be restored within a short carrier window (typically 10 days) at carrier cost, but recovery is not guaranteed, and moving or restoring a number resets its carrier registrations. Phone numbers ported into madOps by a business remain that business's numbers, and we will cooperate reasonably with a valid port-out request while the Account or reopen window is active.
 
 ## 5. Your data
 
-5.1. **You own your data.** "Your Data" means everything you or your Sub-accounts put in or collect through madOS, such as Contacts, conversations, files and recordings. You keep all rights in it.
+5.1. **You own your data.** "Your Data" means everything you or your Sub-accounts put in or collect through madOps, such as Contacts, conversations, files and recordings. You keep all rights in it.
 
 5.2. **Our permission to use it.** You let us host, copy, process and send Your Data only as needed to provide the service, to keep it secure and to follow the law. Our data processing agreement sets out how we handle personal data for you.
 
@@ -98,9 +98,9 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 5.4. **Counts and trends.** We may use usage counts and trends that identify neither you nor any person, to run, plan and improve the service.
 
-5.5. **Your responsibility.** You are responsible for Your Data and for having the rights, notices and consents needed to put it in madOS and to use it as you do.
+5.5. **Your responsibility.** You are responsible for Your Data and for having the rights, notices and consents needed to put it in madOps and to use it as you do.
 
-5.6. **Patient data.** Do not put protected health information under the US HIPAA rules into madOS unless we have turned on HIPAA mode for your Account in writing. HIPAA mode is not yet offered. If we learn that your Account holds such data without it, we will tell you, and you must remove it within 30 days.
+5.6. **Patient data.** Do not put protected health information under the US HIPAA rules into madOps unless we have turned on HIPAA mode for your Account in writing. HIPAA mode is not yet offered. If we learn that your Account holds such data without it, we will tell you, and you must remove it within 30 days.
 
 5.7. **Backups.** We keep backups to recover from failures (see the data processing agreement). They are not a service you can rely on to recover your own mistakes after the periods we state. Keep your own export of anything you cannot lose.
 
@@ -108,13 +108,13 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 6.1. You must follow our acceptable use policy. It forms part of these terms.
 
-6.2. **We are a platform only; messaging law is your responsibility.** madOS provides the software infrastructure for your communications. We do not author, initiate, choose recipients for or send your messages or calls. For all legal and regulatory purposes, you (or your client) are the sender, caller, advertiser and telemarketer. You must have the consent the law requires before you send marketing texts, emails or calls, determine whether you need any telemarketing licence, registration or bond, and honour every opt-out. This includes the US Telephone Consumer Protection Act (TCPA), the US Telemarketing Sales Rule, state mini-TCPA and telemarketing registration laws, the US CAN-SPAM Act, the UK Privacy and Electronic Communications Regulations (PECR), Canada's anti-spam law (CASL) and the GDPR, wherever they apply.
+6.2. **We are a platform only; messaging law is your responsibility.** madOps provides the software infrastructure for your communications. We do not author, initiate, choose recipients for or send your messages or calls. For all legal and regulatory purposes, you (or your client) are the sender, caller, advertiser and telemarketer. You must have the consent the law requires before you send marketing texts, emails or calls, determine whether you need any telemarketing licence, registration or bond, and honour every opt-out. This includes the US Telephone Consumer Protection Act (TCPA), the US Telemarketing Sales Rule, state mini-TCPA and telemarketing registration laws, the US CAN-SPAM Act, the UK Privacy and Electronic Communications Regulations (PECR), Canada's anti-spam law (CASL) and the GDPR, wherever they apply.
 
-6.3. **Our checks do not make your messages lawful.** madOS blocks sends to people who opted out, and helps you record consent. Those tools help you comply. They do not replace your own duties.
+6.3. **Our checks do not make your messages lawful.** madOps blocks sends to people who opted out, and helps you record consent. Those tools help you comply. They do not replace your own duties.
 
 6.4. **Carrier and provider rules.** Carriers, Twilio, email providers and app platforms have their own rules and can filter, block or suspend traffic. You must follow their rules and register accurately. We are not responsible for a message or call they refuse or delay.
 
-6.5. **Emergency calls.** madOS is not a replacement for a phone service. Do not rely on it to make emergency calls.
+6.5. **Emergency calls.** madOps is not a replacement for a phone service. Do not rely on it to make emergency calls.
 
 ## 7. AI features
 
@@ -124,13 +124,13 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 7.3. **Approvals.** Some actions need a person's approval when an agent does them. Live AI agents can never do them. Do not try to get around these approvals.
 
-7.4. **Telling people.** Where the law requires it, people must be told that they are talking to an AI, or that a call is recorded. madOS includes standard wording for this, and you must not remove the core of it.
+7.4. **Telling people.** Where the law requires it, people must be told that they are talking to an AI, or that a call is recorded. madOps includes standard wording for this, and you must not remove the core of it.
 
 7.5. **Outside AI.** If you connect your own model key or an outside AI tool, that provider's terms apply to the data sent to it.
 
 ## 8. Brands, Reselling and Rebilling
 
-You may sell madOS to your clients under your own Brand. If you do, these rules apply.
+You may sell madOps to your clients under your own Brand. If you do, these rules apply.
 
 8.1. **Your clients are your customers, not ours.** You have the relationship with them. You provide their support, set their prices and handle their billing, refunds, taxes and disputes.
 
@@ -140,7 +140,7 @@ You may sell madOS to your clients under your own Brand. If you do, these rules 
 - include data protection terms that meet Article 28 of the UK GDPR or EU GDPR, and allow you to use us as your sub-processor on the terms of our data processing agreement;
 - not promise anything on our behalf, or more than we promise you.
 
-8.3. **You answer for your clients.** You are responsible for what your clients and their Users do in madOS as if you had done it yourself.
+8.3. **You answer for your clients.** You are responsible for what your clients and their Users do in madOps as if you had done it yourself.
 
 8.4. **Sub-account Wallets.** When your clients pay into a Sub-account Wallet, they pay you, through your own payment account. Those balances are your liability to your clients. We only record and enforce them. Refunds, disputes and tax on that money are between you and your clients.
 
@@ -150,7 +150,7 @@ You may sell madOS to your clients under your own Brand. If you do, these rules 
 
 8.7. **Handover.** You may hand a Sub-account over to its client or to another Account. Some things do not move, such as payments taken by your own payment account, linked Shared items (which become local copies) and sign-in factors (which the client sets up again).
 
-8.8. **Selling goods, bookings, courses and tax tools.** Whenever you or a Sub-account sells products, services, paid appointments, courses, memberships or offers through madOS, you (or your client) are the seller and merchant of record, never Hachly Limited. You are responsible for product descriptions, fulfilment, consumer law disclosures, refunds, chargebacks, and determining, collecting, reporting and remitting all VAT, GST, sales tax and other taxes. Any tax calculation settings or third-party tax integrations in madOS are tools only and are not tax or accounting advice.
+8.8. **Selling goods, bookings, courses and tax tools.** Whenever you or a Sub-account sells products, services, paid appointments, courses, memberships or offers through madOps, you (or your client) are the seller and merchant of record, never Hachly Limited. You are responsible for product descriptions, fulfilment, consumer law disclosures, refunds, chargebacks, and determining, collecting, reporting and remitting all VAT, GST, sales tax and other taxes. Any tax calculation settings or third-party tax integrations in madOps are tools only and are not tax or accounting advice.
 
 8.9. **Migration assistance.** If we help you migrate data, snapshots or workflows from another platform, you confirm that you have the right to provide access and export that data under the other platform's terms and privacy law. Migration timelines are estimates, and we cannot guarantee identical preservation of every third-party integration, workflow or layout. You are responsible for verifying migrated data and reconnecting outside services before going live.
 
@@ -160,7 +160,7 @@ You may connect Apps, Channels, payment accounts, mailboxes and other outside se
 
 ## 10. Suspension
 
-10.1. **When we may suspend.** We may suspend all or part of your use of madOS, without notice when needed, if:
+10.1. **When we may suspend.** We may suspend all or part of your use of madOps, without notice when needed, if:
 
 - you break these terms or the acceptable use policy;
 - your use creates a risk to security, to the service, to other customers or to the people you message;
@@ -196,7 +196,7 @@ You may connect Apps, Channels, payment accounts, mailboxes and other outside se
 
 12.2. If you send us feedback or ideas, we may use them freely, without paying you or naming you.
 
-12.3. **Copyright and takedown notices.** Customers publish sites, courses, communities and files on madOS. If you believe hosted content infringes your copyright or other intellectual property rights, send a written notice to legal@mados.ai identifying the work, the exact URL or location on madOS, your contact details, a good-faith statement that the use is not authorised, and confirmation that you are the rights holder or authorised to act for them (and, for US DMCA notices, a statement under penalty of perjury that the notice is accurate). We may remove or disable access to the reported content, share the notice with the Account holder, handle counter-notices, and suspend or terminate repeat infringers.
+12.3. **Copyright and takedown notices.** Customers publish sites, courses, communities and files on madOps. If you believe hosted content infringes your copyright or other intellectual property rights, send a written notice to legal@madops.ai identifying the work, the exact URL or location on madOps, your contact details, a good-faith statement that the use is not authorised, and confirmation that you are the rights holder or authorised to act for them (and, for US DMCA notices, a statement under penalty of perjury that the notice is accurate). We may remove or disable access to the reported content, share the notice with the Account holder, handle counter-notices, and suspend or terminate repeat infringers.
 
 ## 13. Confidentiality
 
@@ -226,7 +226,7 @@ Each of us will keep the other's non-public business information confidential, u
 You will cover us for any loss, damages, fines, penalties and reasonable legal costs from claims by others that arise from:
 
 - Your Data, data migrated at your request, or the messages, calls and AI outputs you or your agents send or publish;
-- your breach of the acceptable use policy, of messaging, consent, tax or privacy law (including failure to handle data subject requests or putting unauthorised HIPAA data into madOS);
+- your breach of the acceptable use policy, of messaging, consent, tax or privacy law (including failure to handle data subject requests or putting unauthorised HIPAA data into madOps);
 - disputes with your clients or customers, including billing, refunds, chargebacks, goods or services you sell, and the acts of your clients and their Users.
 
 We will tell you promptly about such a claim, let you lead the defence, and help you reasonably at your cost. We will not settle it without your agreement, which you will not unreasonably withhold.
@@ -237,13 +237,13 @@ We may change these terms. We will give at least 30 days' notice of a change tha
 
 ## 18. General
 
-18.1. **Sanctions.** You confirm that you are not subject to UK, EU, US or UN sanctions, and that you will not use madOS in breach of them.
+18.1. **Sanctions.** You confirm that you are not subject to UK, EU, US or UN sanctions, and that you will not use madOps in breach of them.
 
 18.2. **Events outside our control.** Neither of us is liable for a delay or failure caused by events outside reasonable control. These include outages of carriers, cloud providers or the internet, actions of regulators, and natural disasters.
 
 18.3. **Transfer.** You may not transfer this agreement without our written consent. We may transfer it to a company that takes over our business, and we will tell you.
 
-18.4. **Notices and legal process.** We send notices to the email addresses of your Owners and in the app. Send formal contract notices to us at legal@mados.ai. Subpoenas, court orders and other formal legal process must be served on our registered office in accordance with applicable law; support chat or informal emails do not count as valid service (you may send a courtesy copy to legal@mados.ai for routing).
+18.4. **Notices and legal process.** We send notices to the email addresses of your Owners and in the app. Send formal contract notices to us at legal@madops.ai. Subpoenas, court orders and other formal legal process must be served on our registered office in accordance with applicable law; support chat or informal emails do not count as valid service (you may send a courtesy copy to legal@madops.ai for routing).
 
 18.5. **The whole agreement.** This agreement replaces anything else either of us said or agreed about its subject. Neither of us relies on any statement not written in it.
 

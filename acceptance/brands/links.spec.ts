@@ -71,7 +71,7 @@ export default {
       const { invoice, body } = await invoiceByEmail(h, expect, 'Zygmunt', 'Birch', BIRCH_ADMIN);
       expect.ok(body.includes(invoice.payUrl), `the email carries the invoice link ${invoice.payUrl}`);
       expect.equal(new URL(invoice.payUrl).host, LINKS, `the invoice link starts with ${LINKS}, got ${invoice.payUrl}`);
-      expect.ok(!/mados/i.test(body), 'the email shows nothing of ours');
+      expect.ok(!/mados|madops/i.test(body), 'the email shows nothing of ours');
     });
   },
   'brands.links.ac3': async ({ h, expect }) => {

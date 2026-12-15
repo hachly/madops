@@ -1,4 +1,4 @@
-madOS
+madOps
 Copyright (c) 2026 Hachly Limited
 
 Hachly Limited is a company registered in England and Wales, company number
@@ -31,7 +31,7 @@ Third-party components keep their own licences.
 
 NAMES AND LOGOS
 
-The madOS and Hachly names and logos aren't licensed under the AGPL or MIT.
+The madOps and Hachly names and logos aren't licensed under the AGPL or MIT.
 For the AGPL-licensed parts, this is a term under AGPL section 7(e). The files
 in brand/ are a separate work, not part of the AGPL-licensed program, and may be
 copied unchanged with this repository. See TRADEMARKS.md.
@@ -39,4 +39,4 @@ copied unchanged with this repository. See TRADEMARKS.md.
 
 NOT AFFILIATED
 
-madOS is not affiliated with HighLevel.
+madOps is not affiliated with HighLevel.

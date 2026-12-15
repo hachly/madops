@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-export const DEFAULT_PRODUCT_NAME = 'madOS';
+export const DEFAULT_PRODUCT_NAME = 'madOps';
 
 export function productName(configured?: string): string {
   const name = configured?.trim();

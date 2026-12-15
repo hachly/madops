@@ -1,12 +1,12 @@
-# madOS Contributor Licence Agreement
+# madOps Contributor Licence Agreement
 
 This agreement is between **Hachly Limited** ("Hachly"), a company registered in England and Wales, company number 15234648, registered office 124 City Road, London, England, EC1V 2NX, and the person or organisation who signs it ("you"). Part A is for a person contributing in their own name. Part B is for an organisation whose people contribute for it. Section 1 applies to both.
 
-**In plain words: you keep the copyright in your work. You let Hachly use it, publish it and license it on any terms, including commercial licences and versions of madOS that are not open source, without asking you again or paying you. You also give Hachly a licence to any of your patents your work uses. What you give stays given.**
+**In plain words: you keep the copyright in your work. You let Hachly use it, publish it and license it on any terms, including commercial licences and versions of madOps that are not open source, without asking you again or paying you. You also give Hachly a licence to any of your patents your work uses. What you give stays given.**
 
 ## 1. Terms for every signer
 
-1.1 **Contribution.** A "Contribution" is any work of authorship (code, documentation, designs, text or other material) that you submit to a madOS project or repository Hachly manages, by pull request, patch, issue, comment or any other means, unless you mark it in writing as "Not a Contribution" when you submit it.
+1.1 **Contribution.** A "Contribution" is any work of authorship (code, documentation, designs, text or other material) that you submit to a madOps project or repository Hachly manages, by pull request, patch, issue, comment or any other means, unless you mark it in writing as "Not a Contribution" when you submit it.
 
 1.2 **You keep your copyright.** Nothing in this agreement transfers ownership of a Contribution to Hachly.
 
@@ -20,7 +20,7 @@ This agreement is between **Hachly Limited** ("Hachly"), a company registered in
 
 1.7 **As is.** You give your Contributions as they are, without warranties or conditions of any kind, except where the law requires them. You don't have to support them, and Hachly doesn't have to use them.
 
-1.8 **The exchange.** In return for these licences, Hachly will consider your Contributions for inclusion in madOS and will pay you £1 if you ask for it. No other payment is due.
+1.8 **The exchange.** In return for these licences, Hachly will consider your Contributions for inclusion in madOps and will pay you £1 if you ask for it. No other payment is due.
 
 1.9 **Stopping.** You can stop contributing at any time. The licences you have granted stay in place for everything you submitted before.
 
@@ -42,7 +42,7 @@ B1. "You" in section 1 means the organisation. Its Contributions are those submi
 
 B2. The person signing confirms they have authority to bind the organisation.
 
-B3. **How to sign.** Email a signed copy of this agreement to legal@mados.ai with the details below. The organisation tells the same address when someone joins or leaves the list; a person taken off it is not covered for what they submit afterwards. Hachly adds each named GitHub account to the repository's list of covered contributors (`.github/cla/organisations.txt`), so their pull requests pass the check without signing Part A.
+B3. **How to sign.** Email a signed copy of this agreement to legal@madops.ai with the details below. The organisation tells the same address when someone joins or leaves the list; a person taken off it is not covered for what they submit afterwards. Hachly adds each named GitHub account to the repository's list of covered contributors (`.github/cla/organisations.txt`), so their pull requests pass the check without signing Part A.
 
 | | |
 |---|---|

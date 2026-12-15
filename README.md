@@ -1,29 +1,29 @@
 <p align="center">
-  <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=hero">
-    <img src=".github/readme/hero.png" alt="madOS: run every client's business from one platform. CRM, inbox, calls, bookings, automations, AI agents, sites and payments, under your own brand." width="100%">
+  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=hero">
+    <img src=".github/readme/hero.png" alt="madOps: run every client's business from one platform. CRM, inbox, calls, bookings, automations, AI agents, sites and payments, under your own brand." width="100%">
   </a>
 </p>
 
-<h1 align="center">madOS: open-source white-label CRM for agencies</h1>
+<h1 align="center">madOps™: open-source white-label CRM for agencies</h1>
 
 <p align="center">
-  <b><a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=tagline">madOS</a> is the open-source platform agencies and local businesses use to win, serve and keep customers:<br>CRM, every conversation, calls, bookings, automations, AI agents, sites and payments, in one place.</b>
+  <b><a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=tagline">madOps</a> (formerly madOS) is the open-source platform agencies and local businesses use to win, serve and keep customers:<br>CRM, every conversation, calls, bookings, automations, AI agents, sites and payments, in one place.</b>
 </p>
 
 <p align="center">
-  Let us run it for you on <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=intro">madOS Cloud</a>, or run this same code on your own server.
+  Let us run it for you on <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=intro">madOps Cloud</a>, or run this same code on your own server.
 </p>
 
 <p align="center">
-  <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-cloud.png" alt="Get started on madOS Cloud" height="46"></a>&nbsp;
-  <a href="https://mados.ai/pricing?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-pricing.png" alt="See pricing" height="46"></a>&nbsp;
-  <a href="https://mados.ai/developers?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-developers.png" alt="API, MCP and CLI" height="46"></a>&nbsp;
+  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-cloud.png" alt="Get started on madOps Cloud" height="46"></a>&nbsp;
+  <a href="https://madops.ai/pricing?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-pricing.png" alt="See pricing" height="46"></a>&nbsp;
+  <a href="https://madops.ai/developers?utm_source=github&utm_medium=readme&utm_content=button"><img src=".github/readme/btn-developers.png" alt="API, MCP and CLI" height="46"></a>&nbsp;
   <a href="#run-it-yourself"><img src=".github/readme/btn-selfhost.png" alt="Self-host it" height="46"></a>
 </p>
 
 <p align="center">
   <a href="LICENSE"><img src="https://img.shields.io/badge/licence-AGPL--3.0-1c1d22?style=flat-square&labelColor=0e0f11" alt="Licence: AGPL-3.0"></a>
-  <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=badge"><img src="https://img.shields.io/badge/cloud-mados.ai-1c1d22?style=flat-square&labelColor=0e0f11" alt="Cloud: mados.ai"></a>
+  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=badge"><img src="https://img.shields.io/badge/cloud-madops.ai-1c1d22?style=flat-square&labelColor=0e0f11" alt="Cloud: madops.ai"></a>
   <a href="#run-it-yourself"><img src="https://img.shields.io/badge/self--host-Docker-1c1d22?style=flat-square&labelColor=0e0f11" alt="Self-host with Docker"></a>
   <a href="https://discord.gg/Q69wuvfr7d"><img src="https://img.shields.io/badge/Discord-join%20us-5865F2?style=flat-square&labelColor=0e0f11&logo=discord&logoColor=white" alt="Join us on Discord"></a>
 </p>
@@ -31,11 +31,11 @@
 <br>
 
 <p align="center">
-  <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=channels"><img src=".github/readme/channels.png" alt="Every channel in one inbox: SMS, calls, email, WhatsApp, Instagram, Messenger, Telegram, TikTok and live chat" width="100%"></a>
+  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=channels"><img src=".github/readme/channels.png" alt="Every channel in one inbox: SMS, calls, email, WhatsApp, Instagram, Messenger, Telegram, TikTok and live chat" width="100%"></a>
 </p>
 
 <p align="center">
-  <a href="https://mados.ai/developers?utm_source=github&utm_medium=readme&utm_content=agents"><img src=".github/readme/agents.png" alt="Every action is also a tool for Claude, ChatGPT, Gemini, Cursor, MCP clients, n8n, Zapier, the REST API and the CLI" width="100%"></a>
+  <a href="https://madops.ai/developers?utm_source=github&utm_medium=readme&utm_content=agents"><img src=".github/readme/agents.png" alt="Every action is also a tool for Claude, ChatGPT, Gemini, Cursor, MCP clients, n8n, Zapier, the REST API and the CLI" width="100%"></a>
 </p>
 
 <br>
@@ -43,43 +43,43 @@
 ## See it work
 
 <p align="center">
-  <a href="https://youtu.be/tb3e1K0lWlw"><img src=".github/readme/demo.png" alt="Watch the madOS demo on YouTube (81 seconds)" width="100%"></a>
+  <a href="https://youtu.be/tb3e1K0lWlw"><img src=".github/readme/demo.png" alt="Watch the madOps demo on YouTube (81 seconds)" width="100%"></a>
 </p>
 
 <table>
   <tr>
     <td width="50%" valign="top">
-      <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=gif-inbox"><img src=".github/readme/inbox.gif" alt="One inbox for every conversation" width="100%"></a>
+      <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=gif-inbox"><img src=".github/readme/inbox.gif" alt="One inbox for every conversation" width="100%"></a>
       <p><b>One inbox for every conversation.</b> Texts, calls, voicemails with transcripts, email, WhatsApp, Instagram and chat, threaded per customer, with the whole team on it.</p>
     </td>
     <td width="50%" valign="top">
-      <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=gif-auto"><img src=".github/readme/auto.gif" alt="Describe an automation and the assistant builds it" width="100%"></a>
+      <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=gif-auto"><img src=".github/readme/auto.gif" alt="Describe an automation and the assistant builds it" width="100%"></a>
       <p><b>Describe it, and it's built.</b> Ask the assistant for "text back every missed call" and it drafts the workflow on the canvas for you to check and publish.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=gif-cal"><img src=".github/readme/cal.gif" alt="Bookings and calendars" width="100%"></a>
+      <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=gif-cal"><img src=".github/readme/cal.gif" alt="Bookings and calendars" width="100%"></a>
       <p><b>Bookings that fill themselves.</b> Calendars, booking pages and reminders, synced with Google and Outlook, booked from a text or a website.</p>
     </td>
     <td width="50%" valign="top">
-      <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=gif-brand"><img src=".github/readme/brand.gif" alt="Sell it under your own brand" width="100%"></a>
+      <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=gif-brand"><img src=".github/readme/brand.gif" alt="Sell it under your own brand" width="100%"></a>
       <p><b>Your brand, not ours.</b> Add a Brand with its own name, colours and domains, and every client sees your product, never ours.</p>
     </td>
   </tr>
   <tr>
     <td width="50%" valign="top">
-      <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=gif-pipe"><img src=".github/readme/pipe.gif" alt="Pipelines and opportunities" width="100%"></a>
+      <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=gif-pipe"><img src=".github/readme/pipe.gif" alt="Pipelines and opportunities" width="100%"></a>
       <p><b>Pipelines that show the money.</b> Every lead from first call to paid job, with values and forecasts per stage.</p>
     </td>
     <td width="50%" valign="top">
-      <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=gif-rev"><img src=".github/readme/rev.gif" alt="Reviews and reputation" width="100%"></a>
+      <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=gif-rev"><img src=".github/readme/rev.gif" alt="Reviews and reputation" width="100%"></a>
       <p><b>Reviews on autopilot.</b> Ask happy customers for reviews, see every review in one place and reply with AI in your own voice.</p>
     </td>
   </tr>
 </table>
 
-<p align="center"><a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=see-more"><b>See everything madOS does at mados.ai »</b></a></p>
+<p align="center"><a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=see-more"><b>See everything madOps does at madops.ai »</b></a></p>
 
 ## Everything a local business runs on
 
@@ -105,23 +105,23 @@ Every client account comes with all of it, and nothing is held back for a higher
 - **A sub-account per client.** Each client business gets its own contacts, inbox, workflows, calendars and sites, and your team moves between them in one click.
 - **Snapshots.** Copy a client's whole setup to another account, keep every account that uses it up to date, or sell your snapshots to other agencies.
 - **Your brand, not ours.** Run several Brands from one account, each with its own name, look, domains and sending domain.
-- **Move in from GoHighLevel or HubSpot.** Connect a client's account with its key and madOS brings over their contacts, companies, pipelines and opportunities, bookings, notes, tasks and custom fields, without sending a message or charging anyone.
+- **Move in from GoHighLevel or HubSpot.** Connect a client's account with its key and madOps brings over their contacts, companies, pipelines and opportunities, bookings, notes, tasks and custom fields, without sending a message or charging anyone.
 - **Rebilling with your markup.** Each client has a wallet for texts, calls and AI, billed at your price, with spending caps and automatic top-ups.
 
-<p align="center"><a href="https://mados.ai/pricing?utm_source=github&utm_medium=readme&utm_content=agencies"><b>See agency pricing »</b></a></p>
+<p align="center"><a href="https://madops.ai/pricing?utm_source=github&utm_medium=readme&utm_content=agencies"><b>See agency pricing »</b></a></p>
 
-## Build your own SaaS on madOS
+## Build your own SaaS on madOps
 
-Turn madOS into your own product for one industry, such as dental practices, estate agents or tradespeople, without building a CRM and automation engine from scratch.
+Turn madOps into your own product for one industry, such as dental practices, estate agents or tradespeople, without building a CRM and automation engine from scratch.
 
 - **Your name, your prices.** Sell Client plans at your own prices, on your own domain and in your own look. Your customers never see ours.
 - **Your own features.** Change the code, or build on the REST API, webhooks, SDKs and MCP server: an AI receptionist for your niche, your own onboarding, the integrations your industry needs.
-- **Yours to keep.** Under madOS's [additional permission](LICENSE-EXCEPTION.md), apps and integrations that only connect through those published interfaces are yours, on any licence, closed or open. Changes to madOS's own code are shared under the AGPL.
+- **Yours to keep.** Under madOps's [additional permission](LICENSE-EXCEPTION.md), apps and integrations that only connect through those published interfaces are yours, on any licence, closed or open. Changes to madOps's own code are shared under the AGPL.
 - **The hard parts done.** CRM, inbox, calls, bookings, workflows, AI agents, sites, payments and billing work from day one, so you spend your time on what makes your product different.
 
 ## Made for AI, from the first line
 
-Every action you can take in the app is also a tool that the REST API, the MCP server and the CLI offer, with the same permissions as the person or key using it. Claude, ChatGPT, Grok, Cursor or your own scripts can create contacts, send messages, and build and publish workflows for you. [See the API, MCP server and CLI »](https://mados.ai/developers?utm_source=github&utm_medium=readme&utm_content=ai)
+Every action you can take in the app is also a tool that the REST API, the MCP server and the CLI offer, with the same permissions as the person or key using it. Claude, ChatGPT, Grok, Cursor or your own scripts can create contacts, send messages, and build and publish workflows for you. [See the API, MCP server and CLI »](https://madops.ai/developers?utm_source=github&utm_medium=readme&utm_content=ai)
 
 ### Connect your AI assistant
 
@@ -159,24 +159,24 @@ gemini mcp add --transport http mados https://mcp.mados.ai           # Gemini CL
 Or just tell any agent that can install tools:
 
 ```text
-Add the madOS MCP server at https://mcp.mados.ai and sign me in.
+Add the madOps MCP server at https://mcp.mados.ai and sign me in.
 ```
 
-## madOS Cloud or your own server
+## madOps Cloud or your own server
 
-This repository holds all of madOS, including the multi-agency layer, white-labelling and billing. Choose who runs it.
+This repository holds all of madOps, including the multi-agency layer, white-labelling and billing. Choose who runs it.
 
-| | **madOS Cloud** | **Self-hosted** |
+| | **madOps Cloud** | **Self-hosted** |
 |---|---|---|
 | **Set-up** | Nothing to install | One machine with Docker |
 | **Updates, backups, scaling** | Done for you | Yours to run |
 | **Phone numbers, texting registration, email delivery** | Built in and automated | Bring your own provider accounts |
 | **Moving from another platform** | White-glove migration for agencies | Do it yourself |
-| **Support** | From the madOS team | Community |
+| **Support** | From the madOps team | Community |
 | **Price** | Free plan, then per agency | Free forever under AGPL-3.0 |
 
 <p align="center">
-  <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=compare"><img src=".github/readme/btn-cloud.png" alt="Get started on madOS Cloud" height="46"></a>
+  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=compare"><img src=".github/readme/btn-cloud.png" alt="Get started on madOps Cloud" height="46"></a>
 </p>
 
 ## Built to run in production
@@ -215,7 +215,7 @@ pnpm check        # types, lint, tests and the repository's own checks
 
 ## Licence
 
-The product is [AGPL-3.0-only](LICENSE), with an [additional permission](LICENSE-EXCEPTION.md) for work that only connects to madOS through its APIs and for what you create in it. The SDKs, CLI and other tools named in [NOTICE](NOTICE) are [MIT](LICENSE-MIT). The madOS name and logos are covered by [TRADEMARKS.md](TRADEMARKS.md).
+The product is [AGPL-3.0-only](LICENSE), with an [additional permission](LICENSE-EXCEPTION.md) for work that only connects to madOps through its APIs and for what you create in it. The SDKs, CLI and other tools named in [NOTICE](NOTICE) are [MIT](LICENSE-MIT). The madOps name and logos are covered by [TRADEMARKS.md](TRADEMARKS.md).
 
 ## Join the community
 
@@ -232,6 +232,6 @@ Read [CONTRIBUTING.md](CONTRIBUTING.md) before opening a pull request. Report vu
 <br>
 
 <p align="center">
-  <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=footer"><img src=".github/readme/mark.svg" alt="madOS" width="44"></a><br>
-  <sub>Made by <a href="https://mados.ai/?utm_source=github&utm_medium=readme&utm_content=footer">madOS</a> · <a href="https://mados.ai/pricing?utm_source=github&utm_medium=readme&utm_content=footer">Pricing</a> · <a href="https://mados.ai/developers?utm_source=github&utm_medium=readme&utm_content=footer">Developers</a> · <a href="https://discord.gg/Q69wuvfr7d">Discord</a></sub>
+  <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=footer"><img src=".github/readme/mark.svg" alt="madOps" width="44"></a><br>
+  <sub>Made by <a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=footer">madOps</a> · <a href="https://madops.ai/pricing?utm_source=github&utm_medium=readme&utm_content=footer">Pricing</a> · <a href="https://madops.ai/developers?utm_source=github&utm_medium=readme&utm_content=footer">Developers</a> · <a href="https://discord.gg/Q69wuvfr7d">Discord</a></sub>
 </p>

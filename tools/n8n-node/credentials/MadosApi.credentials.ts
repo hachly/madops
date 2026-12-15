@@ -6,7 +6,7 @@ import type { ICredentialType, INodeProperties } from '../n8n.ts';
 export class MadosApi implements ICredentialType {
   name = 'madosApi';
 
-  displayName = 'madOS API';
+  displayName = 'madOps API';
 
   icon = 'file:../nodes/Mados/mados.svg' as const;
 
@@ -19,7 +19,7 @@ export class MadosApi implements ICredentialType {
       required: true,
       placeholder: 'https://app.youragency.com',
       description:
-        "The address you open madOS at: your agency's own app address, or your server's for a self-hosted madOS. It must start with https:// (http:// only for localhost).",
+        "The address you open madOps at: your agency's own app address, or your server's for a self-hosted madOps. It must start with https:// (http:// only for localhost).",
     },
     {
       displayName: 'API Key',
@@ -30,7 +30,7 @@ export class MadosApi implements ICredentialType {
       required: true,
       placeholder: 'psk_...',
       description:
-        'A key made in madOS under Settings, API keys. It acts with the rights and Sub-accounts given to it. The trigger needs the Apps right to manage settings, and view in each module whose events it subscribes to.',
+        'A key made in madOps under Settings, API keys. It acts with the rights and Sub-accounts given to it. The trigger needs the Apps right to manage settings, and view in each module whose events it subscribes to.',
     },
     {
       displayName: 'Sub-account ID',

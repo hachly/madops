@@ -8,7 +8,7 @@ import type { BrowserPage } from '../../tests/src/browser.ts';
 
 const WAIT = 20_000;
 
-const OURS = /mados/i;
+const OURS = /mados|madops/i;
 
 export interface Look {
   name: string;

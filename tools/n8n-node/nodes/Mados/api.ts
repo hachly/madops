@@ -38,10 +38,10 @@ export class MadosError extends Error {
   readonly body: ToolErrorBody;
   constructor(body: ToolErrorBody, status: number) {
     const fields = (body.fields ?? []).filter((f) => f.message !== body.message).map((f) => `${f.path === '' ? 'the input' : f.path}: ${f.message}`);
-    const parts = [body.message ?? `madOS answered ${status}.`];
+    const parts = [body.message ?? `madOps answered ${status}.`];
     if (fields.length > 0) parts.push(`Fields at fault: ${fields.join('; ')}.`);
     if (body.next) parts.push(body.next);
-    if (body.approval) parts.push(`A person must approve this in madOS; once they do, run it again with Approval ID ${body.approval.id}.`);
+    if (body.approval) parts.push(`A person must approve this in madOps; once they do, run it again with Approval ID ${body.approval.id}.`);
     super(parts.join(' '));
     this.name = 'MadosError';
     this.code = body.code ?? 'internal';
@@ -59,7 +59,7 @@ export function baseUrlOf(raw: unknown): string {
   try {
     url = new URL(given);
   } catch {
-    throw new Error(`"${given}" is not a web address. Give the app's address, such as https://app.youragency.com, in the madOS API credential.`);
+    throw new Error(`"${given}" is not a web address. Give the app's address, such as https://app.youragency.com, in the madOps API credential.`);
   }
   if (url.protocol !== 'https:' && !(url.protocol === 'http:' && LOOPBACK.has(url.hostname))) {
     throw new Error(`${url.href} must start with https:// (http:// only for localhost), so the API key never crosses the network in clear.`);
@@ -130,15 +130,15 @@ export async function callTool(ctx: Caller, tool: string, changes: boolean, inpu
       });
     } catch (error) {
       if (attempt < RETRIES) continue;
-      throw new Error(`Could not reach ${base}: ${(error as Error).message}. Check the app's address in the madOS API credential.`, { cause: error });
+      throw new Error(`Could not reach ${base}: ${(error as Error).message}. Check the app's address in the madOps API credential.`, { cause: error });
     }
     const payload = parsed(response.body);
     const busy = response.statusCode === 409 && payload?.error?.code === 'operation_in_progress';
     if ((RETRY_STATUSES.has(response.statusCode) || busy) && attempt < RETRIES) continue;
     if (payload === undefined) {
-      throw new Error(`${base} answered ${response.statusCode} with something other than madOS's API. Check the app's address in the madOS API credential.`);
+      throw new Error(`${base} answered ${response.statusCode} with something other than madOps's API. Check the app's address in the madOps API credential.`);
     }
-    if (response.statusCode >= 400 || payload.error) throw new MadosError(payload.error ?? { message: `madOS answered ${response.statusCode}.` }, response.statusCode);
+    if (response.statusCode >= 400 || payload.error) throw new MadosError(payload.error ?? { message: `madOps answered ${response.statusCode}.` }, response.statusCode);
     return payload.data;
   }
 }
@@ -188,11 +188,11 @@ export async function testCredential(this: ICredentialTestFunctions, credential:
   const answer = parsed(response.body);
   const principal = (answer?.data as { principal?: unknown } | undefined)?.principal;
   if (response.statusCode < 400 && principal !== null && typeof principal === 'object') return { status: 'OK', message: 'Connection successful' };
-  if (response.statusCode < 400) return { status: 'Error', message: `${base} did not answer as madOS's API. Check the app address: the one you open madOS at.` };
+  if (response.statusCode < 400) return { status: 'Error', message: `${base} did not answer as madOps's API. Check the app address: the one you open madOps at.` };
   if (response.statusCode === 404 && !sub) return { status: 'Error', message: 'The key works only in a Sub-account: give the Sub-account ID it acts in, or check the app address.' };
   const refusal = answer?.error;
-  if (response.statusCode === 401) return { status: 'Error', message: `madOS refused the API key${refusal?.message ? `: ${refusal.message}` : '.'}` };
-  return { status: 'Error', message: refusal?.message ?? `madOS answered ${response.statusCode}. Check the app address.` };
+  if (response.statusCode === 401) return { status: 'Error', message: `madOps refused the API key${refusal?.message ? `: ${refusal.message}` : '.'}` };
+  return { status: 'Error', message: refusal?.message ?? `madOps answered ${response.statusCode}. Check the app address.` };
 }
 
 const MAX_PAGES = 50;

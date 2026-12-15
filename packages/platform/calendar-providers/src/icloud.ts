@@ -186,7 +186,7 @@ function vevent(event: OurEvent, now: number): string {
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//madOS//Bookings//EN',
+    'PRODID:-//madOps//Bookings//EN',
     'BEGIN:VEVENT',
     `UID:${idFrom(event.ourId, 32)}`,
     `DTSTAMP:${icalUtc(new Date(now).toISOString())}`,

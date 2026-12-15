@@ -228,7 +228,7 @@ export default {
     const asked = await ask(h, expect, 'How do I add a Calendar?', { context: { screen: 'calendars' } });
     const prompt = promptsSince(h, m);
     expect.ok(prompt.includes(brand.name), `the assistant answers under the Brand's name: ${brand.name}`);
-    for (const ours of [DEFAULT_PRODUCT_NAME, 'madOS']) expect.ok(!prompt.toLowerCase().includes(ours.toLowerCase()), `never ours ("${ours}")`);
+    for (const ours of [DEFAULT_PRODUCT_NAME, 'madOps', 'madOS']) expect.ok(!prompt.toLowerCase().includes(ours.toLowerCase()), `never ours ("${ours}")`);
     expect.ok(asked.message.text.includes(brand.name), "the answer explains the steps with the Brand's name and offers to do it");
   },
 

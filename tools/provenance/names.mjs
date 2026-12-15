@@ -19,7 +19,7 @@ export const KEPT = [
   { path: 'tools/feature-lists/validate.cjs', text: 'competitor name' },
   { path: 'CLAUDE.md', text: "Describe GoHighLevel's behaviour in our own words" },
   { path: 'CONTRIBUTING.md', text: 'copied from GoHighLevel or other proprietary products' },
-  { path: 'NOTICE', text: 'madOS is not affiliated with HighLevel.' },
+  { path: 'NOTICE', text: 'madOps is not affiliated with HighLevel.' },
   { path: 'README.md', text: '**Move in from GoHighLevel or HubSpot.**', why: 'nominative: names the import source' },
   { path: 'packages/modules/platform/src/sources/port.ts', text: "export const SOURCES = ['gohighlevel', 'hubspot'] as const;", why: 'nominative: names the import source' },
   { path: 'packages/modules/platform/src/sources/port.ts', text: "{ gohighlevel: 'GoHighLevel', hubspot: 'HubSpot' }", why: 'nominative: names the import source' },

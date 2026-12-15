@@ -82,7 +82,7 @@ function checkClientHosts(env: NodeJS.ProcessEnv, production: boolean): void {
   for (const name of CLIENT_HOSTS) {
     const value = env[name]?.trim().toLowerCase() ?? '';
     if (value === '') throw new Error(`${name} is not set: in production every host an Agency's clients see must be one this deployment names, under its neutral domain`);
-    if (/mados|localhost/.test(value)) throw new Error(`${name}: ${value} names madOS or localhost, which an Agency's clients must never see`);
+    if (/mados|madops|localhost/i.test(value)) throw new Error(`${name}: ${value} names madOps, madOS or localhost, which an Agency's clients must never see`);
   }
 }
 

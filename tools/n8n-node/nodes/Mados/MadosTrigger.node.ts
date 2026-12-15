@@ -88,7 +88,7 @@ async function removeKept(ctx: IHookFunctions, kept: Kept, onOtherKey: 'stop' | 
     if (me?.kind === 'app' && me.id !== kept.appId) {
       if (onOtherKey === 'stop') {
         throw new Error(
-          `This trigger's subscription (${kept.subscriptionId ?? ''}) was made with another API key, which madOS shows as App ${kept.appId}. Put that key back in the credential and deactivate again, or delete the subscription in madOS under Settings, Webhooks.`,
+          `This trigger's subscription (${kept.subscriptionId ?? ''}) was made with another API key, which madOps shows as App ${kept.appId}. Put that key back in the credential and deactivate again, or delete the subscription in madOps under Settings, Webhooks.`,
         );
       }
       forget(kept);
@@ -111,14 +111,14 @@ function forget(kept: Kept): void {
 }
 
 const description: INodeTypeDescription = {
-  displayName: 'madOS Trigger',
+  displayName: 'madOps Trigger',
   name: 'madosTrigger',
   icon: 'file:mados.svg',
   group: ['trigger'],
   version: 1,
   subtitle: '={{$parameter["events"].join(", ")}}',
-  description: 'Starts the workflow when something happens in madOS, such as a new Contact or a booked appointment',
-  defaults: { name: 'madOS Trigger' },
+  description: 'Starts the workflow when something happens in madOps, such as a new Contact or a booked appointment',
+  defaults: { name: 'madOps Trigger' },
   inputs: [],
   outputs: ['main'],
   credentials: [{ name: CREDENTIAL, required: true }],
@@ -199,7 +199,7 @@ export class MadosTrigger implements INodeType {
     const request = this.getRequestObject();
     const raw = request.rawBody;
     if (!kept.signingSecret || !raw || !deliveryIsSigned(kept.signingSecret, request.headers, raw, Math.floor(Date.now() / 1000))) {
-      this.getResponseObject().status(401).json({ error: 'The delivery is not signed by madOS for this trigger.' });
+      this.getResponseObject().status(401).json({ error: 'The delivery is not signed by madOps for this trigger.' });
       return Promise.resolve({ noWebhookResponse: true });
     }
     const body = JSON.parse(raw.toString('utf8')) as IDataObject;
