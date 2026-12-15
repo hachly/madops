@@ -187,7 +187,7 @@ async function newestRecent(h: Harness, page: BrowserPage): Promise<string> {
     const out: Record<string, string> = {};
     for (let i = 0; i < store.length; i++) {
       const k = store.key(i);
-      if (k && k.startsWith('mados.recent-pages.')) out[k] = store.getItem(k) ?? '';
+      if (k && k.startsWith('madops.recent-pages.')) out[k] = store.getItem(k) ?? '';
     }
     return out;
   });

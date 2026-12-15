@@ -389,7 +389,7 @@ const LIST = '[data-testid="inbox-list"]';
 
 async function listPage(h: Harness, where: string, size: { width: number; height: number }) {
   const page = await opened(h, USER, where, async (p) => {
-    await p.addInitScript({ content: "try { if (!sessionStorage.getItem('fresh')) { localStorage.removeItem('mados.conversations.listWidth'); sessionStorage.setItem('fresh', '1'); } } catch {}" });
+    await p.addInitScript({ content: "try { if (!sessionStorage.getItem('fresh')) { localStorage.removeItem('madops.conversations.listWidth'); sessionStorage.setItem('fresh', '1'); } } catch {}" });
   }, size);
   const list = page.locator(LIST);
   const handle = page.getByTestId('list-resizer');

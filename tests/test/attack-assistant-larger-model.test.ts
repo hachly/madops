@@ -584,7 +584,7 @@ describe("the panel's model picker, in the browser", () => {
     try {
       const browser = await h.browser();
       const page = await browser.page({ as: 'Cedar Admin', subAccount: 'Cedar' });
-      await page.addInitScript({ content: "try { localStorage.setItem('mados.assistant.model', 'larger'); } catch (e) {}" });
+      await page.addInitScript({ content: "try { localStorage.setItem('madops.assistant.model', 'larger'); } catch (e) {}" });
       const bodies: string[] = [];
       page.on('request', (request) => {
         if (request.method() === 'POST' && request.url().includes('/assistant/messages/send')) bodies.push(request.postData() ?? '');

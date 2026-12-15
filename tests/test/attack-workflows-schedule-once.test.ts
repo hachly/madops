@@ -533,7 +533,7 @@ describe("the schedule trigger's panel", () => {
       const browser = await h.browser();
       const page = await browser.page({ as: OWNER, subAccount: 'Acme' });
       try {
-        await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: '${theme}' }))` });
+        await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: '${theme}' }))` });
         await page.setViewportSize({ width: 1440, height: 900 });
         await page.goto(browser.path('Acme', `automation/workflows/${wf}`));
         await page.getByTestId(`trigger-${triggerId}`).click({ timeout: 30_000 });

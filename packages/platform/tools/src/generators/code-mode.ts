@@ -72,11 +72,11 @@ export interface CatalogueEntry {
 }
 
 export function scriptPath(toolName: string): string {
-  return `madOS.${toolName.replaceAll('-', '_')}`;
+  return `madOps.${toolName.replaceAll('-', '_')}`;
 }
 
 export function scriptNames(called: string): string[] {
-  const name = called.trim().replace(/^madOS\./, '');
+  const name = called.trim().replace(/^mad(?:Ops|OS)\./, '');
   return [...new Set([name, name.replace(/[.-]/g, '_')])];
 }
 
@@ -126,7 +126,7 @@ export function catalogueEntry(tool: AnyTool): CatalogueEntry {
 
 export const CATALOGUE_TYPES = `interface Entry {
   name: string;          // "contacts.list"
-  call: string;          // "madOS.contacts.list": how execute calls it
+  call: string;          // "madOps.contacts.list": how execute calls it
   title: string;
   description: string;
   kind: "read" | "write";
@@ -137,7 +137,7 @@ export const CATALOGUE_TYPES = `interface Entry {
   alsoNeeds?: { right: string; for: string }[]; // rights some inputs take too, "sites.publish" for "putting the form live"
   input: JSONSchema;
   output: JSONSchema;
-  types: string;          // its TypeScript declaration in the madOS client
+  types: string;          // its TypeScript declaration in the madOps client
 }
 declare const catalogue: Entry[]; // only the tools you may call`;
 
@@ -150,8 +150,8 @@ export const CLIENT_TYPES = `interface CallOptions {
   sub_account?: string;  // a Sub-account's id or exact name, when this connection covers several
   operation_id?: string; // this call's own operation id; by default made from the run's id and what the call does
 }
-declare const madOS: {
-  // Every tool by its name, dashes as underscores: madOS.contacts.list(input, options?).
+declare const madOps: {
+  // Every tool by its name, dashes as underscores: madOps.contacts.list(input, options?).
   // Each resolves with the tool's answer, or throws an Error with .code and, for field errors, .fields (an array of { path, message }).
   call(name: string, input?: object, options?: CallOptions): Promise<any>;
 };`;
@@ -184,13 +184,13 @@ export function codeModeTools(coreCalls: readonly string[]): { name: string; tit
       name: 'execute',
       title: 'Run code against the CRM',
       description: [
-        'Runs your JavaScript against the CRM: write an async arrow function that calls the madOS client, chains calls and returns only what you need. Each call runs as this connection, with its rights and approvals, one at a time. The code has no network, files or secrets.',
+        'Runs your JavaScript against the CRM: write an async arrow function that calls the madOps client, chains calls and returns only what you need. Each call runs as this connection, with its rights and approvals, one at a time. The code has no network, files or secrets.',
         CLIENT_TYPES,
         CSV_SCRIPT_PAGES,
         `Common calls: ${coreCalls.join(', ')}. search gives every tool's declaration (its types field).`,
         `Limits: ${CODE_MODE_LIMITS.executeMs / 1000} seconds, ${CODE_MODE_LIMITS.calls} tool calls, and the returned value is cut to fit.`,
         'Send an operation_id (a new UUID) with each script and the same one when you run it again, so no change happens twice. A change that needs a person stops the script there: tell the user, then once they decide call again with the same code and the answer\'s resume fields as given: operation_id, and approvals, which maps each such change\'s own operation id (made from what it does, never its place) to its approval id. An approval is used only for the change it was asked for; one whose change no longer comes up is used for nothing and answered back in unused_approvals.',
-        'Example: async () => { const { contacts } = await madOS.contacts.list({ filter: { field: "email", op: "contains", value: "@acme.com" }, limit: 100 }); return contacts.map((c) => ({ id: c.id, firstName: c.firstName, email: c.email })); }',
+        'Example: async () => { const { contacts } = await madOps.contacts.list({ filter: { field: "email", op: "contains", value: "@acme.com" }, limit: 100 }); return contacts.map((c) => ({ id: c.id, firstName: c.firstName, email: c.email })); }',
       ].join('\n'),
       inputSchema: {
         type: 'object',
@@ -209,8 +209,8 @@ export function codeModeTools(coreCalls: readonly string[]): { name: string; tit
 
 export const CODE_MODE_INSTRUCTIONS = [
   'This server works in a CRM: contacts, conversations, opportunities, calendars, tasks and invoices, kept per Sub-account (one business).',
-  'It has two tools: search finds the tools you may call by running JavaScript over the catalogue; execute runs JavaScript that calls them through the madOS client and returns only what you need.',
-  'If this connection covers several Sub-accounts, pass sub_account (an id or exact name); madOS.session.get() says what it covers.',
+  'It has two tools: search finds the tools you may call by running JavaScript over the catalogue; execute runs JavaScript that calls them through the madOps client and returns only what you need.',
+  'If this connection covers several Sub-accounts, pass sub_account (an id or exact name); madOps.session.get() says what it covers.',
   'Never guess ids: use the ids results give.',
   'Send an operation_id with each execute, and the same one when you run that script again.',
   'Writes that send messages or charge money may ask a person first: execute stops there; tell the user, and run it again with the approvals it gave once they decide.',
@@ -246,17 +246,22 @@ export const EXECUTE_SOURCE = String.raw`${COMPILE}
 async function main(inputs, tools) {
   const call = (name, input, options) => tools.call(String(name), { input: input === undefined ? {} : input, options: options === undefined ? {} : options });
   const node = (path) => new Proxy(function () {}, {
-    get(_target, key) { return typeof key === 'string' && key !== 'then' ? node(path.concat(key)) : undefined; },
+    get(_target, key) {
+      if (key === Symbol.toPrimitive) return () => 'madOps.' + path.join('.');
+      return typeof key === 'string' && key !== 'then' ? node(path.concat(key)) : undefined;
+    },
     apply(_target, _self, args) { return call(path.join('.'), args[0], args[1]); },
   });
-  const madOS = new Proxy({}, {
+  const madOps = new Proxy({}, {
     get(_target, key) {
+      if (key === Symbol.toPrimitive) return () => 'madOps';
       if (key === 'call') return (name, input, options) => call(name, input, options);
       return typeof key === 'string' && key !== 'then' ? node([key]) : undefined;
     },
   });
-  globalThis.madOS = madOS;
-  const answer = await __compile(inputs.code)(madOS);
+  globalThis.madOps = madOps;
+  globalThis.madOS = madOps;
+  const answer = await __compile(inputs.code)(madOps);
   return { result: answer === undefined ? null : answer };
 }`;
 
@@ -398,7 +403,7 @@ export async function runScript(args: Record<string, unknown>, host: ScriptHost,
     const { tool, input, options, id } = plan;
     const subAccount = options['sub_account'] ?? args['sub_account'];
     if (typeof subAccount === 'string' && subAccount.trim().toLowerCase() === 'all') {
-      const message = 'sub_account "all" is for one call of the tool list; in a script, list the Sub-accounts with madOS.clients.list() and call the tool in each.';
+      const message = 'sub_account "all" is for one call of the tool list; in a script, list the Sub-accounts with madOps.clients.list() and call the tool in each.';
       steps.push({ call: at, tool: tool.name, kind: changes(tool) ? 'write' : 'read', refused: 'invalid_input' });
       return { ok: false, code: 'invalid_input', message };
     }

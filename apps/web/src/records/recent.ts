@@ -9,7 +9,7 @@ export interface RecentRecord {
 }
 
 const KEEP = 5;
-const key = (userId: string, subAccountId: string) => `mados.recent-records.${userId}.${subAccountId}`;
+const key = (userId: string, subAccountId: string) => `madops.recent-records.${userId}.${subAccountId}`;
 
 export function readRecentRecords(userId: string, subAccountId: string): RecentRecord[] {
   try {

@@ -185,7 +185,7 @@ async function lowContrast(page: BrowserPage, selector: string, min = 4.5): Prom
 async function report(who: string, theme: 'light' | 'dark', width: number, extra: Record<string, string> = {}): Promise<BrowserPage> {
   const page = await browser.page({ as: who, subAccount: 'Acme' });
   await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   const query = new URLSearchParams({ view: 'calls', from: days.from, to: days.to, ...extra });
   await page.goto(`${browser.path('Acme', 'reporting')}?${query.toString()}`);
   await page.waitForFunction((t) => (globalThis as unknown as { document: { documentElement: { classList: { contains(c: string): boolean } } } }).document.documentElement.classList.contains(t), theme, { timeout: 30_000 });

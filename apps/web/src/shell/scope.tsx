@@ -59,7 +59,7 @@ const write = (key: string, value: string) => {
   }
 };
 
-const recentKey = (userId: string) => `mados.recent.${userId}`;
+const recentKey = (userId: string) => `madops.recent.${userId}`;
 
 export function readRecent(userId: string): string[] {
   try {
@@ -83,7 +83,7 @@ export function byRecent<T extends SubAccountRef>(userId: string, subAccounts: r
   return [...subAccounts].sort((a, b) => rank(a.id) - rank(b.id) || a.name.localeCompare(b.name));
 }
 
-const menuKey = (userId: string) => `mados.menu.${userId}`;
+const menuKey = (userId: string) => `madops.menu.${userId}`;
 
 export function useMenuCollapsed(userId: string | null, brandCollapsed: boolean): [boolean, (collapsed: boolean) => void] {
   const own = () => (userId ? read(menuKey(userId)) : null);

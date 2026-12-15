@@ -77,13 +77,14 @@ const BOOTSTRAP = `(() => {
   };
   window.addEventListener('message', connect);
   const ask = (type, body) => new Promise((ok, no) => { const id = ++n; waiting.set(id, [ok, no]); send(Object.assign({ type, id }, body)); });
-  window.mados = Object.freeze({
+  window.madops = Object.freeze({
     tools: Object.freeze({ call: (name, input) => ask('tools.call', { name: String(name), input: input === undefined ? {} : input }) }),
     context: () => now,
     on: (event, f) => { if (listeners[event] && typeof f === 'function') listeners[event].push(f); },
     slots: Object.freeze({ add: (item) => ask('slots.add', { item }), remove: (id) => ask('slots.remove', { itemId: String(id) }) }),
     show: (how) => ask('frame.show', { how: String(how) }),
   });
+  window.mados = window.madops;
   app.postMessage({ type: 'ready' }, '*');
 })();`;
 

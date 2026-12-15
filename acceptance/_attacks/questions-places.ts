@@ -211,7 +211,7 @@ async function collectorBuilder(h: Harness, id: string, options: { who?: string;
   const browser = await h.browser();
   const subAccount = options.subAccount ?? 'Acme';
   const page = await browser.page({ as: options.who ?? SAM, subAccount });
-  if (options.dark) await page.addInitScript(() => (globalThis as unknown as { localStorage: { setItem(k: string, v: string): void } }).localStorage.setItem('mados.preferences', JSON.stringify({ theme: 'dark' })));
+  if (options.dark) await page.addInitScript(() => (globalThis as unknown as { localStorage: { setItem(k: string, v: string): void } }).localStorage.setItem('madops.preferences', JSON.stringify({ theme: 'dark' })));
   await page.goto(browser.path(subAccount, `reputation/video-testimonials/collectors/${id}`));
   await page.getByTestId('collector-builder').waitFor({ state: 'visible', timeout: WAIT });
   return page;

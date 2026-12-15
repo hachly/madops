@@ -5,7 +5,7 @@
 import { useSyncExternalStore } from 'react';
 
 const KEEP = 12;
-const key = (userId: string, place: string) => `mados.recent-pages.${userId}.${place}`;
+const key = (userId: string, place: string) => `madops.recent-pages.${userId}.${place}`;
 const listeners = new Set<() => void>();
 const cached = new Map<string, { text: string | null; keys: string[] }>();
 

@@ -1,12 +1,12 @@
 {
-  "name": "n8n-nodes-mados",
+  "name": "n8n-nodes-madops",
   "version": "0.1.0",
   "private": true,
   "description": "n8n nodes for madOps: act on Contacts, Opportunities, messages, notes, Tasks and appointments, run any madOps action, and start workflows from madOps events.",
   "license": "MIT",
   "keywords": [
     "n8n-community-node-package",
-    "mados",
+    "madops",
     "crm"
   ],
   "engines": {
@@ -18,15 +18,15 @@
   "n8n": {
     "n8nNodesApiVersion": 1,
     "credentials": [
-      "dist/credentials/MadosApi.credentials.js"
+      "dist/credentials/MadopsApi.credentials.js"
     ],
     "nodes": [
-      "dist/nodes/Mados/Mados.node.js",
-      "dist/nodes/Mados/MadosTrigger.node.js"
+      "dist/nodes/Madops/Madops.node.js",
+      "dist/nodes/Madops/MadopsTrigger.node.js"
     ]
   },
   "scripts": {
-    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('nodes/Mados/mados.svg','dist/nodes/Mados/mados.svg')\"",
+    "build": "tsc -p tsconfig.build.json && node -e \"require('node:fs').cpSync('nodes/Madops/madops.svg','dist/nodes/Madops/madops.svg')\"",
     "typecheck": "tsc -p . --pretty false",
     "lint": "eslint --max-warnings 0 --format ../agent/eslint-formatter.cjs ."
   },

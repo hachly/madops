@@ -107,7 +107,7 @@ async function dialogMoves(theme: 'light' | 'dark', names: { keep: string; merge
   const browser = await h.browser();
   const page: BrowserPage = await browser.page({ as: OWNER, subAccount: 'Acme' });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   try {
     await page.goto(browser.path('Acme', 'contacts'));
     await page.waitForFunction((t) => (globalThis as unknown as { document: { documentElement: { classList: { contains(c: string): boolean } } } }).document.documentElement.classList.contains(t), theme, { timeout: 30_000 });

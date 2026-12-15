@@ -110,7 +110,7 @@ it("regression: a clash's new time is read in the User's own zone, not the brows
     const clash = await poll(async () => ok<{ clashes: { id: string; bookingId: string }[] }>(await sam.call('calendars.clashes.list', { status: 'open' }), "Sam's clashes").clashes.find((c) => c.bookingId === booking.id) ?? null);
     if (!clash) throw new Error('no clash for the booking');
     const page = await browser.page({ as: 'Sam', subAccount: 'Acme', timezoneId: 'Asia/Tokyo' });
-    await page.addInitScript({ content: "window.localStorage.setItem('mados.preferences', JSON.stringify({ timeZone: 'Europe/London' }));" });
+    await page.addInitScript({ content: "window.localStorage.setItem('madops.preferences', JSON.stringify({ timeZone: 'Europe/London' }));" });
     await page.goto(browser.path('Acme', 'settings/calendar-sync'));
     const card = page.locator('[data-testid="calendar-clash"]').first();
     await card.getByTestId('clash-reschedule').click({ timeout: WAIT });

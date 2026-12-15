@@ -7,7 +7,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { slug } from './state.mjs';
 
-const PREFERENCES_KEY = 'mados.preferences';
+const PREFERENCES_KEY = 'madops.preferences';
 const VIEWPORT = { width: 1280, height: 800 };
 const SCRIPTS_DOMAIN = 'scripts.harness.example';
 

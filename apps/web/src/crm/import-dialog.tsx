@@ -74,7 +74,7 @@ const SHOWN_ROWS = 100;
 
 const simple = (text: string) => text.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-const mappingKey = (place: string, kind: string, header: readonly string[]) => `mados.import-mapping.${place}.${kind}.${JSON.stringify([...header].map((h) => h.trim()).sort())}`;
+const mappingKey = (place: string, kind: string, header: readonly string[]) => `madops.import-mapping.${place}.${kind}.${JSON.stringify([...header].map((h) => h.trim()).sort())}`;
 
 function rememberedMapping(place: string, kind: string, header: readonly string[]): Record<string, string> | null {
   try {

@@ -561,8 +561,8 @@ async function commands(ctx: IExecuteFunctions | ILoadOptionsFunctions, sub: Cal
 
 const description: INodeTypeDescription = {
   displayName: 'madOps',
-  name: 'mados',
-  icon: 'file:mados.svg',
+  name: 'madops',
+  icon: 'file:madops.svg',
   group: ['transform'],
   version: 1,
   subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
@@ -571,18 +571,18 @@ const description: INodeTypeDescription = {
   inputs: ['main'],
   outputs: ['main'],
   usableAsTool: true,
-  credentials: [{ name: CREDENTIAL, required: true, testedBy: 'madosApiTest' }],
+  credentials: [{ name: CREDENTIAL, required: true, testedBy: 'madopsApiTest' }],
   properties,
 };
 
 const sub = (ctx: ILoadOptionsFunctions) => subAccountOf(ctx.getCurrentNodeParameter('subAccountId'));
 const named = (rows: { id: string; name: string }[]): INodePropertyOptions[] => rows.map((r) => ({ name: r.name, value: r.id }));
 
-export class Mados implements INodeType {
+export class Madops implements INodeType {
   description = description;
 
   methods = {
-    credentialTest: { madosApiTest: testCredential },
+    credentialTest: { madopsApiTest: testCredential },
     loadOptions: {
       async getSubAccounts(this: ILoadOptionsFunctions): Promise<INodePropertyOptions[]> {
         const own = { name: "Default (the credential's, or the key's own)", value: '' };

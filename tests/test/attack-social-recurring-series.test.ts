@@ -440,7 +440,7 @@ async function opened(path: string, theme: 'light' | 'dark', width: Width): Prom
   const browser = await h.browser();
   const page = await browser.page({ as: SAM, subAccount: 'Acme' });
   await page.setViewportSize(WIDTHS[width]);
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.goto(browser.path('Acme', path));
   await page.waitForFunction((t) => (globalThis as unknown as { document: { documentElement: { classList: { contains(c: string): boolean } } } }).document.documentElement.classList.contains(t), theme, { timeout: 30_000 });
   return page;

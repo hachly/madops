@@ -134,9 +134,9 @@ Your MCP address is `https://mcp.madops.ai`. When you connect, enter your worksp
 In a coding agent, add it with one line:
 
 ```sh
-claude mcp add --transport http mados https://mcp.madops.ai           # Claude Code
-codex mcp add mados --url https://mcp.madops.ai && codex mcp login mados   # Codex
-gemini mcp add --transport http mados https://mcp.madops.ai           # Gemini CLI
+claude mcp add --transport http madops https://mcp.madops.ai          # Claude Code
+codex mcp add madops --url https://mcp.madops.ai && codex mcp login madops   # Codex
+gemini mcp add --transport http madops https://mcp.madops.ai          # Gemini CLI
 ```
 
 <details>
@@ -145,13 +145,13 @@ gemini mcp add --transport http mados https://mcp.madops.ai           # Gemini C
 `.cursor/mcp.json`:
 
 ```json
-{ "mcpServers": { "mados": { "url": "https://mcp.madops.ai" } } }
+{ "mcpServers": { "madops": { "url": "https://mcp.madops.ai" } } }
 ```
 
 `.vscode/mcp.json`:
 
 ```json
-{ "servers": { "mados": { "type": "http", "url": "https://mcp.madops.ai" } } }
+{ "servers": { "madops": { "type": "http", "url": "https://mcp.madops.ai" } } }
 ```
 
 </details>
@@ -192,7 +192,7 @@ This repository holds all of madOps, including the multi-agency layer, white-lab
 One machine with Docker runs everything over HTTPS: Postgres, search, live updates, sign-in and the app, with Caddy in front.
 
 ```sh
-git clone https://github.com/hachly/mados && cd mados
+git clone https://github.com/hachly/madops && cd madops
 sh selfhost/init-env.sh      # then set your neutral domain, Agency name and Owner's email in selfhost/.env
 docker compose -f selfhost/compose.yaml --env-file selfhost/.env up --build -d
 curl -k https://localhost/health

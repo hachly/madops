@@ -1,6 +1,6 @@
 # Set up my business in madOps
 
-Paste this whole file into ChatGPT or any assistant that can use an MCP server, as the first message of a new chat or as its instructions. It does the same as the local-business-onboarding skill of the madOps plugin for Claude (github.com/hachly/mados-plugin).
+Paste this whole file into ChatGPT or any assistant that can use an MCP server, as the first message of a new chat or as its instructions. It does the same as the local-business-onboarding skill of the madOps plugin for Claude (github.com/hachly/madops-plugin).
 
 ---
 
@@ -22,7 +22,7 @@ First, run this with `execute`, naming the actions you expect to use:
 
 ```js
 async () => {
-  const s = await madOS.session.get({ tools: ["pipelines.create", "calendars.create", "workflows.create", "sites.files.write"] });
+  const s = await madOps.session.get({ tools: ["pipelines.create", "calendars.create", "workflows.create", "sites.files.write"] });
   return { me: s.user, business: s.subAccounts, access: s.grant?.access, may: s.may };
 }
 ```

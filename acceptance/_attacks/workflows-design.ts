@@ -68,7 +68,7 @@ async function open(h: Harness, theme: Theme, where: string, size: { width: numb
   const page = await browser.page({ as: USER, subAccount: 'Acme' });
   await page.setViewportSize(size);
   if (fixedAt !== undefined) await page.clock.setFixedTime(new Date(fixedAt));
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.goto(browser.path('Acme', where));
   await page.waitForFunction((t) => (globalThis as unknown as Win).document.documentElement.classList.contains(t), theme, { timeout: WAIT });
   return page;
@@ -86,7 +86,7 @@ async function ownerPage(h: Harness, theme: Theme, path: string): Promise<Browse
   const browser = await h.browser();
   const page = await browser.page({ as: OWNER, subAccount: 'Acme' });
   await page.setViewportSize(SIZE);
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.goto(path.startsWith('/') ? path : browser.path('Acme', path));
   return page;
 }
@@ -290,7 +290,7 @@ const checks: AttackChecks = {
       const browser = await h.browser();
       page = await browser.page({ as: OWNER, subAccount: 'Acme' });
       await page.setViewportSize(SIZE);
-      await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(themeOf(ctx))} }))` });
+      await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(themeOf(ctx))} }))` });
       await page.goto(browser.path('Acme', `contacts/${rosa.id}`));
       await page.getByTestId('record-menu').click({ timeout: WAIT });
       await page.getByTestId('contact-erase').click({ timeout: WAIT });
@@ -339,7 +339,7 @@ const checks: AttackChecks = {
       const browser = await h.browser();
       page = await browser.page({ as: OWNER, subAccount: 'Acme' });
       await page.setViewportSize(SIZE);
-      await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(themeOf(ctx))} }))` });
+      await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(themeOf(ctx))} }))` });
       await page.goto(browser.path('Acme', 'automation'));
       await page.getByRole('button', { name: `Actions for ${made.name}` }).first().click({ timeout: WAIT });
       await page.getByTestId('workflow-copy-to').click({ timeout: WAIT });
@@ -367,7 +367,7 @@ const checks: AttackChecks = {
       const browser = await h.browser();
       page = await browser.page({ as: OWNER, subAccount: 'Acme' });
       await page.setViewportSize(SIZE);
-      await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(themeOf(ctx))} }))` });
+      await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(themeOf(ctx))} }))` });
       await page.goto('/agency/clients');
       await page.getByTestId('create-client-open').click({ timeout: WAIT });
       const writes: string[] = [];

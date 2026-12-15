@@ -23,7 +23,7 @@ const REFUSE_SESSION_STORAGE = `(() => {
   const original = { getItem: proto.getItem, setItem: proto.setItem, removeItem: proto.removeItem };
   for (const name of ['getItem', 'setItem', 'removeItem']) {
     proto[name] = function (key, ...rest) {
-      if (this === window.sessionStorage && key !== 'mados.session') throw new DOMException('The operation is insecure.', 'SecurityError');
+      if (this === window.sessionStorage && key !== 'madops.session') throw new DOMException('The operation is insecure.', 'SecurityError');
       return original[name].call(this, key, ...rest);
     };
   }

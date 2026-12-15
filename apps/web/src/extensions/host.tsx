@@ -54,7 +54,7 @@ interface Pending {
 const SLOTS = ['menu-link', 'button', 'banner'] as const;
 const HEARTBEAT_MS = 1_000;
 const HUNG_MS = 4_000;
-const PREVIEW_KEY = 'mados.scripts.preview';
+const PREVIEW_KEY = 'madops.scripts.preview';
 
 export function previewedDrafts(): Record<string, number> {
   try {

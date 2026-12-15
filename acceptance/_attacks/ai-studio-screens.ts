@@ -159,8 +159,8 @@ async function shoot(page: BrowserPage, name: string, ready: () => Promise<unkno
   const theme = (value: 'light' | 'dark') =>
     page.evaluate((v) => {
       const store = (globalThis as unknown as { localStorage: { getItem(k: string): string | null; setItem(k: string, x: string): void } }).localStorage;
-      const was = JSON.parse(store.getItem('mados.preferences') ?? '{}') as Record<string, unknown>;
-      store.setItem('mados.preferences', JSON.stringify({ ...was, theme: v }));
+      const was = JSON.parse(store.getItem('madops.preferences') ?? '{}') as Record<string, unknown>;
+      store.setItem('madops.preferences', JSON.stringify({ ...was, theme: v }));
     }, value);
   await page.waitForTimeout(800);
   await page.screenshot({ path: join(shotDir(), `ai-studio-${name}-light.png`) }).catch(() => undefined);

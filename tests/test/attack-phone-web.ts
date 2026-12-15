@@ -206,7 +206,7 @@ export interface Opened {
 export async function opened(browser: HarnessBrowser, path: string, options: { size?: Size; theme: Theme; as?: string; desktop?: boolean }): Promise<Opened> {
   const page = await browser.page({ as: options.as ?? USER, subAccount: SUB, ...(options.desktop ? {} : { phone: options.size ?? PHONES[0] }) });
   if (options.desktop) await page.setViewportSize({ width: 1440, height: 960 });
-  await page.context().addInitScript({ content: `try { window.localStorage.setItem('mados.preferences', ${arg(JSON.stringify({ theme: options.theme, timeZone: 'Europe/London' }))}); } catch {}` });
+  await page.context().addInitScript({ content: `try { window.localStorage.setItem('madops.preferences', ${arg(JSON.stringify({ theme: options.theme, timeZone: 'Europe/London' }))}); } catch {}` });
   await page.context().addInitScript({ content: PAGE_TOOLS });
   await page.goto(browser.path(SUB, path));
   await page.locator('#main').waitFor({ state: 'attached', timeout: WAIT });

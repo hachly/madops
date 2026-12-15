@@ -3,7 +3,7 @@
 
 import { createHash } from 'node:crypto';
 import type { IDataObject, IHookFunctions, ILoadOptionsFunctions, INodePropertyOptions, INodeType, INodeTypeDescription, IWebhookFunctions, IWebhookResponseData } from '../../n8n.ts';
-import { CREDENTIAL, MadosError, callTool, choices, deliveryIsSigned, everyPage, subAccountOf } from './api.ts';
+import { CREDENTIAL, MadopsError, callTool, choices, deliveryIsSigned, everyPage, subAccountOf } from './api.ts';
 
 const EVENTS: { value: string; name: string; description: string }[] = [
   { value: 'contact.created', name: 'Contact Created', description: 'Needs view in Contacts' },
@@ -46,7 +46,7 @@ const ownerOf = (ctx: IHookFunctions): string =>
 function addressOf(ctx: IHookFunctions): string {
   const url = ctx.getNodeWebhookUrl('default');
   if (!url) throw new Error('n8n gave this trigger no address.');
-  return `${url}${url.includes('?') ? '&' : '?'}madosOwner=${ownerOf(ctx)}`;
+  return `${url}${url.includes('?') ? '&' : '?'}madopsOwner=${ownerOf(ctx)}`;
 }
 
 const ownsKept = (ctx: IHookFunctions, kept: Kept): boolean => kept.owner !== undefined && kept.owner === ownerOf(ctx);
@@ -73,7 +73,7 @@ async function unsubscribe(ctx: IHookFunctions, id: string, sub: { subAccountId?
   try {
     await callTool(ctx, 'webhooks.subscriptions.delete', true, { id }, sub);
   } catch (error) {
-    if (!(error instanceof MadosError && error.code === 'not_found')) throw error;
+    if (!(error instanceof MadopsError && error.code === 'not_found')) throw error;
   }
 }
 
@@ -112,8 +112,8 @@ function forget(kept: Kept): void {
 
 const description: INodeTypeDescription = {
   displayName: 'madOps Trigger',
-  name: 'madosTrigger',
-  icon: 'file:mados.svg',
+  name: 'madopsTrigger',
+  icon: 'file:madops.svg',
   group: ['trigger'],
   version: 1,
   subtitle: '={{$parameter["events"].join(", ")}}',
@@ -144,7 +144,7 @@ const description: INodeTypeDescription = {
   ],
 };
 
-export class MadosTrigger implements INodeType {
+export class MadopsTrigger implements INodeType {
   description = description;
 
   methods = {

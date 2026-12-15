@@ -21,7 +21,7 @@ import { useToast } from '../shell/toasts.tsx';
 const MOST = 1000;
 const PAGE = 500;
 const IDS_AT_ONCE = 50;
-const RUNS_KEY = 'mados.add-to-pipeline.runs';
+const RUNS_KEY = 'madops.add-to-pipeline.runs';
 
 function selectionRun(selection: string, fresh = false): string {
   try {

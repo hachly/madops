@@ -270,7 +270,7 @@ export function surfaceTools(options: SurfaceOptions): AnyTool[] {
     actionClass: 'reversible',
     scope: 'account',
     permission: { module: 'settings', action: 'manage-settings' },
-    examples: [{ name: 'help', source: "mados.slots.add('menu-link', { label: 'Help' })", slots: [{ slot: 'menu-link', label: 'Help' }] }],
+    examples: [{ name: 'help', source: "madops.slots.add('menu-link', { label: 'Help' })", slots: [{ slot: 'menu-link', label: 'Help' }] }],
     handler: async (input, context) => {
       accountOnly(context);
       checkSource(input);
@@ -308,7 +308,7 @@ export function surfaceTools(options: SurfaceOptions): AnyTool[] {
     actionClass: 'reversible',
     scope: 'account',
     permission: { module: 'settings', action: 'manage-settings' },
-    examples: [{ id: EXAMPLE_ID, source: "mados.slots.add('menu-link', { label: 'Help' })" }],
+    examples: [{ id: EXAMPLE_ID, source: "madops.slots.add('menu-link', { label: 'Help' })" }],
     handler: async (input, context) => {
       const s = await ownScript(context, input.id);
       checkSource(input);

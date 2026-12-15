@@ -5,7 +5,7 @@
 import { SIGNED_OUT } from '@mados/shared';
 import { expect, test, type Page } from '@playwright/test';
 
-const STORAGE_KEY = 'mados.preferences';
+const STORAGE_KEY = 'madops.preferences';
 
 async function open(page: Page, path: string, prefs: Record<string, string> = {}) {
   await page.addInitScript(

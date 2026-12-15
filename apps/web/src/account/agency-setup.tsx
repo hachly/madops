@@ -17,7 +17,7 @@ import { AppLink } from './parts.tsx';
 import { CHOOSE_PLAN_HREF } from './billing-settings.tsx';
 import { ownBusinessOnly } from './billing-types.ts';
 
-const hiddenKey = (userId: string) => `mados.agency-setup-hidden.${userId}`;
+const hiddenKey = (userId: string) => `madops.agency-setup-hidden.${userId}`;
 
 function wasHidden(key: string): boolean {
   try {

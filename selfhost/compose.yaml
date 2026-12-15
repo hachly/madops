@@ -136,7 +136,7 @@ x-app: &app
   build:
     context: ..
     dockerfile: infra/docker/app.Dockerfile
-  image: mados-app:selfhost
+  image: madops-app:selfhost
   environment: &app-env
     <<: *provider-env
     NODE_ENV: production
@@ -152,7 +152,7 @@ x-app: &app
     MADOS_FILE_ORIGIN: https://${MADOS_APP_HOST:-localhost}
     MADOS_SOURCE_URL: ${MADOS_SOURCE_URL:-}
     MADOS_SCRIPTS_DOMAIN:
-    MADOS_MEDIA_DIR: /var/lib/mados/media
+    MADOS_MEDIA_DIR: /var/lib/madops/media
     MADOS_MEDIA_ORIGIN: https://media.${MADOS_NEUTRAL_DOMAIN:?set it in selfhost/.env}
     MADOS_WEB_SITES_DOMAIN: sites.${MADOS_NEUTRAL_DOMAIN:?set it in selfhost/.env}
     MADOS_WEB_PREVIEW_DOMAIN: preview.${MADOS_NEUTRAL_DOMAIN:?set it in selfhost/.env}
@@ -307,7 +307,7 @@ services:
     <<: *app
     command: ["all"]
     volumes:
-      - media:/var/lib/mados/media
+      - media:/var/lib/madops/media
     depends_on:
       migrate:
         condition: service_completed_successfully

@@ -61,7 +61,7 @@ it.each([
   try {
     await page.setViewportSize({ width, height: 844 });
     await page.emulateMedia({ colorScheme: theme });
-    await page.context().addInitScript({ content: `(() => { try { const k = 'mados.preferences'; const was = JSON.parse(localStorage.getItem(k) || '{}'); localStorage.setItem(k, JSON.stringify({ ...was, theme: ${JSON.stringify(theme)} })); } catch {} })();` });
+    await page.context().addInitScript({ content: `(() => { try { const k = 'madops.preferences'; const was = JSON.parse(localStorage.getItem(k) || '{}'); localStorage.setItem(k, JSON.stringify({ ...was, theme: ${JSON.stringify(theme)} })); } catch {} })();` });
     const seen: Record<string, unknown> = {};
     for (const [name, at, waitFor] of PAGES) {
       await page.goto(`/s/${h.world.subAccount('Acme').id}/${at}`);

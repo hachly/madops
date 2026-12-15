@@ -570,7 +570,7 @@ export function createMcpHandler(options: McpOptions): (request: Request) => Pro
       const mismatch = headerMismatch(request, message.method, params, version);
       if (mismatch !== null) return rpcError(id, -32020, mismatch, undefined, 400);
     }
-    const serverInfo = { name: options.serverName ?? 'mados', version: '0.1.0' };
+    const serverInfo = { name: options.serverName ?? 'madops', version: '0.1.0' };
     const surface = mcpSurfaceOf(request, options.codeMode !== undefined);
     const instructions = surface === 'code' ? CODE_MODE_INSTRUCTIONS : surface === 'chatgpt' ? CHATGPT_INSTRUCTIONS : MCP_INSTRUCTIONS;
     const answer = (result: Record<string, unknown>, cache?: { ttlMs: number }): Response =>

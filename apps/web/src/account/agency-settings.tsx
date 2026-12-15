@@ -120,7 +120,7 @@ export function AgencySettingsPage() {
     if (s.id === 'activity' && !allowed?.has('keys.list')) return false;
     return sectionTools(s).some((tool) => allowed?.has(tool));
   });
-  const list = useSettingsList(sections, 'mados.agency-settings.folded');
+  const list = useSettingsList(sections, 'madops.agency-settings.folded');
   const open = available.find((s) => s.id === (section === 'menu-layouts' ? 'brand-menu' : section)) ?? sections.find((s) => s.id === FIRST_SECTION) ?? sections[0];
   const picked = section !== undefined;
   if (!open) {

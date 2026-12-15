@@ -97,7 +97,7 @@ const SORT_LABEL: Record<SortKey, MessageKey> = {
   nextChargeAt: 'agency.clients.nextChargeColumn',
 };
 const BILLING_STATES: readonly BillingState[] = CLIENT_BILLING_STATES;
-const COLUMNS_KEY = 'mados.agency.clients.columns';
+const COLUMNS_KEY = 'madops.agency.clients.columns';
 const LIST_ACTIONS = ['clients.create', 'clients.export', 'reports.schedules.list', 'snapshots.list', 'client-plans.list', 'clients.tags.add', 'clients.tags.remove', 'clients.bulk.start', 'rebilling.set'] as const;
 type TagAction = 'add' | 'remove';
 

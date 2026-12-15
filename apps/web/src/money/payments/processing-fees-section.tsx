@@ -23,7 +23,7 @@ type Fee = ToolOutput<'payments.processing-fees.get'>['fees'][number];
 
 const SAMPLE_MICROS = 100_000_000;
 
-const noteKey = (userId: string) => `mados.processing-fee-note.${userId}`;
+const noteKey = (userId: string) => `madops.processing-fee-note.${userId}`;
 
 function putAway(key: string): string | null {
   try {

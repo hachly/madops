@@ -60,7 +60,7 @@ async function opened(look: Look): Promise<BrowserPage> {
   const page = await (await h.browser()).page({ as: OWNER, subAccount: 'Acme', ...(look.phone ? { phone: { width: look.width, height: look.height } } : {}) });
   if (!look.phone) await page.setViewportSize({ width: look.width, height: look.height });
   await page.emulateMedia({ colorScheme: look.theme });
-  await page.context().addInitScript({ content: `try { window.localStorage.setItem('mados.preferences', ${JSON.stringify(JSON.stringify({ theme: look.theme }))}); } catch {}` });
+  await page.context().addInitScript({ content: `try { window.localStorage.setItem('madops.preferences', ${JSON.stringify(JSON.stringify({ theme: look.theme }))}); } catch {}` });
   await page.goto(SCREEN());
   await page.getByTestId('a2p').waitFor();
   return page;

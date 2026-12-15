@@ -156,7 +156,7 @@ async function open(theme: 'light' | 'dark', width: number, path: string, query:
     if (period) asked.push({ metric: url.searchParams.get('metric') ?? '', period: JSON.parse(period) as Opened['asked'][number]['period'], compare: url.searchParams.get('compare') });
   });
   await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.goto(`${browser.path('Acme', path)}?${new URLSearchParams(query).toString()}`);
   await page.waitForFunction((t) => (globalThis as unknown as { document: { documentElement: { classList: { contains(c: string): boolean } } } }).document.documentElement.classList.contains(t), theme, { timeout: 30_000 });
   return { page, asked };

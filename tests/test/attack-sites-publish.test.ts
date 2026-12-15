@@ -301,17 +301,17 @@ describe("a custom domain's life", () => {
     const txt = added.records.find((r) => r.type === 'TXT');
     const cname = added.records.find((r) => r.type === 'CNAME');
     expect(added.records.map((r) => r.type).sort(), 'a TXT and a CNAME record').toEqual(['CNAME', 'TXT']);
-    expect(txt?.host, 'the TXT record is at the challenge name').toBe(`_mados-challenge.${host}`);
-    expect(txt?.value ?? '', 'with a value of its own').toMatch(/^mados-verify=[0-9a-f]{32}$/);
+    expect(txt?.host, 'the TXT record is at the challenge name').toBe(`_madops-challenge.${host}`);
+    expect(txt?.value ?? '', 'with a value of its own').toMatch(/^madops-verify=[0-9a-f]{32}$/);
     expect([cname?.host, (cname?.value ?? '').length > 0], 'the CNAME is the host itself, pointing at our edge').toEqual([host, true]);
 
     const none = await admin().call('sites.domains.verify', { id: added.id });
     expect(code(none), 'verify with no records').toBe('invalid_input');
-    expect(message(none), 'names both records').toContain(`TXT record at _mados-challenge.${host}`);
+    expect(message(none), 'names both records').toContain(`TXT record at _madops-challenge.${host}`);
     h.fakes.dns.publish(added.records.filter((r) => r.type === 'CNAME'));
     const noTxt = await admin().call('sites.domains.verify', { id: added.id });
     expect(code(noTxt), 'verify with the CNAME alone').toBe('invalid_input');
-    expect(message(noTxt), 'names the TXT record and its value').toContain(`TXT record at _mados-challenge.${host} (${txt?.value ?? ''})`);
+    expect(message(noTxt), 'names the TXT record and its value').toContain(`TXT record at _madops-challenge.${host} (${txt?.value ?? ''})`);
     expect(message(noTxt).includes('CNAME record'), 'and not the CNAME, which is there').toBe(false);
     expect(h.fakes.edge.routes(host), 'nothing is bound at the edge').toBe(false);
     expect((await get(`https://${host}/`)).status, 'the host serves nothing yet').toBeGreaterThanOrEqual(400);
@@ -360,7 +360,7 @@ describe("a custom domain's life", () => {
     const added = ok<Domain>(await admin().call('sites.domains.add', { projectId: p.id, host }), 'connecting it');
     h.fakes.dns.publish(added.records);
     ok(await admin().call('sites.domains.verify', { id: added.id }), 'verifying');
-    h.fakes.dns.remove('TXT', `_mados-challenge.${host}`);
+    h.fakes.dns.remove('TXT', `_madops-challenge.${host}`);
     const again = await admin().call('sites.domains.verify', { id: added.id });
     expect(again.ok, `verify after the TXT record went: ${JSON.stringify(again).slice(0, 300)}`).toBe(true);
     expect([ok<Domain>(again, 'verify').status, ok<Domain>(again, 'verify').certificate]).toEqual(['verified', 'issued']);
@@ -378,7 +378,7 @@ describe("a custom domain's life", () => {
     const restore = certificates(() => state);
     try {
       expect(ok<Domain>(await admin().call('sites.domains.verify', { id: added.id }), 'verifying').certificate).toBe('pending');
-      h.fakes.dns.remove('TXT', `_mados-challenge.${host}`);
+      h.fakes.dns.remove('TXT', `_madops-challenge.${host}`);
       state = 'issued';
       const again = await admin().call('sites.domains.verify', { id: added.id });
       expect(again.ok, `Check again: ${JSON.stringify(again).slice(0, 400)}`).toBe(true);
@@ -397,7 +397,7 @@ describe("a custom domain's life", () => {
     const added = ok<Domain>(await admin().call('sites.domains.add', { projectId: p.id, host: root }), 'connecting the root');
     expect(added.rootMode).toBe('redirect-to-www');
     expect(added.notice ?? '', 'the notice says visitors go to www').toContain(`www.${root}`);
-    expect(added.records.map((r) => `${r.type} ${r.host}`).sort(), 'TXT and an address record at the root, CNAME at www').toEqual([`A ${root}`, `CNAME www.${root}`, `TXT _mados-challenge.${root}`]);
+    expect(added.records.map((r) => `${r.type} ${r.host}`).sort(), 'TXT and an address record at the root, CNAME at www').toEqual([`A ${root}`, `CNAME www.${root}`, `TXT _madops-challenge.${root}`]);
     h.fakes.dns.publish(added.records);
     ok(await admin().call('sites.domains.verify', { id: added.id }), 'verifying');
     const sent = await get(`https://${root}/prices?ref=ad`);
@@ -446,7 +446,7 @@ describe('an install with no redirect service for roots', () => {
     const added = ok<Domain>(await as.call('sites.domains.add', { projectId: p.id, host: root }), 'connecting a root');
     expect({ mode: added.rootMode, records: added.records.map((r) => `${r.type} ${r.host}`).sort(), forwards: (added.notice ?? '').includes(`forward ${root} to https://www.${root}`) }).toEqual({
       mode: 'redirect-to-www',
-      records: [`CNAME www.${root}`, `TXT _mados-challenge.${root}`],
+      records: [`CNAME www.${root}`, `TXT _madops-challenge.${root}`],
       forwards: true,
     });
   }, 300_000);

@@ -40,10 +40,10 @@ async function kingsmeadPage(type: string): Promise<Page> {
   await page.setViewportSize({ width: 1440, height: 900 });
   await page.addInitScript({
     content: `(() => {
-      const saved = JSON.parse(window.sessionStorage.getItem('mados.session') || 'null');
+      const saved = JSON.parse(window.sessionStorage.getItem('madops.session') || 'null');
       if (saved && !saved.subAccounts.some((x) => x.id === ${JSON.stringify(kingsmead)})) {
         saved.subAccounts.push({ id: ${JSON.stringify(kingsmead)}, name: 'Kingsmead Dental' });
-        window.sessionStorage.setItem('mados.session', JSON.stringify(saved));
+        window.sessionStorage.setItem('madops.session', JSON.stringify(saved));
       }
     })();`,
   });

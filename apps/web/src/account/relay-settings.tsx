@@ -17,7 +17,7 @@ import { Loaded } from './parts.tsx';
 type Connection = ToolOutput<'relay-connection.get'>;
 
 const READ = 'relay-connection.get';
-export const RELAY_SETUP_FLAG = 'mados.setup.relay';
+export const RELAY_SETUP_FLAG = 'madops.setup.relay';
 
 export function useRelaySection(): boolean {
   return useToolQuery(READ, {}).data?.available === true;

@@ -719,7 +719,7 @@ const checks: AttackChecks = {
     const slug = (await portalOf(h, expect)).slug;
     const at = await portalHost(h);
     const { page, states } = await onPortalHost(h, at.host);
-    const sessions = async () => (await page.evaluate(() => Object.keys((globalThis as unknown as { sessionStorage: Record<string, string> }).sessionStorage))).filter((key) => key === 'mados.session' || key.startsWith('mados.member.'));
+    const sessions = async () => (await page.evaluate(() => Object.keys((globalThis as unknown as { sessionStorage: Record<string, string> }).sessionStorage))).filter((key) => key === 'madops.session' || key.startsWith('madops.member.'));
     const toSignIn = async (what: string): Promise<string> => {
       const shown = await page.locator('[data-testid="member-email"]').waitFor({ state: 'visible', timeout: 150_000 }).then(() => true, () => false);
       const url = new URL(page.url());
@@ -776,7 +776,7 @@ const checks: AttackChecks = {
       const home = await page.locator('[data-testid="member-home"]').waitFor({ state: 'visible', timeout: 150_000 }).then(() => true, () => false);
       expect.ok(home && new URL(page.url()).pathname === `/portal/${slug}`, `${what}: she lands on the portal's home, signed in (at ${new URL(page.url()).pathname})`);
       const kept = await page.evaluate(() => Object.keys((globalThis as unknown as { sessionStorage: Record<string, string> }).sessionStorage));
-      expect.ok(kept.includes(`mados.member.${slug}`) && !kept.includes('mados.session'), `${what}: the session is kept for this portal alone (${kept.join(', ')})`);
+      expect.ok(kept.includes(`madops.member.${slug}`) && !kept.includes('madops.session'), `${what}: the session is kept for this portal alone (${kept.join(', ')})`);
     };
     const { page } = await onPortalHost(h, at.host);
     await page.goto(link || `https://${at.host}/portal/${slug}`);

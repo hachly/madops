@@ -60,7 +60,7 @@ import { STICKY_COLOURS, type Definition, type Step, type StickyColour, type Wor
 import type { Draft } from './use-draft.ts';
 import { deleteQuestion, stepsGoneWith, type Ask } from './confirm.tsx';
 
-const CLIPBOARD = 'mados.workflows.clipboard';
+const CLIPBOARD = 'madops.workflows.clipboard';
 
 interface Clipboard {
   subAccountId: string;

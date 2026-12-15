@@ -28,7 +28,7 @@ afterAll(async () => {
 async function open(as: string, subAccount: string, path: string, options: { width?: number; theme?: 'light' | 'dark' } = {}): Promise<BrowserPage> {
   const page = await browser.page({ as, subAccount });
   if (options.width !== undefined) await page.setViewportSize({ width: options.width, height: 800 });
-  if (options.theme) await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: '${options.theme}' }))` });
+  if (options.theme) await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: '${options.theme}' }))` });
   await page.goto(path.startsWith('/s/') || path.startsWith('/agency') ? path : browser.path(subAccount, path));
   await page.waitForLoadState('networkidle');
   await page.waitForTimeout(500);

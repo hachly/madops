@@ -285,7 +285,7 @@ export function ActionPicker({ onChoose, onClose, triggerKinds = [] }: { onChoos
       icon={Plus}
       tabs={tabs}
       searchLabel={t('automation.picker.searchActions')}
-      recentKey="mados.workflows.recent-actions"
+      recentKey="madops.workflows.recent-actions"
       onPick={choose}
       onClose={onClose}
       testIds={{ panel: 'add-step-menu', search: 'add-step-search', entry: 'add-step-' }}
@@ -339,7 +339,7 @@ export function TriggerPicker({ kinds, onChoose, onClose }: { kinds: readonly Tr
       icon={Zap}
       tabs={tabs}
       searchLabel={t('automation.picker.searchTriggers')}
-      recentKey="mados.workflows.recent-triggers"
+      recentKey="madops.workflows.recent-triggers"
       onPick={choose}
       onClose={onClose}
       testIds={{ panel: 'trigger-picker', search: 'trigger-picker-search', entry: 'trigger-choice-' }}

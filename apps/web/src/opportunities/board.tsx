@@ -60,7 +60,7 @@ interface PendingMove {
 }
 
 function useFolded(pipelineId: string): [ReadonlySet<string>, (stageId: string) => void] {
-  const key = `mados.opportunities.folded.${pipelineId}`;
+  const key = `madops.opportunities.folded.${pipelineId}`;
   const [folded, setFolded] = useState<ReadonlySet<string>>(() => {
     try {
       const saved: unknown = JSON.parse(window.localStorage.getItem(key) ?? '[]');

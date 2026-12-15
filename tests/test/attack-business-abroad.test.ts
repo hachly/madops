@@ -199,7 +199,7 @@ describe('the screens of a business outside the US', () => {
         const page = await browser.page(open);
         try {
           await page.setViewportSize(size);
-          await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)}, timeZone: 'Asia/Tbilisi' }))` });
+          await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)}, timeZone: 'Asia/Tbilisi' }))` });
           if (hooks.before) await hooks.before(page);
           await page.goto(url);
           await page.locator(ready).first().waitFor({ state: 'visible', timeout: 30_000 });
@@ -240,7 +240,7 @@ describe('the screens of a business outside the US', () => {
     for (const theme of ['light', 'dark'] as const) {
       const page = await browser.page({ as: OWNER, subAccount: 'Acme' });
       try {
-        await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)}, timeZone: 'Asia/Tbilisi' }))` });
+        await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)}, timeZone: 'Asia/Tbilisi' }))` });
         await page.goto(`/s/${acme}/settings/payment-accounts`);
         await page.getByTestId('connect-provider-fake-b').click({ timeout: 30_000 });
         await page.getByTestId('connect-not-in-country').waitFor({ state: 'visible', timeout: 30_000 });

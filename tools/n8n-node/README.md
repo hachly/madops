@@ -1,4 +1,4 @@
-# n8n-nodes-mados
+# n8n-nodes-madops
 
 n8n nodes for madOps. **madOps** acts on Contacts, Opportunities, messages, notes, Tasks and
 appointments, and **Any Action** runs anything else madOps can do. **madOps Trigger** starts a
@@ -11,7 +11,7 @@ operation ids and Activity log.
 
 ### From n8n's Community Nodes (self-hosted n8n)
 
-In n8n, go to **Settings, Community Nodes, Install**. Enter `n8n-nodes-mados`, agree to the
+In n8n, go to **Settings, Community Nodes, Install**. Enter `n8n-nodes-madops`, agree to the
 notice, then choose **Install**. The nodes appear under "madOps" in the nodes panel.
 
 ### Manual install (self-hosted n8n)
@@ -20,20 +20,20 @@ On the machine or in the container that runs n8n:
 
 ```sh
 mkdir -p ~/.n8n/nodes && cd ~/.n8n/nodes
-npm install n8n-nodes-mados
+npm install n8n-nodes-madops
 ```
 
 Restart n8n. With Docker, run the same commands in the container (`docker exec -it <container> sh`),
-or mount a volume at `/home/node/.n8n` that holds `nodes/node_modules/n8n-nodes-mados`. If
+or mount a volume at `/home/node/.n8n` that holds `nodes/node_modules/n8n-nodes-madops`. If
 `N8N_USER_FOLDER` is set, use `$N8N_USER_FOLDER/.n8n/nodes` instead.
 
 ### From this repository, before a release
 
 ```sh
 corepack enable && pnpm install
-pnpm --filter n8n-nodes-mados build
-cd tools/n8n-node && npm pack        # makes n8n-nodes-mados-<version>.tgz
-cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-mados-<version>.tgz
+pnpm --filter n8n-nodes-madops build
+cd tools/n8n-node && npm pack        # makes n8n-nodes-madops-<version>.tgz
+cd ~/.n8n/nodes && npm install /path/to/n8n-nodes-madops-<version>.tgz
 ```
 
 Restart n8n.
@@ -103,7 +103,7 @@ what it did the first time, and does nothing again.
 - By default the id is made from the execution, the node, its run and the item. When n8n retries
   a failed step (**Retry On Fail**), or you retry a failed execution from its list, the step reuses
   its ids, so a Contact added before the failure is not added twice. The first execution's id is
-  kept in the execution's custom data (`madosFirstExecution`) for this. madOps keeps an operation
+  kept in the execution's custom data (`madopsFirstExecution`) for this. madOps keeps an operation
   id's answer for 24 hours.
 - An AI agent that uses the node as a tool runs it anew for each call: give it an Operation ID
   when a retried call must act once.
@@ -123,7 +123,7 @@ self-hosted n8n, such as `WEBHOOK_URL=https://n8n.youragency.com/`.
 When the workflow is activated, or listens for a test event, the trigger subscribes its n8n
 address to those events (`webhooks.subscriptions.create`). It keeps the subscription's signing
 secret in the node. When the workflow is deactivated, it deletes its subscriptions on that
-address. The address carries a mark of its n8n, workflow and node (`?madosOwner=...`), so a
+address. The address carries a mark of its n8n, workflow and node (`?madopsOwner=...`), so a
 copy of the workflow, on this n8n or another, never touches the original's subscription. Changing the events or the Sub-account makes a new subscription the next time the
 workflow is activated. Only the key that made a subscription can delete it, so deactivate the
 workflow before you put another key in its credential. Its old subscription otherwise stays in
@@ -164,7 +164,7 @@ same event `id`, so use the `id` to drop a repeat.
 
 ## Development
 
-- `pnpm --filter n8n-nodes-mados build` compiles to `dist/` as CommonJS, which n8n loads.
+- `pnpm --filter n8n-nodes-madops build` compiles to `dist/` as CommonJS, which n8n loads.
 - `pnpm check` type-checks and lints the package.
 - The package depends on nothing. `n8n.ts` declares the parts of n8n's node interface it uses.
 
@@ -174,7 +174,7 @@ The package is `private` in this repository, so nothing publishes it by accident
 release from a clean checkout:
 
 ```sh
-pnpm --filter n8n-nodes-mados build
+pnpm --filter n8n-nodes-madops build
 cd tools/n8n-node
 npm pkg set version=<version>
 npm pkg delete private

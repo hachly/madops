@@ -4,7 +4,7 @@
 
 import type { Session } from './session.ts';
 
-const KEY = (slug: string) => `mados.member.${slug}`;
+const KEY = (slug: string) => `madops.member.${slug}`;
 
 export type MemberSession = Session;
 

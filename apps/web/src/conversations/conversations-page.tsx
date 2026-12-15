@@ -76,7 +76,7 @@ function Open({ conversationId, subAccountId, unreadAtOpen }: { conversationId: 
 
 const UNREAD_SEEN = { current: new Map<string, number>() };
 
-const LIST_WIDTH = 'mados.conversations.listWidth';
+const LIST_WIDTH = 'madops.conversations.listWidth';
 const MIN_LIST = 260;
 const MAX_LIST = 560;
 const clampList = (px: number) => Math.round(Math.min(MAX_LIST, Math.max(MIN_LIST, px)));

@@ -81,7 +81,7 @@ async function opened(d: Drafted, at: 'step' | 'trigger', theme: 'light' | 'dark
   const browser = await h.browser();
   const page = await browser.page({ as: 'Kim', subAccount: 'Acme' });
   await page.setViewportSize({ width: 1440, height: 900 });
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: '${theme}' }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: '${theme}' }))` });
   await page.goto(browser.path('Acme', `automation/workflows/${d.id}${at === 'step' ? `?step=${d.stepId}` : ''}`));
   if (at === 'trigger') await page.getByTestId(`trigger-${d.triggerId}`).click({ timeout: WAIT });
   await page.locator('[data-slot="combobox-trigger"]').first().waitFor({ state: 'visible', timeout: WAIT });

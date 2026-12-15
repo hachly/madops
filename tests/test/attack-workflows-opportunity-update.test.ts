@@ -445,7 +445,7 @@ async function opened(as: string, look: (typeof LOOKS)[number], workflowId: stri
   const browser = await h.browser();
   const page = await browser.page({ as, subAccount: 'Acme' });
   await page.setViewportSize(SIZES[look.size]);
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: '${look.theme}' }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: '${look.theme}' }))` });
   await page.goto(browser.path('Acme', `automation/workflows/${workflowId}`));
   await page.getByTestId('workflow-editor').waitFor({ state: 'visible', timeout: WAIT });
   return page;

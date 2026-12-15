@@ -175,7 +175,7 @@ async function lowContrast(page: BrowserPage, selector: string, min = 4.5): Prom
 async function actionsTab(who: string, contactId: string, theme: 'light' | 'dark', width: number): Promise<BrowserPage> {
   const page = await browser.page({ as: who, subAccount: 'Acme' });
   await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.goto(browser.path('Acme', `contacts/${contactId}`));
   await page.waitForFunction((t) => (globalThis as unknown as { document: { documentElement: { classList: { contains(c: string): boolean } } } }).document.documentElement.classList.contains(t), theme, { timeout: 30_000 });
   await page.getByTestId('detail-tab-actions').click({ timeout: 30_000 });

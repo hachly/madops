@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 (function () {
-  var KEY = 'mados.boot-retries';
+  var KEY = 'madops.boot-retries';
   addEventListener(
     'error',
     function (event) {

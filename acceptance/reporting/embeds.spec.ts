@@ -23,7 +23,7 @@ const got = {};
 const tryRead = (name, fn) => { try { const v = fn(); got[name] = v === undefined || v === null || v === '' ? 'empty' : String(v).slice(0, 80); } catch (e) { got[name] = 'blocked'; } };
 tryRead('cookie', () => document.cookie);
 tryRead('parentCookie', () => parent.document.cookie);
-tryRead('parentSession', () => parent.sessionStorage.getItem('mados.session'));
+tryRead('parentSession', () => parent.sessionStorage.getItem('madops.session'));
 tryRead('parentLocal', () => parent.localStorage.length);
 tryRead('ownLocal', () => localStorage.length);
 tryRead('widgets', () => parent.document.body.innerText);

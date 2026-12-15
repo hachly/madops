@@ -49,7 +49,7 @@ function shotDir(): string {
 async function open(theme: 'light' | 'dark', width: number, extra: Record<string, string> = {}): Promise<BrowserPage> {
   const page = await browser.page({ as: ADMIN, subAccount: 'Acme' });
   await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.goto(`${browser.path('Acme', 'reporting')}?${new URLSearchParams({ view: 'attribution', ...extra }).toString()}`);
   await page.waitForFunction((t) => (globalThis as unknown as { document: { documentElement: { classList: { contains(c: string): boolean } } } }).document.documentElement.classList.contains(t), theme, { timeout: 30_000 });
   await page.getByTestId('attribution-report').waitFor({ state: 'visible', timeout: 30_000 });

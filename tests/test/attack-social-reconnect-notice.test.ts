@@ -91,7 +91,7 @@ async function planner(who: string, theme: Theme, width: Width): Promise<Browser
   const browser = await h.browser();
   const page = await browser.page({ as: who, subAccount: 'Acme' });
   await page.setViewportSize(WIDTHS[width]);
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   const listed = page.waitForResponse((r) => r.url().includes('/api/social-accounts/list') && r.ok(), { timeout: 60_000 });
   page.on('response', (r) => {
     if (r.url().includes('/api/session/get') && decodeURIComponent(r.url()).includes('social-accounts.connect')) mayAnswered.add(page);

@@ -3,12 +3,12 @@
 
 import type { ICredentialType, INodeProperties } from '../n8n.ts';
 
-export class MadosApi implements ICredentialType {
-  name = 'madosApi';
+export class MadopsApi implements ICredentialType {
+  name = 'madopsApi';
 
   displayName = 'madOps API';
 
-  icon = 'file:../nodes/Mados/mados.svg' as const;
+  icon = 'file:../nodes/Madops/madops.svg' as const;
 
   properties: INodeProperties[] = [
     {

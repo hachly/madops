@@ -56,7 +56,7 @@ async function paymentsPage(subAccount: string, options: { phone?: boolean; them
   const page = await browser.page({ as: OWNER, subAccount, ...(options.phone ? { phone: PHONE } : {}) });
   if (!options.phone) await page.setViewportSize({ width: 1440, height: 900 });
   const theme = options.theme ?? 'light';
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.route(`https://${ONBOARDING_HOST}/**`, (route) => route.fulfill({ status: 200, contentType: 'text/html', body: '<p>Onboarding</p>' }));
   await page.goto(browser.path(subAccount, SETTINGS));
   await page.waitForFunction(`document.documentElement.classList.contains(${JSON.stringify(theme)})`, undefined, { timeout: WAIT });

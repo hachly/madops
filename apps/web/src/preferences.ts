@@ -18,7 +18,7 @@ export interface Preferences {
   hourCycle: HourCycle;
 }
 
-export const STORAGE_KEY = 'mados.preferences';
+export const STORAGE_KEY = 'madops.preferences';
 
 export function defaultPreferences(timeZone = deviceTimeZone()): Preferences {
   return { locale: SOURCE_LOCALE, theme: 'light', density: defaultDensity, timeZone, hourCycle: deviceHourCycle() };

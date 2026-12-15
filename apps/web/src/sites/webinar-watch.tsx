@@ -15,7 +15,7 @@ import { LiveRoom, RecordingNotice } from '../shared/live-room.tsx';
 type Watch = ToolOutput<'sites.webinars.watch'>;
 
 const AGAIN_MS = 30_000;
-const DEVICE = 'mados.webinar.device';
+const DEVICE = 'madops.webinar.device';
 
 function deviceToken(): string {
   try {

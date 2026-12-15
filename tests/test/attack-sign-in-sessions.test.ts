@@ -352,10 +352,10 @@ const HOUR = 60 * 60_000;
 const sha256hex = (text: string) => createHash('sha256').update(text).digest('hex');
 
 const STALE_UNTIL_OWN_RENEWAL = `(() => {
-  const stale = { session: window.localStorage.getItem('mados.session') };
+  const stale = { session: window.localStorage.getItem('madops.session') };
   const getItem = Storage.prototype.getItem;
   Storage.prototype.getItem = function (key) {
-    return this === window.localStorage && key === 'mados.session' && stale.session !== null ? stale.session : getItem.call(this, key);
+    return this === window.localStorage && key === 'madops.session' && stale.session !== null ? stale.session : getItem.call(this, key);
   };
   const send = window.fetch.bind(window);
   window.fetch = async (input, init) => {
@@ -763,7 +763,7 @@ describe('a framed page', () => {
     const fromFrame = seen.filter((s) => s.at >= from && s.request.frame() !== s.request.frame().page().mainFrame());
     const read = await frame.evaluate(`(async () => {
       const s = await import('/src/api/session.ts');
-      return { storage: window.localStorage.getItem('mados.session') !== null, session: s.readSession() };
+      return { storage: window.localStorage.getItem('madops.session') !== null, session: s.readSession() };
     })()`);
     expect({
       calledTheApi: fromFrame.some((s) => s.path.startsWith('/api/')),

@@ -1556,7 +1556,7 @@ export function metaAds(app: MetaAdsApp, deps: Pick<AdapterDeps, 'network' | 'ke
         };
         const customData: Item = {
           ...(event.valueMicros === null || event.currency === null ? {} : { value: event.valueMicros / 1_000_000, currency: event.currency.toUpperCase() }),
-          ...(lead ? { event_source: 'crm', lead_event_source: 'madOS' } : {}),
+          ...(lead ? { event_source: 'crm', lead_event_source: 'madOps' } : {}),
         };
         const data: Item = {
           event_name: event.name,

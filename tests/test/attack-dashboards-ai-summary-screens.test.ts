@@ -81,7 +81,7 @@ async function home(theme: 'light' | 'dark' = 'light', width = 1440, query: Reco
     if (/\/dashboards\/summarize/.test(new URL(r.url()).pathname)) summarizes.push(r.url());
   });
   await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.goto(`${browser.path('Acme', 'home')}?${new URLSearchParams({ dashboard: board.id, ...query }).toString()}`);
   await page.waitForFunction((t) => (globalThis as unknown as { document: { documentElement: { classList: { contains(c: string): boolean } } } }).document.documentElement.classList.contains(t), theme, { timeout: WAIT });
   await page.getByTestId('dashboard-select').waitFor({ state: 'visible', timeout: WAIT });

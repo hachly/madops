@@ -212,7 +212,7 @@ export async function startBrowser(h: Harness, options: HarnessBrowserOptions = 
             host = session.host;
           }
           const saved = { token, host, userId: contactId, userName: name ?? 'Member', subAccounts: [], via: 'dev' };
-          await context.addInitScript({ content: `window.sessionStorage.setItem(${JSON.stringify(`mados.member.${portal}`)}, ${JSON.stringify(JSON.stringify(saved))});` });
+          await context.addInitScript({ content: `window.sessionStorage.setItem(${JSON.stringify(`madops.member.${portal}`)}, ${JSON.stringify(JSON.stringify(saved))});` });
         } else if (options.as !== undefined) {
           const user = h.world.user(options.as);
           const reached = h.world.subAccounts.filter((sub) => sub.accountId === user.accountId && user.reaches.includes(sub.name));
@@ -226,7 +226,7 @@ export async function startBrowser(h: Harness, options: HarnessBrowserOptions = 
             subAccounts: reached.map(({ id, name }) => ({ id, name })),
             via: 'dev',
           };
-          await context.addInitScript({ content: `window.sessionStorage.setItem('mados.session', ${JSON.stringify(JSON.stringify(saved))});` });
+          await context.addInitScript({ content: `window.sessionStorage.setItem('madops.session', ${JSON.stringify(JSON.stringify(saved))});` });
         }
         return context.newPage();
       },

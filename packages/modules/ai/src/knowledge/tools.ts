@@ -14,7 +14,7 @@ import { pdfText } from '../assistant/prompt.ts';
 import { Id, Instant } from '../agents/definition.ts';
 import type { Gateway } from '../gateway.ts';
 import { AI_PRINCIPALS, EMBED_ESTIMATE, MODULE, SETTINGS_PRINCIPALS, aiTool } from '../tools/shapes.ts';
-import { crawlSite, siteUrl, type CrawledPage } from './crawl.ts';
+import { CRAWLER, crawlSite, siteUrl, type CrawledPage } from './crawl.ts';
 import {
   BASE_KIND,
   KnowledgeBase,
@@ -553,7 +553,7 @@ export function knowledgeTools(deps: KnowledgeDeps): { tools: AnyTool[]; undoTar
               key,
               kind: 'knowledge-base',
               title: `${home.hostname} could not be refreshed for '${base?.name ?? 'a knowledge base'}'`,
-              detail: `Reading ${home.hostname} failed: ${crawled.reason}. Agents keep answering from the last good copy. Let our crawler (${'madOSBot'}) read the site, or remove it from the knowledge base.`,
+              detail: `Reading ${home.hostname} failed: ${crawled.reason}. Agents keep answering from the last good copy. Let our crawler (${CRAWLER}) read the site, or remove it from the knowledge base.`,
               about: { kind: 'knowledge-base', id: source.knowledge_base_id },
               fix: { label: 'Open the knowledge base', tool: null, input: null, url: fixPage(context.tenant.subAccountId, `ai-agents/knowledge/${source.knowledge_base_id}`) },
               right: { module: 'ai', action: 'manage-settings' },

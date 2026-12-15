@@ -111,7 +111,7 @@ function shotDir(): string {
 async function home(who: string, dashboardId: string, theme: 'light' | 'dark' = 'light', width = 1440): Promise<BrowserPage> {
   const page = await browser.page({ as: who, subAccount: 'Acme' });
   await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.goto(`${browser.path('Acme', 'home')}?${new URLSearchParams({ dashboard: dashboardId }).toString()}`);
   await page.waitForFunction((t) => (globalThis as unknown as { document: { documentElement: { classList: { contains(c: string): boolean } } } }).document.documentElement.classList.contains(t), theme, { timeout: 30_000 });
   await page.getByTestId('dashboard-select').waitFor({ state: 'visible', timeout: 30_000 });

@@ -9,7 +9,7 @@ import { visitorClient } from './visitor.ts';
 
 export const CALLBACK_PATH = '/sign-in/callback';
 
-const PENDING_KEY = 'mados.sign-in.pending';
+const PENDING_KEY = 'madops.sign-in.pending';
 const SCOPE = 'openid offline_access';
 
 export interface SignInInfo {
@@ -153,8 +153,8 @@ function readPending(peek = false): Pending | null {
   }
 }
 
-const HANDOVER_KEY = 'mados.sign-in.handover';
-const CONNECT_KEY = 'mados.sign-in.connect';
+const HANDOVER_KEY = 'madops.sign-in.handover';
+const CONNECT_KEY = 'madops.sign-in.connect';
 
 export function keepConnect(fresh: boolean): void {
   const id = new URLSearchParams(window.location.search).get('connect');
@@ -319,7 +319,7 @@ export async function finishSignIn(params: URLSearchParams): Promise<{ session: 
   return { session: await sessionOf(answer.access_token, refresh), next: pending.next, portal: null };
 }
 
-const RENEW_LOCK = 'mados.session.renew';
+const RENEW_LOCK = 'madops.session.renew';
 const RENEW_WAITS_MS = [1_000, 2_000, 4_000, 8_000];
 
 export function renewSession(session: Session): Promise<Session | null> {
@@ -334,7 +334,7 @@ export function renewSession(session: Session): Promise<Session | null> {
 
 const renewing = new Map<string, Promise<Session | null>>();
 
-const RENEW_FAILED = 'mados.session.renew-failed';
+const RENEW_FAILED = 'madops.session.renew-failed';
 const tail = (token: string) => token.slice(-16);
 function failedBefore(token: string, asked: number): boolean {
   try {

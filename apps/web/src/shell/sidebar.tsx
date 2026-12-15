@@ -109,7 +109,7 @@ const keyed = (id: string) => brandMenuKeys.some((k) => k.shows === id);
 const keyOf = (item: BrandMenuItem) => (item.link ? undefined : brandMenuKeys.find((k) => k.key === item.key));
 const isLink = (item: BrandMenuItem): item is BrandLinkItem => item.link !== undefined;
 
-const openKey = (userId: string) => `mados.menu-groups.${userId}`;
+const openKey = (userId: string) => `madops.menu-groups.${userId}`;
 
 function useOpenGroups(userId: string | null): [ReadonlySet<string>, (id: string, open: boolean) => void] {
   const [open, setOpen] = useState<ReadonlySet<string>>(() => {

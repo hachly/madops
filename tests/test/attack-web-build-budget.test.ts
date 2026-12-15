@@ -113,7 +113,7 @@ function watch(page: Page) {
 
 async function broken(page: Page): Promise<string | null> {
   if (await page.getByTestId('broken-page').count()) return `broken-page: ${(await page.getByTestId('broken-page').innerText()).replace(/\s+/g, ' ')}`;
-  const reloaded = await page.evaluate(() => (globalThis as unknown as { sessionStorage: { getItem(key: string): string | null } }).sessionStorage.getItem('mados.reloaded-for-update'));
+  const reloaded = await page.evaluate(() => (globalThis as unknown as { sessionStorage: { getItem(key: string): string | null } }).sessionStorage.getItem('madops.reloaded-for-update'));
   return reloaded === null ? null : 'the app reloaded itself for a part that failed to load';
 }
 
@@ -157,7 +157,7 @@ describe('the web build as it ships', () => {
     it(`the sign-in page asks for at most ${SIGN_IN_FILES} JavaScript files, with no page error, for a person who chose the ${theme} theme (a public page shows light)`, async () => {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: theme, locale: 'en-GB' });
       try {
-        await context.addInitScript({ content: `window.localStorage.setItem('mados.preferences', JSON.stringify({ theme: '${theme}' }));` });
+        await context.addInitScript({ content: `window.localStorage.setItem('madops.preferences', JSON.stringify({ theme: '${theme}' }));` });
         const page = await context.newPage();
         const seen = watch(page);
         await page.goto(`${productionOrigin}/sign-in`, { waitUntil: 'networkidle' });

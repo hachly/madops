@@ -21,7 +21,7 @@ import { VisitorPage } from './visitor-page.tsx';
 type Form = ToolOutput<'payments.product-reviews.open'>;
 type FormProduct = Form['products'][number];
 
-const secretKey = (productId: string) => `mados.product-review.${productId}`;
+const secretKey = (productId: string) => `madops.product-review.${productId}`;
 function keptSecret(productId: string): string | null {
   try {
     return window.localStorage.getItem(secretKey(productId));

@@ -8,7 +8,7 @@ export interface ListSteps {
   total: number;
 }
 
-const key = (kind: string) => `mados.list-steps.${kind}`;
+const key = (kind: string) => `madops.list-steps.${kind}`;
 
 export function keepListSteps(kind: string, steps: ListSteps): void {
   try {

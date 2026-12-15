@@ -20,7 +20,7 @@ services:
       livekit-redis: { condition: service_healthy }
     restart: unless-stopped
   voice-worker:
-    image: mados-app:selfhost
+    image: madops-app:selfhost
     pull_policy: never
     entrypoint: [node, apps/voice-worker/src/main.ts, start]
     environment:
@@ -47,7 +47,7 @@ services:
     restart: unless-stopped
   sip-setup:
     profiles: [sip-setup]
-    image: mados-app:selfhost
+    image: madops-app:selfhost
     pull_policy: never
     entrypoint: [node, apps/voice-worker/src/setup-sip.ts]
     environment:

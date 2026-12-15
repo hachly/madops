@@ -481,7 +481,7 @@ export function googleAds(app: GoogleAdsApp, deps: Pick<AdapterDeps, 'network' |
     let id = await find();
     if (id === undefined) {
       try {
-        const made = await mutate(access, cid, [{ conversionActionOperation: { create: { name: 'madOS conversions', type: 'UPLOAD_CLICKS', category: 'DEFAULT', status: 'ENABLED' } } }], 'making a conversion action');
+        const made = await mutate(access, cid, [{ conversionActionOperation: { create: { name: 'madOps conversions', type: 'UPLOAD_CLICKS', category: 'DEFAULT', status: 'ENABLED' } } }], 'making a conversion action');
         id = lastId(str(obj(made[0]?.['conversionActionResult'])['resourceName']));
       } catch (error) {
         id = await find();

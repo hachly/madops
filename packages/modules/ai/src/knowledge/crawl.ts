@@ -9,7 +9,7 @@ import robotsModule from 'robots-parser';
 
 const robotsParser = robotsModule as unknown as (url: string, contents: string) => { isAllowed(url: string, ua?: string): boolean | undefined };
 
-export const CRAWLER = 'madOSBot';
+export const CRAWLER = 'madOpsBot';
 const PAGE_BYTES = 2_000_000;
 
 export interface CrawledPage {

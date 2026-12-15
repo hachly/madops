@@ -52,7 +52,7 @@ async function registration(options: { phone?: boolean; theme?: 'light' | 'dark'
   const page = await browser.page({ as: OWNER, subAccount: 'Acme', ...(options.phone ? { phone: PHONE } : {}) });
   if (!options.phone) await page.setViewportSize({ width: 1440, height: 900 });
   const theme = options.theme ?? 'light';
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
   await page.goto(browser.path('Acme', SCREEN));
   await page.waitForFunction(`document.documentElement.classList.contains(${JSON.stringify(theme)})`, undefined, { timeout: WAIT });
   await page.getByTestId('a2p').waitFor({ state: 'visible', timeout: WAIT });

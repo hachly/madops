@@ -210,7 +210,7 @@ describe('saving', () => {
 });
 
 describe('changes kept on this device', () => {
-  const keyOf = (page: Page, id: string) => `mados.email-builder.${new URL(page.url()).pathname.split('/')[2] ?? ''}.${id}`;
+  const keyOf = (page: Page, id: string) => `madops.email-builder.${new URL(page.url()).pathname.split('/')[2] ?? ''}.${id}`;
   const keptNow = (page: Page, key: string) => page.evaluate<string | null>(`window.localStorage.getItem(${JSON.stringify(key)})`);
 
   it('regression: changes not saved are kept and offered back on reopening, with no version made; restoring brings them back, discarding shows the saved version, and saving leaves nothing to offer', async () => {

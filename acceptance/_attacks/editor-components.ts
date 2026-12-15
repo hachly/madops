@@ -435,7 +435,7 @@ const isEditorHost = (url: string) => {
 
 async function routeContext(h: Harness, context: Context, seen: Seen, config: ProbeConfig, appHost: string | null): Promise<void> {
   if (appHost !== null) {
-    await context.addInitScript({ content: `try { if (location.host !== ${JSON.stringify(appHost)}) sessionStorage.removeItem('mados.session'); } catch (e) {}` });
+    await context.addInitScript({ content: `try { if (location.host !== ${JSON.stringify(appHost)}) sessionStorage.removeItem('madops.session'); } catch (e) {}` });
   }
   await context.addInitScript({
     content: `try { if (location.host !== ${JSON.stringify(appHost ?? '')} && (!location.hostname.endsWith(${JSON.stringify(`.${EDITOR_DOMAIN}`)}) || location.pathname === '/part.html')) { var probeLog = []; Object.defineProperty(window, '__probeHeard', { value: probeLog }); addEventListener('message', function (e) { var d; try { d = JSON.stringify(e.data); } catch (x) { d = String(e.data); } probeLog.push({ origin: e.origin, fromParent: e.source === parent, fromTop: e.source === top, data: String(d).slice(0, 300) }); }, true); } } catch (e) {}`,

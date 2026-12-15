@@ -49,7 +49,8 @@ export interface DomainRouting {
 }
 
 export const DOMAIN_KIND = 'sites-domain';
-const CHALLENGE_PREFIX = '_mados-challenge';
+const CHALLENGE_PREFIX = '_madops-challenge';
+const FORMER_CHALLENGE = { prefix: '_mados-challenge', value: 'mados-verify=' };
 const IN_USE = 'This domain is in use elsewhere, so it cannot be connected here.';
 
 interface DomainRow {
@@ -132,7 +133,7 @@ export const domainUndoTargets: Readonly<Record<string, RecordUndoTarget>> = {
 
 export function domainTools(deps: DomainDeps): AnyTool[] {
   const records = (row: Pick<DomainRow, 'host' | 'challenge' | 'root_mode'>) => {
-    const out = [{ type: 'TXT', host: `${CHALLENGE_PREFIX}.${row.host}`, value: `mados-verify=${row.challenge}` }];
+    const out = [{ type: 'TXT', host: `${CHALLENGE_PREFIX}.${row.host}`, value: `madops-verify=${row.challenge}` }];
     const target = deps.edge.target?.() ?? deps.edgeTarget;
     const served = row.root_mode === 'redirect-to-www' ? `www.${row.host}` : row.host;
     if (row.root_mode === 'redirect-to-www') {
@@ -290,9 +291,11 @@ export function domainTools(deps: DomainDeps): AnyTool[] {
   async function proveAndServe(context: ToolContext, db: ClientBase, place: Place, row: DomainRow): Promise<DomainRow> {
       const missing: string[] = [];
       for (const record of row.status === 'verified' ? [] : records(row)) {
-        const found = await deps.dns(record.type as 'TXT' | 'CNAME' | 'A', record.host);
         const norm = (v: string) => v.trim().toLowerCase().replace(/\.$/, '');
-        if (!found.some((value) => norm(value) === norm(record.value))) missing.push(`the ${record.type} record at ${record.host} (${record.value})`);
+        const seen = async (host: string, value: string) => (await deps.dns(record.type as 'TXT' | 'CNAME' | 'A', host)).some((found) => norm(found) === norm(value));
+        const challenge = record.type === 'TXT' && record.host === `${CHALLENGE_PREFIX}.${row.host}`;
+        const present = (await seen(record.host, record.value)) || (challenge && (await seen(`${FORMER_CHALLENGE.prefix}.${row.host}`, `${FORMER_CHALLENGE.value}${row.challenge}`)));
+        if (!present) missing.push(`the ${record.type} record at ${record.host} (${record.value})`);
       }
       if (missing.length > 0) refuse([{ path: 'id', message: `${row.host} is not verified yet: add ${missing.join(' and ')} at your DNS host, then verify again.` }]);
       const site = servedHost(row);

@@ -31,7 +31,7 @@ RUN rm -rf tests
 
 FROM base AS runtime
 RUN apt-get update && apt-get install --yes --no-install-recommends ffmpeg ca-certificates && rm -rf /var/lib/apt/lists/*
-RUN mkdir -p /var/lib/mados/media && chown node:node /var/lib/mados/media
+RUN mkdir -p /var/lib/madops/media && chown node:node /var/lib/madops/media
 COPY --from=manifests /app /app
 RUN --mount=type=cache,id=mados-pnpm,target=/pnpm/store pnpm install --prod --frozen-lockfile --filter '@mados/api...' --filter '@mados/voice-worker...'
 COPY --from=runtime-source /app /app

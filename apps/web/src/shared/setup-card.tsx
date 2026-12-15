@@ -8,7 +8,7 @@ import { Plug, X } from 'lucide-react';
 import { useState } from 'react';
 import { useApp } from '../app-context.tsx';
 
-const hiddenKey = (subAccountId: string, id: string) => `mados.setup-hidden.${subAccountId}.${id}`;
+const hiddenKey = (subAccountId: string, id: string) => `madops.setup-hidden.${subAccountId}.${id}`;
 
 function wasHidden(key: string): boolean {
   try {

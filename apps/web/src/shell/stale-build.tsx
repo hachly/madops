@@ -7,7 +7,7 @@ import { RefreshCw, TriangleAlert } from 'lucide-react';
 import { Component, useEffect, type ReactNode } from 'react';
 import { useApp } from '../app-context.tsx';
 
-const RELOADED = 'mados.reloaded-for-update';
+const RELOADED = 'madops.reloaded-for-update';
 const AGAIN_MS = 60_000;
 let reloadedHere = false;
 

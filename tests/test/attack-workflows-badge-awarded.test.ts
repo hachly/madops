@@ -300,7 +300,7 @@ describe('the trigger picker', () => {
       try {
         page = await browser.page({ as: 'Sam', subAccount: 'Acme' });
         await page.setViewportSize({ width: 1440, height: 960 });
-        await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: '${theme}' }))` });
+        await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: '${theme}' }))` });
         await page.goto(browser.path('Acme', `automation/workflows/${made.id}`));
         await page.getByTestId('workflow-editor').waitFor({ state: 'visible', timeout: WAIT });
         dark = await page.evaluate(() => (globalThis as unknown as Win).document.documentElement.classList.contains('dark'));

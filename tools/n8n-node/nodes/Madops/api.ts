@@ -14,7 +14,7 @@ import type {
   INodePropertyOptions,
 } from '../../n8n.ts';
 
-export const CREDENTIAL = 'madosApi';
+export const CREDENTIAL = 'madopsApi';
 
 type Caller = IExecuteFunctions | ILoadOptionsFunctions | IHookFunctions;
 
@@ -33,7 +33,7 @@ export interface ToolErrorBody {
   approval?: { id: string; url?: string };
 }
 
-export class MadosError extends Error {
+export class MadopsError extends Error {
   readonly code: string;
   readonly body: ToolErrorBody;
   constructor(body: ToolErrorBody, status: number) {
@@ -43,7 +43,7 @@ export class MadosError extends Error {
     if (body.next) parts.push(body.next);
     if (body.approval) parts.push(`A person must approve this in madOps; once they do, run it again with Approval ID ${body.approval.id}.`);
     super(parts.join(' '));
-    this.name = 'MadosError';
+    this.name = 'MadopsError';
     this.code = body.code ?? 'internal';
     this.body = body;
   }
@@ -138,12 +138,12 @@ export async function callTool(ctx: Caller, tool: string, changes: boolean, inpu
     if (payload === undefined) {
       throw new Error(`${base} answered ${response.statusCode} with something other than madOps's API. Check the app's address in the madOps API credential.`);
     }
-    if (response.statusCode >= 400 || payload.error) throw new MadosError(payload.error ?? { message: `madOps answered ${response.statusCode}.` }, response.statusCode);
+    if (response.statusCode >= 400 || payload.error) throw new MadopsError(payload.error ?? { message: `madOps answered ${response.statusCode}.` }, response.statusCode);
     return payload.data;
   }
 }
 
-const FIRST_EXECUTION = 'madosFirstExecution';
+const FIRST_EXECUTION = 'madopsFirstExecution';
 
 function firstExecution(ctx: IExecuteFunctions): string {
   const custom = ctx.getWorkflowDataProxy(0).$execution?.customData;
@@ -213,7 +213,7 @@ export async function choices(load: () => Promise<INodePropertyOptions[]>): Prom
   try {
     return await load();
   } catch (error) {
-    if (error instanceof MadosError && (error.code === 'forbidden' || error.code === 'not_found')) return [];
+    if (error instanceof MadopsError && (error.code === 'forbidden' || error.code === 'not_found')) return [];
     throw error;
   }
 }

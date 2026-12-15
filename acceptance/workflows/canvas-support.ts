@@ -282,7 +282,7 @@ export async function toast(page: BrowserPage, text: string): Promise<string> {
 }
 
 export async function clipboardOf(page: BrowserPage): Promise<{ subAccountId: string; workflowId: string; steps: { id: string; kind: string }[] } | null> {
-  const raw = await page.evaluate(() => (globalThis as unknown as { localStorage: { getItem(key: string): string | null } }).localStorage.getItem('mados.workflows.clipboard'));
+  const raw = await page.evaluate(() => (globalThis as unknown as { localStorage: { getItem(key: string): string | null } }).localStorage.getItem('madops.workflows.clipboard'));
   return raw ? (JSON.parse(raw) as { subAccountId: string; workflowId: string; steps: { id: string; kind: string }[] }) : null;
 }
 

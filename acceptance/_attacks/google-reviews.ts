@@ -139,7 +139,7 @@ async function appPage(h: Harness, look: { theme: Theme; size: Size }): Promise<
   const browser = await h.browser();
   const page = await browser.page({ as: ADMIN, subAccount: 'Acme', host });
   await page.setViewportSize(SIZES[look.size]);
-  await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(look.theme)} }))` });
+  await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(look.theme)} }))` });
   return { page, host, at: (rest) => `https://${host}${browser.path('Acme', rest)}` };
 }
 

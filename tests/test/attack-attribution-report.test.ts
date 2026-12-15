@@ -270,7 +270,7 @@ describe('Reporting › Attribution report', () => {
         const page = await browser.page({ as: ADMIN, subAccount: 'Acme' });
         try {
           await page.setViewportSize({ width, height: width < 600 ? 844 : 900 });
-          await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
+          await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: ${JSON.stringify(theme)} }))` });
           await page.goto(`${browser.path('Acme', 'reporting')}?${new URLSearchParams({ view: 'attribution', from: days.from, to: days.to }).toString()}`);
           await page.waitForFunction((t) => (globalThis as unknown as { document: { documentElement: { classList: { contains(c: string): boolean } } } }).document.documentElement.classList.contains(t), theme, { timeout: 30_000 });
           const report = page.getByTestId('attribution-report');

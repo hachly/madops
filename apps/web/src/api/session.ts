@@ -42,7 +42,7 @@ function isRefresh(value: unknown): value is Refresh {
   return typeof v['token'] === 'string' && typeof v['endpoint'] === 'string' && typeof v['clientId'] === 'string';
 }
 
-export const SESSION_KEY = 'mados.session';
+export const SESSION_KEY = 'madops.session';
 
 function isSession(value: unknown): value is Session {
   if (typeof value !== 'object' || value === null) return false;
@@ -82,7 +82,7 @@ export function readSession(): Session | null {
   }
 }
 
-const REPLACED_KEY = 'mados.session.replaced';
+const REPLACED_KEY = 'madops.session.replaced';
 const tag = (token: string): string => token.slice(-16);
 
 function replacedTokens(): string[] {

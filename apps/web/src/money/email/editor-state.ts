@@ -71,7 +71,7 @@ export interface KeptChanges extends Working {
   at: string;
 }
 
-const keyOf = (subAccountId: string, templateId: string) => `mados.email-builder.${subAccountId}.${templateId}`;
+const keyOf = (subAccountId: string, templateId: string) => `madops.email-builder.${subAccountId}.${templateId}`;
 
 function isWorking(value: unknown): value is KeptChanges {
   if (value === null || typeof value !== 'object') return false;

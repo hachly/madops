@@ -95,7 +95,7 @@ export function AssistantPanel({ screen, onClose, firstRun = false, prompt }: { 
   );
 }
 
-const MODE_KEY = 'mados.assistant.mode';
+const MODE_KEY = 'madops.assistant.mode';
 const savedMode = (): 'auto' | 'ask' => {
   try {
     return window.localStorage.getItem(MODE_KEY) === 'ask' ? 'ask' : 'auto';
@@ -109,7 +109,7 @@ const FILE_BYTES = 25 * 1024 * 1024;
 
 let unsent: { text: string; path: string | null; about: readonly AboutChip[] } = { text: '', path: null, about: [] };
 
-const MODEL_KEY = 'mados.assistant.model';
+const MODEL_KEY = 'madops.assistant.model';
 type ModelKey = 'everyday' | 'larger';
 const savedModel = (): ModelKey => {
   try {

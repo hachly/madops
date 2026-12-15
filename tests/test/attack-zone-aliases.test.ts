@@ -324,7 +324,7 @@ describe('the zone pickers', () => {
   async function opened(theme: 'light' | 'dark', agencyPage: boolean): Promise<{ page: Page; browser: Awaited<ReturnType<Harness['browser']>> }> {
     const browser = await h.browser();
     const page = await browser.page({ as: OWNER, subAccount: agencyPage ? null : 'Acme' });
-    await page.addInitScript({ content: `localStorage.setItem('mados.preferences', JSON.stringify({ theme: '${theme}' }))` });
+    await page.addInitScript({ content: `localStorage.setItem('madops.preferences', JSON.stringify({ theme: '${theme}' }))` });
     await page.setViewportSize({ width: 1440, height: 900 });
     return { page, browser };
   }

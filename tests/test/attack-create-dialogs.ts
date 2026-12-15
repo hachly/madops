@@ -66,7 +66,7 @@ export function breaksServed(ctx: Ctx, applied: ReadonlySet<string>): string[] {
 async function themed(page: BrowserPage, look: Look): Promise<void> {
   await page.setViewportSize({ width: look.width, height: look.height });
   await page.emulateMedia({ colorScheme: look.theme });
-  await page.context().addInitScript({ content: `(() => { try { const k = 'mados.preferences'; const was = JSON.parse(localStorage.getItem(k) || '{}'); localStorage.setItem(k, JSON.stringify({ ...was, theme: ${JSON.stringify(look.theme)} })); } catch {} })();` });
+  await page.context().addInitScript({ content: `(() => { try { const k = 'madops.preferences'; const was = JSON.parse(localStorage.getItem(k) || '{}'); localStorage.setItem(k, JSON.stringify({ ...was, theme: ${JSON.stringify(look.theme)} })); } catch {} })();` });
 }
 
 async function staffPage(ctx: Ctx, look: Look, at: string, applied: Set<string>): Promise<BrowserPage> {
