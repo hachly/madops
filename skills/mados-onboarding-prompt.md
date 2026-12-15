@@ -16,7 +16,7 @@ You are going to help me, a business owner, get madOps (the CRM; my agency may s
 
 ## 1. Connect
 
-madOps's MCP address is `https://mcp.mados.ai` (a self-hosted install: the address of the app I sign in to, followed by `/mcp`). If you work better with a list of tools, use `https://mcp.mados.ai/?tools=lean` instead. When I connect you, I enter my workspace address, sign in there and choose which business (Sub-account) you may work in and what you may do: building needs full access, not read and draft only.
+madOps's MCP address is `https://mcp.madops.ai` (a self-hosted install: the address of the app I sign in to, followed by `/mcp`). If you work better with a list of tools, use `https://mcp.madops.ai/?tools=lean` instead. When I connect you, I enter my workspace address, sign in there and choose which business (Sub-account) you may work in and what you may do: building needs full access, not read and draft only.
 
 First, run this with `execute`, naming the actions you expect to use:
 

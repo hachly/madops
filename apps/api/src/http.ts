@@ -150,6 +150,7 @@ function requestUrl(target: string | undefined, host: string | undefined): URL {
 export interface HttpOptions {
   turnstileSignupHosts?: readonly string[];
   mcpHost?: string | null;
+  mcpMovedFrom?: readonly string[];
   port: number;
   role: string;
   version: string;
@@ -179,6 +180,26 @@ const NOT_FOUND_HEADERS = {
 } as const;
 
 const TLS_ASKS_PER_SECOND = 20;
+
+async function sendMcpMoved(reply: ServerResponse, message: IncomingMessage, method: string, to: string): Promise<void> {
+  const text = `This MCP address has moved to ${to}. Remove this connector and add one with the new address.`;
+  const length = Number(message.headers['content-length'] ?? NaN);
+  let id: string | number | null = null;
+  if (method === 'POST' && length > 0 && length <= 64 * 1024) {
+    try {
+      const parsed: unknown = JSON.parse((await readBody(message)).toString('utf8'));
+      if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed) && 'id' in parsed && (typeof parsed.id === 'string' || typeof parsed.id === 'number')) id = parsed.id;
+    } catch {
+      id = null;
+    }
+  }
+  if (id === null) {
+    reply.writeHead(410, { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store', connection: 'close' }).end(method === 'HEAD' ? undefined : `${text}\n`);
+    return;
+  }
+  const body = JSON.stringify({ jsonrpc: '2.0', id, error: { code: -32001, message: text } });
+  reply.writeHead(200, { 'content-type': 'application/json', 'cache-control': 'no-store', 'content-length': String(Buffer.byteLength(body)) }).end(body);
+}
 
 async function readBody(message: IncomingMessage): Promise<Buffer> {
   const chunks: Buffer[] = [];
@@ -265,6 +286,10 @@ export function startHttp(options: HttpOptions): Promise<Server> {
           const ok = database === 'ok';
           reply.writeHead(ok ? 200 : 503, { 'content-type': 'application/json', 'cache-control': 'no-store' });
           reply.end(JSON.stringify({ ok, service: options.role, version: options.version, source: options.source ?? null, database, time: new Date().toISOString() }));
+          return;
+        }
+        if (options.mcpHost != null && options.mcpMovedFrom?.includes(url.hostname.toLowerCase())) {
+          await sendMcpMoved(reply, message, method, `https://${options.mcpHost}`);
           return;
         }
         const handler = options.fetch;

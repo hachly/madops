@@ -19,6 +19,7 @@ export interface Config {
   fileOrigin: string;
   appHosts: readonly string[];
   mcpHost: string | null;
+  mcpMovedFrom: readonly string[];
   openaiAppsChallenge: string | null;
   hookBase: string;
   previewOrigin: string | undefined;
@@ -162,6 +163,7 @@ export function readConfig(env: NodeJS.ProcessEnv, role: Role): Config {
     fileOrigin,
     appHosts: list(env['MADOS_APP_HOSTS']),
     mcpHost: mcpHost(env),
+    mcpMovedFrom: list(env['MADOS_MCP_MOVED_FROM']).map((h) => h.toLowerCase()),
     openaiAppsChallenge: env['MADOS_OPENAI_APPS_CHALLENGE']?.trim() || null,
     hookBase: env['MADOS_HOOK_BASE'] ?? fileOrigin,
     previewOrigin: env['MADOS_PREVIEW_ORIGIN'],

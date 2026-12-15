@@ -91,6 +91,7 @@ async function main(): Promise<void> {
   );
   const server: Server = await startHttp({
     mcpHost: config.mcpHost,
+    mcpMovedFrom: config.mcpMovedFrom,
     turnstileSignupHosts: config.turnstile ? config.signupHosts : [],
     port: config.port,
     role,
