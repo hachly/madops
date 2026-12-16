@@ -7,7 +7,7 @@
 <h1 align="center">madOps™: open-source white-label CRM for agencies</h1>
 
 <p align="center">
-  <b><a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=tagline">madOps</a> (formerly madOS) is the open-source platform agencies and local businesses use to win, serve and keep customers:<br>CRM, every conversation, calls, bookings, automations, AI agents, sites and payments, in one place.</b>
+  <b><a href="https://madops.ai/?utm_source=github&utm_medium=readme&utm_content=tagline">madOps</a> is the open-source platform agencies and local businesses use to win, serve and keep customers:<br>CRM, every conversation, calls, bookings, automations, AI agents, sites and payments, in one place.</b>
 </p>
 
 <p align="center">
