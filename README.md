@@ -211,7 +211,7 @@ pnpm db:up        # one Postgres and one Meilisearch for local work
 pnpm check        # types, lint, tests and the repository's own checks
 ```
 
-[CLAUDE.md](CLAUDE.md) holds the commands and the rules the code does not show; `tools/feature-lists/terms.json` holds the words we use on screen. Every pull request runs `pnpm check --all --no-e2e`; the full end-to-end suite runs with `pnpm check --all`.
+`tools/feature-lists/terms.json` holds the words we use on screen. Every pull request runs `pnpm check --all --no-e2e`; the full end-to-end suite runs with `pnpm check --all`.
 
 ## Licence
 

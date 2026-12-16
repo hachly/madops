@@ -212,7 +212,8 @@ if (whole) {
   for (const file of (listed.stdout ?? '').split('\0').filter(Boolean)) {
     if (!allowed.has(file) && existsSync(path.join(root, file))) fail('markdown', 'allowlist', `${file} is not in tools/markdown-allowlist.txt. Put what it says in the code or a test name, or in the root CLAUDE.md if nothing else can show it`);
   }
-  const guideLines = readFileSync(path.join(root, 'CLAUDE.md'), 'utf8').split('\n').length;
+  const guide = path.join(root, 'CLAUDE.md');
+  const guideLines = existsSync(guide) ? readFileSync(guide, 'utf8').split('\n').length : 0;
   if (guideLines > 40) fail('markdown', 'allowlist', `CLAUDE.md has ${guideLines} lines; keep it at 40 or fewer`);
 
   const described = run('tools/descriptions.log', process.execPath, ['tools/agent/descriptions.mjs']);
