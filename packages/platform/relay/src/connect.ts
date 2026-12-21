@@ -18,43 +18,8 @@ export interface Connected {
   level: string;
 }
 
-export class ConnectRefused extends Error {
-  constructor(reason: string) {
-    super(reason);
-    this.name = 'ConnectRefused';
-  }
-}
-
-export function newVerifier(): string {
-  return randomBytes(32).toString('base64url');
-}
-
 export function pkceChallenge(verifier: string): string {
   return createHash('sha256').update(verifier, 'ascii').digest('base64url');
-}
-
-const under = (relay: string, path: string) => `${relay.replace(/\/+$/, '')}${path}`;
-
-export function connectAddress(relay: string, ask: { redirectUri: string; state: string; verifier: string }): string {
-  const query = new URLSearchParams({ redirect_uri: ask.redirectUri, state: ask.state, code_challenge: pkceChallenge(ask.verifier), code_challenge_method: 'S256' });
-  return `${under(relay, RELAY_CONNECT_PATH)}?${query.toString()}`;
-}
-
-export async function exchangeCode(options: { relay: string; fetch: (request: Request) => Promise<Response>; code: string; verifier: string; redirectUri: string }): Promise<Connected> {
-  const response = await options.fetch(
-    new Request(under(options.relay, RELAY_EXCHANGE_PATH), {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ code: options.code, code_verifier: options.verifier, redirect_uri: options.redirectUri }),
-    }),
-  );
-  const answer = (await response.json().catch(() => null)) as { reason?: unknown; install_id?: unknown; key?: { id?: unknown; secret?: unknown }; level?: unknown } | null;
-  if (response.status === 400 && typeof answer?.reason === 'string') throw new ConnectRefused(answer.reason);
-  const key = answer?.key;
-  if (response.status !== 200 || typeof answer?.install_id !== 'string' || typeof key?.id !== 'string' || typeof key.secret !== 'string' || typeof answer.level !== 'string') {
-    throw new Error(`The relay answered ${response.status} with no key.`);
-  }
-  return { installId: answer.install_id, key: { id: key.id, secret: key.secret }, level: answer.level };
 }
 
 export function redirectAllowed(redirectUri: string): boolean {

@@ -6,9 +6,10 @@ import { Button, cn, FramePages, Icon, Input, Mono } from '@mados/ui';
 import { Check, Copy, Search } from 'lucide-react';
 import { useContext, useState, type ComponentProps, type ReactNode } from 'react';
 
-export function SectionHeader({ title, description, actions }: { title: string; description: string; actions?: ReactNode }) {
+export function SectionHeader({ title, description, actions }: { title: string; description?: string; actions?: ReactNode }) {
   const named = useContext(FramePages).includes(title);
   if (named) {
+    if (!actions) return <h2 className="sr-only">{title}</h2>;
     return (
       <div className="flex flex-wrap items-center justify-end gap-2">
         <h2 className="sr-only">{title}</h2>
@@ -20,7 +21,7 @@ export function SectionHeader({ title, description, actions }: { title: string; 
     <div className="flex flex-col gap-3 md:flex-row md:items-start md:justify-between md:gap-6">
       <div className="flex min-w-0 flex-col gap-1">
         <h2 className="text-title-lg text-text">{title}</h2>
-        <p className="max-w-160 text-body text-text-muted">{description}</p>
+        {description ? <p className="max-w-160 text-body text-text-muted">{description}</p> : null}
       </div>
       {actions ? <div className="flex flex-wrap items-center gap-2 md:shrink-0 md:flex-nowrap">{actions}</div> : null}
     </div>

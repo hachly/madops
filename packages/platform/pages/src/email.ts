@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createRequire } from 'node:module';
-import type mjmlCore from 'mjml-core';
-import type { MJMLParsingOptions } from 'mjml-core';
+import { sharedSandbox } from './sandbox.ts';
 import { convert, type HtmlToTextOptions } from 'html-to-text';
 import sanitizeHtml from 'sanitize-html';
 import { fillMergeFields, mergeSpotAt, type MergeSpot } from '@mados/record-core';
@@ -15,6 +13,7 @@ import { colour, fillBody, num, str, type Fill, type Filled, type Tokens, type W
 export interface EmailOptions {
   tokens: Tokens;
   fill: Fill;
+  owner?: string;
   title?: string;
   preview?: string;
   base?: string;
@@ -27,10 +26,6 @@ export interface RenderedEmail {
   text: string;
   warnings: Warning[];
 }
-
-const load = createRequire(import.meta.url);
-const mjml2html = (load('mjml-core') as { default: typeof mjmlCore.default }).default;
-const presetCore = load('mjml-preset-core') as unknown;
 
 const L = EMAIL_LOOK;
 const DARK = L.dark;
@@ -567,8 +562,7 @@ export async function renderEmail(document: Document, options: EmailOptions): Pr
     `<mj-attributes><mj-all font-family="${font}" /><mj-text padding="${px(L.padding.text)}" /><mj-button padding="${px(L.padding.button)}" /><mj-image padding="${px(L.padding.image)}" /><mj-divider padding="${px(L.padding.divider)}" /></mj-attributes>` +
     `<mj-style>${styles(options.mode, options.device)}${ctx.shows.size > 0 ? visibilityStyles() : ''}</mj-style></mj-head>` +
     `<mj-body css-class="ps-body" background-color="${background}" width="${WIDTH}px">${out.mjml.join('')}</mj-body></mjml>`;
-  const settings: MJMLParsingOptions & { presets: unknown[] } = { presets: [presetCore], fonts: {}, validationLevel: 'skip', ignoreIncludes: true, keepComments: true };
-  const html = forPhones((await mjml2html(source, settings)).html);
+  const html = forPhones(await sharedSandbox().email(source, options.owner));
   const text = out.text
     .join('\n')
     .replace(/\n{3,}/g, '\n\n')

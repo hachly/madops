@@ -40,7 +40,6 @@ export function SsoSection() {
     <div className="flex max-w-200 flex-col gap-4" data-testid="settings-sso">
       <SectionHeader
         title={t('settings.section.sso')}
-        description={t('sso.description')}
         actions={
           <Button variant="primary" onClick={() => setConnecting(true)} disabled={brandList.length === 0} data-testid="sso-connect-open">
             <Icon icon={Plus} size="sm" />
@@ -52,7 +51,7 @@ export function SsoSection() {
       <Loaded query={sso} rows={2}>
         {(data) =>
           data.connections.length === 0 ? (
-            <EmptyState icon={KeyRound} title={t('sso.empty')} description={t('sso.emptyDescription')} />
+            <EmptyState icon={KeyRound} title={t('sso.empty')} />
           ) : (
             <ul className="flex flex-col gap-3" data-testid="sso-connections">
               {data.connections.map((c) => (
@@ -85,10 +84,7 @@ export function SsoSection() {
                             void change({ tool: 'auth.sso.enforce', input: { id: c.id, enforced }, refresh: READS, done: () => (enforced ? t('sso.required', { host: hostOf(c.issuer) }) : t('sso.optional', { host: hostOf(c.issuer) })) })
                           }
                         />
-                        <span className="flex flex-col">
-                          {t('sso.require')}
-                          <span className="text-small text-text-muted">{t('sso.requireHint')}</span>
-                        </span>
+                        <span>{t('sso.require')}</span>
                       </label>
                     </div>
                   </Card>

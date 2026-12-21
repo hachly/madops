@@ -402,7 +402,7 @@ describe("the agency's client page saving an address", () => {
     });
   });
 
-  it('an address kept with an empty city shows, and saved with a new postal code but still no city is refused in words, changing nothing', async () => {
+  it('an address kept with an empty city shows, and saved with a new postal code and still no city is kept as given', async () => {
     await keepingClient('Acme', async () => {
       const kept = { lines: ['1 Main Street'], city: '', region: 'TX', postalCode: '78701', country: 'US' };
       await h.pools.admin.query('UPDATE client_settings SET address = $2::jsonb WHERE sub_account_id = $1', [sub('Acme'), JSON.stringify(kept)]);
@@ -410,15 +410,8 @@ describe("the agency's client page saving an address", () => {
       expect(await page.locator('#detail-line1').inputValue(), 'its street shows').toBe('1 Main Street');
       await page.locator('#detail-postal').fill('78702');
       await page.getByTestId('client-address-save').click();
-      const said = await page
-        .getByTestId('client-address')
-        .getByText(/city/i)
-        .filter({ hasNotText: /^City$/ })
-        .first()
-        .waitFor({ state: 'visible', timeout: WAIT })
-        .then(() => true, () => false);
-      expect(said, 'the card says the city is needed').toBe(true);
-      expect((await storedClient('Acme')).address, 'the kept address is unchanged').toEqual(kept);
+      const read = await until(() => clientAddress('Acme'), (a) => a?.postalCode === '78702');
+      expect(read, 'the address is saved as given, with no city').toMatchObject({ lines: ['1 Main Street'], city: '', region: 'TX', postalCode: '78702', country: 'US' });
     });
   });
 });

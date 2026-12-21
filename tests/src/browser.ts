@@ -231,7 +231,11 @@ export async function startBrowser(h: Harness, options: HarnessBrowserOptions = 
         return context.newPage();
       },
       async close() {
-        for (const context of contexts) await context.close().catch(() => undefined);
+        for (const context of contexts) {
+          if (context.isClosed()) continue;
+          await context.unrouteAll({ behavior: 'wait' });
+          await context.close().catch(() => undefined);
+        }
         for (const close of [...closers].reverse()) await close();
       },
     };

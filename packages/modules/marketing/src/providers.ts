@@ -5,7 +5,6 @@
 import type { MetaLeadNotice } from '@mados/networks';
 import type { Bidding, NetworkBidding } from './ad-bidding.ts';
 import type { AdKeyword, SearchKeyword } from './ad-keywords.ts';
-import type { FeedReader } from './feeds.ts';
 
 export type Refusal = {
   ok: false;
@@ -412,15 +411,6 @@ export interface AdNetwork {
   leads(token: string, accountRef: string, formRef: string): Promise<{ ok: true; leads: readonly NetworkLead[] } | Refusal>;
 }
 
-export interface Networks {
-  reviewSites: readonly ReviewSite[];
-  social?: readonly SocialNetwork[] | SocialNetworksNow;
-  socialAvailability?: SocialAvailability;
-  feeds?: FeedReader;
-  listings?: BusinessListings;
-  ads?: readonly AdNetwork[];
-}
-
 export interface SignInPlace {
   accountId: string;
   subAccountId: string;
@@ -436,17 +426,7 @@ export interface SignInDirection {
   givenAt: string;
 }
 
-export interface SocialNetworksNow {
-  offered(): readonly SocialNetwork[];
-  get(name: string): SocialNetwork | undefined;
-}
-
 export type SocialNetworkShape = Pick<SocialNetwork, 'name' | 'label' | 'kind'>;
-
-export interface SocialAvailability {
-  on(): readonly string[] | null;
-  known: readonly SocialNetworkShape[];
-}
 
 export interface SocialSignIn {
   authorize(place: SignInPlace, origin: string | null): string | Promise<string>;
@@ -486,5 +466,3 @@ export interface SocialPayloadLive {
   details?: readonly { seconds: number | null; bytes: number | null; name: string }[];
   options?: Readonly<Record<string, unknown>>;
 }
-
-export const NO_NETWORKS: Networks = { reviewSites: [], social: [] };

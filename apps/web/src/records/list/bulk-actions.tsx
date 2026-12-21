@@ -4,14 +4,14 @@
 
 import { Button, Checkbox, DialogContent, Dialog, FieldRow, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
 import { useEffect, useRef, useState, type CSSProperties } from 'react';
-import { useApi, useToolQuery } from '../../api/api-context.tsx';
+import { useApi, useToolQuery, type Api } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { newOperationId, ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { kindWord, sharedTool } from '../kinds.ts';
 import { Editable } from '../page/editable.tsx';
 import { isLinkedKey } from './linked-fields.ts';
-import type { BulkAction, RecordKindConfig, RecordRow, Selection } from '../types.ts';
+import type { BulkAction, ListSelection, RecordKindConfig, RecordRow, Selection, SelectionWithExclusions } from '../types.ts';
 import { fieldKey, isEmpty, type FieldRef } from '../values.tsx';
 import { PersonPicker } from '../../shared/people.tsx';
 
@@ -30,6 +30,17 @@ export type BulkJob = ToolOutput<'records.bulk.get'>;
 
 export type BulkChoice = 'tags.add' | 'tags.remove' | 'owner.me' | 'owner' | 'field' | 'review' | 'delete' | 'send' | 'enrol';
 
+export async function matchingIds(api: Api, kind: RecordKindConfig, selection: SelectionWithExclusions, action?: BulkAction) {
+  const { recordIds } = await api.call(sharedTool(kind, 'records.bulk.preview'), {
+    ...(kind.sharedTools ? {} : { kind: kind.kind }),
+    selection: { filter: selection.matching },
+    action,
+    withIds: true,
+  });
+  const excluded = new Set(selection.excluded);
+  return (recordIds ?? []).filter((id) => !excluded.has(id));
+}
+
 function WorkflowSelect({ value, onChange }: { value: string; onChange: (id: string) => void }) {
   const { t } = useApp();
   const list = useToolQuery('workflows.list', { status: ['published'], limit: 200 });
@@ -40,7 +51,7 @@ function WorkflowSelect({ value, onChange }: { value: string; onChange: (id: str
     <FieldRow label={t('records.bulk.workflow')} htmlFor="bulk-workflow">
       <Select value={value} onValueChange={onChange}>
         <SelectTrigger id="bulk-workflow" className="w-full" data-testid="bulk-workflow">
-          <SelectValue placeholder={t('records.bulk.pickWorkflow')} />
+          <SelectValue />
         </SelectTrigger>
         <SelectContent>
           {workflows.map((w) => (
@@ -66,7 +77,7 @@ type Step =
 export interface BulkDialogProps {
   kind: RecordKindConfig;
   choice: BulkChoice | null;
-  selection: Selection | null;
+  selection: ListSelection | null;
   onClose: (finished: BulkJob | null) => void;
   fields?: readonly FieldRef[];
   labelOf?: (ref: FieldRef) => string;
@@ -107,12 +118,13 @@ export function BulkDialog({ kind, choice, selection, onClose, fields = [], labe
   const found = editable.find((ref) => fieldKey(ref) === fieldKeyChosen);
   const chosenField: FieldRef | undefined = found?.source === 'standard' ? { source: 'standard', field: { ...found.field, editable: true } } : found;
   const operation = useRef(newOperationId());
-  const action = useRef<BulkAction | null>(null);
+  const previewed = useRef<{ selection: Selection; action: BulkAction } | null>(null);
   const many = kindWord(t, kind, 'many');
 
   useEffect(() => {
     if (!choice) return;
     operation.current = newOperationId();
+    previewed.current = null;
     setTag('');
     setOwnerId(null);
     setFieldKeyChosen('');
@@ -126,13 +138,24 @@ export function BulkDialog({ kind, choice, selection, onClose, fields = [], labe
 
   async function preview(next: BulkAction) {
     if (!selection) return;
-    action.current = next;
+    const id = operation.current;
     setStep({ name: 'counting' });
     try {
-      const { count } = await api.call(sharedTool(kind, 'records.bulk.preview'), { ...(kind.sharedTools ? {} : { kind: kind.kind }), selection, action: next });
+      let chosen: Selection;
+      let count: number;
+      if ('matching' in selection) {
+        chosen = { ids: await matchingIds(api, kind, selection, next) };
+        count = chosen.ids.length;
+      } else {
+        chosen = selection;
+        const result = await api.call(sharedTool(kind, 'records.bulk.preview'), { ...(kind.sharedTools ? {} : { kind: kind.kind }), selection, action: next });
+        count = result.count;
+      }
+      if (id !== operation.current) return;
+      previewed.current = { selection: chosen, action: next };
       setStep({ name: 'confirm', count });
     } catch (error) {
-      setStep({ name: 'failed', message: (error as Error).message });
+      if (id === operation.current) setStep({ name: 'failed', message: (error as Error).message });
     }
   }
 
@@ -155,11 +178,11 @@ export function BulkDialog({ kind, choice, selection, onClose, fields = [], labe
   }
 
   async function start(approvalId?: string) {
-    if (!selection || !action.current) return;
+    if (!previewed.current) return;
     try {
       const job = await api.call(
         sharedTool(kind, 'records.bulk.start'),
-        { ...(kind.sharedTools ? {} : { kind: kind.kind }), selection, action: action.current, ...(choice === 'review' ? dripInput(drip) : {}) },
+        { ...(kind.sharedTools ? {} : { kind: kind.kind }), ...previewed.current, ...(choice === 'review' ? dripInput(drip) : {}) },
         { operationId: operation.current, ...(approvalId ? { approvalId } : {}) },
       );
       if (choice === 'review' && drip.on) setStep({ name: 'done', job, reasons: [] });
@@ -280,7 +303,7 @@ export function BulkDialog({ kind, choice, selection, onClose, fields = [], labe
                 }}
               >
                 <SelectTrigger id="bulk-field" className="w-full" data-testid="bulk-field">
-                  <SelectValue placeholder={t('records.bulk.pickField')} />
+                  <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
                   {editable.map((ref) => (

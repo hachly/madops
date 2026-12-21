@@ -2,31 +2,24 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHmac } from 'node:crypto';
-import { brandLinkHost } from '@mados/brands';
-import { edgePlace, requestOrigin } from '@mados/identity';
-import { createLinks } from '@mados/links';
+import { type WalletPassContent } from '@mados/links';
+import sharp from 'sharp';
+import { bridged } from '../rust-server.ts';
 import { defineHarnessModule } from './define.ts';
-import { NEUTRAL_DOMAIN } from './brands.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 export default defineHarnessModule({
   name: 'links',
   after: ['records'],
-  compose({ pools, now, runtime, trust, fakes, linkKey }) {
-    const links = createLinks({
-      pools,
-      runtime,
-      now,
-      linkHost: brandLinkHost({ migrator: pools.migrator, neutralDomain: NEUTRAL_DOMAIN }),
-      hostOf: (request) => requestOrigin(request, trust)?.host ?? new URL(request.url).host,
-      visitor: (request) => ({ address: requestOrigin(request, trust)?.clientAddress ?? null, ...edgePlace(request, trust) }),
-      wallets: fakes.wallets,
-      key: createHmac('sha256', linkKey).update('links.contacts').digest(),
-    });
+  compose({ fakes, rust }) {
+    const pass = async (value: unknown): Promise<WalletPassContent> => {
+      const { logoSvg, ...fields } = value as Omit<WalletPassContent, 'logoPng'> & { logoSvg: string | null };
+      return { ...fields, logoPng: logoSvg === null ? null : await sharp(Buffer.from(logoSvg)).png().toBuffer() };
+    };
+    rust.bridge('fakes/wallets/issue', bridged(async (value) => fakes.wallets.issue(await pass(value))));
+    rust.bridge('fakes/wallets/update', bridged(async (url, value) => fakes.wallets.update(String(url), await pass(value))));
     return {
-      tools: links.tools,
-      undoTargets: links.undoTargets,
-      routes: links.service.paths.map((path) => ({ path: `${path}*`, fetch: (request: Request) => links.service.fetch(request) })),
+      tools: moduleTools('links'),
     };
   },
 });

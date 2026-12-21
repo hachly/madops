@@ -11,6 +11,7 @@ import {
   type ChargeRequest,
   type FoundCharge,
   type PayerCheck,
+  type PaymentMatch,
   type PaymentProvider,
   type ProviderEvent,
   type ProviderPrice,
@@ -238,8 +239,6 @@ function stripePageHeaders(nonce: string): Record<string, string> {
   };
 }
 
-export const STRIPE_TRAITS = { title: 'Stripe', methods: ['card', 'apple-pay', 'google-pay'], tapToPay: false, chargeKeepsCard: true, subscriptions: true, needsCountry: true } as const;
-
 const COUNTRIES_KEPT_MS = 86_400_000;
 const COUNTRIES_RETRY_MS = 300_000;
 
@@ -339,6 +338,17 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
     ...(o.subAccountId ? { mados_sub_account: o.subAccountId } : {}),
   });
 
+  function matchesPayment(o: PaymentMatch & { providerAccountId: string; idempotencyKey: string }) {
+    const amount = toStripeAmount(o.amountMicros, o.currency);
+    return (row: Json): boolean => {
+      const meta = rec(row['metadata']);
+      return str(row['id']) !== null && meta['mados_key'] === o.idempotencyKey &&
+        row['amount'] === amount && str(row['currency'])?.toUpperCase() === o.currency.toUpperCase() &&
+        str(meta['mados_customer']) === o.customer &&
+        (o.providerAccountId !== PLATFORM || (o.customer !== null && meta['mados_account'] === o.customer));
+    };
+  }
+
   const savedParts = (token: string): { customer: string; paymentMethod: string } | null => {
     const match = /^(cus_[A-Za-z0-9_]+):(pm_[A-Za-z0-9_]+)$/.exec(token);
     return match?.[1] && match[2] ? { customer: match[1], paymentMethod: match[2] } : null;
@@ -376,6 +386,14 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
     const expected = Buffer.from(sign(options.linkKey, body));
     const given = Buffer.from(mac);
     return expected.length === given.length && timingSafeEqual(expected, given) ? body : null;
+  };
+
+  const onboardingAccount = (token: string): string | null => {
+    const body = signedBody(token);
+    if (body === null) return null;
+    const match = /^(acct_[A-Za-z0-9_]+)\.(\d+)$/.exec(body);
+    if (!match?.[1] || !match[2] || Number(match[2]) * 1000 < now()) return null;
+    return match[1];
   };
 
   const checkTarget = (token: string): { account: string; intentId: string } | null => {
@@ -592,6 +610,7 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
           {
             paymentId: str(object['id']),
             ...(key ? { idempotencyKey: key } : {}),
+            ...(str(md['mados_customer']) === null ? {} : { providerCustomer: md['mados_customer'] }),
             ...(str(md['mados_wallet']) === 'topup' ? { walletTopUp: true } : {}),
             amountMicros: fromStripeAmount(object['amount_received'] ?? object['amount'], currency),
             currency,
@@ -902,7 +921,6 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
     id: 'stripe',
     title: 'Stripe',
     methods: ['card', 'apple-pay', 'google-pay'],
-    tapToPay: false,
     chargeKeepsCard: true,
     needsCountry: true,
     countries() {
@@ -923,6 +941,7 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
         );
       }
       const made = await request('POST', '/v2/core/accounts', {
+        idempotencyKey: o.idempotencyKey || randomUUID(),
         json: {
           ...(o.label === null ? {} : { display_name: o.label }),
           identity: { country: o.country.toLowerCase() },
@@ -945,6 +964,7 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
     async refund(o) {
       const intent = await readFirst(`/v1/payment_intents/${stripeId('pi', o.paymentId)}`, o.providerAccountId);
       const currency = (str(intent['currency']) ?? 'usd').toUpperCase();
+      const customer = str(rec(intent['metadata'])['mados_customer']);
       const accountId = o.providerAccountId === PLATFORM ? str(rec(intent['metadata'])['mados_account']) : null;
       const refund = await request('POST', '/v1/refunds', {
         account: o.providerAccountId,
@@ -952,7 +972,7 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
         form: {
           payment_intent: o.paymentId,
           amount: toStripeAmount(o.amountMicros, currency),
-          metadata: metadata({ key: o.idempotencyKey, ...(accountId === null ? {} : { account: accountId }) }),
+          metadata: metadata({ key: o.idempotencyKey, ...(customer === null ? {} : { customer }), ...(accountId === null ? {} : { account: accountId }) }),
         },
       });
       const id = str(refund['id']);
@@ -1090,6 +1110,7 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
         }
       : {}),
     async findCharge(o) {
+      const matches = matchesPayment(o);
       if (o.paymentId !== undefined) {
         let intent: Json;
         try {
@@ -1098,19 +1119,41 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
           if (error instanceof ProviderRefusal && error.code === 'resource_missing') return null;
           throw error;
         }
-        return str(rec(intent['metadata'])['mados_key']) === o.idempotencyKey ? intentState(intent, o.providerAccountId) : null;
+        return intent['id'] === o.paymentId && matches(intent) ? intentState(intent, o.providerAccountId) : null;
       }
-      const found = await request('GET', '/v1/payment_intents/search', { account: o.providerAccountId, form: { query: `metadata['mados_key']:'${o.idempotencyKey.replace(/['\\]/g, '\\$&')}'`, limit: 1 } });
-      const intent = rec(Array.isArray(found['data']) ? found['data'][0] : null);
-      return str(intent['id']) === null ? null : intentState(intent, o.providerAccountId);
+      const query = `metadata['mados_key']:'${o.idempotencyKey.replace(/['\\]/g, '\\$&')}'`;
+      let page: string | null = null;
+      const seen = new Set<string>();
+      for (;;) {
+        const found: Json = await request('GET', '/v1/payment_intents/search', { account: o.providerAccountId, form: { query, limit: 100, page } });
+        const intent = Array.isArray(found['data']) ? found['data'].map(rec).find(matches) : undefined;
+        if (intent !== undefined) return intentState(intent, o.providerAccountId);
+        if (found['has_more'] !== true) return null;
+        page = str(found['next_page']);
+        if (page === null || seen.has(page)) throw new StripeUnknown('Stripe returned no new cursor for the next page of payments.');
+        seen.add(page);
+      }
     },
     async findRefund(o) {
-      const listed = await request('GET', '/v1/refunds', { account: o.providerAccountId, form: { payment_intent: stripeId('pi', o.paymentId), limit: 100 } });
-      const refund = (Array.isArray(listed['data']) ? listed['data'] : []).map(rec).find((r) => str(rec(r['metadata'])['mados_key']) === o.idempotencyKey);
-      const id = refund === undefined ? null : str(refund['id']);
-      if (refund === undefined || id === null) return null;
-      const status = refund['status'];
-      return { id, status: status === 'succeeded' ? 'succeeded' : status === 'failed' || status === 'canceled' ? 'failed' : 'pending' };
+      const matches = matchesPayment(o);
+      const payment = stripeId('pi', o.paymentId);
+      let after: string | null = null;
+      const seen = new Set<string>();
+      for (;;) {
+        const listed: Json = await request('GET', '/v1/refunds', { account: o.providerAccountId, form: { payment_intent: payment, limit: 100, starting_after: after } });
+        const data = Array.isArray(listed['data']) ? listed['data'].map(rec) : [];
+        const refund = data.find((r) => idOf(r['payment_intent']) === payment && matches(r));
+        if (refund !== undefined) {
+          const id = str(refund['id']);
+          if (id === null) return null;
+          const status = refund['status'];
+          return { id, status: status === 'succeeded' ? 'succeeded' : status === 'failed' || status === 'canceled' ? 'failed' : 'pending' };
+        }
+        if (listed['has_more'] !== true) return null;
+        after = str(data.at(-1)?.['id']);
+        if (after === null || seen.has(after)) throw new StripeUnknown('Stripe returned no new cursor for the next page of refunds.');
+        seen.add(after);
+      }
     },
     async cancelCharge(o) {
       const path = `/v1/payment_intents/${stripeId('pi', o.paymentId)}`;
@@ -1162,23 +1205,18 @@ export function stripeProvider(options: StripeOptions): StripeProvider {
     },
     readEvent,
     async onboarding(token, back) {
-      const body = signedBody(token);
-      if (body === null) return null;
-      const match = /^(acct_[A-Za-z0-9_]+)\.(\d+)$/.exec(body);
-      if (!match?.[1] || !match[2] || Number(match[2]) * 1000 < now()) return null;
+      const account = onboardingAccount(token);
+      if (account === null) return null;
       const query = back ? `?back=${encodeURIComponent(back)}` : '';
       const link = await request('POST', '/v2/core/account_links', {
         json: {
-          account: match[1],
+          account,
           use_case: { type: 'account_onboarding', account_onboarding: { refresh_url: `${hooks}/onboarding/${token}${query}`, return_url: `${hooks}/onboarded/${token}${query}` } },
         },
       });
       return str(link['url']);
     },
-    onboardingAccount(token) {
-      const body = signedBody(token);
-      return body === null ? null : (/^(acct_[A-Za-z0-9_]+)\.\d+$/.exec(body)?.[1] ?? null);
-    },
+    onboardingAccount,
     fieldsPage(account, currency, country = null) {
       const nonce = randomUUID().replace(/-/g, '');
       const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">

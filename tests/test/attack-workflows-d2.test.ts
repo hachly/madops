@@ -90,6 +90,7 @@ async function finished(id: string): Promise<Enrollment> {
     await h.engine?.settle();
     const e = await enrollment(id);
     if (e.status !== 'active') return e;
+    if (e.log.at(-1)?.outcome === 'waiting') await h.clock.advance(2_000);
   }
   return enrollment(id);
 }

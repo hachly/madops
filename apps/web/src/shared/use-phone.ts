@@ -3,8 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { useSyncExternalStore } from 'react';
+import { PHONE_QUERY } from './phone-query.ts';
 
-export const PHONE_QUERY = '(max-width: 767.98px)';
+export { PHONE_QUERY };
 
 function subscribe(change: () => void): () => void {
   const query = window.matchMedia(PHONE_QUERY);

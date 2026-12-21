@@ -2,15 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Card, Checkbox, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
+import { Button, Card, Checkbox, Icon, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
+import { PencilLine, Plus } from 'lucide-react';
+import { useState } from 'react';
 import { ContactName } from '../money/common.tsx';
 import { contactKind } from '../records/kinds.ts';
 import { RecordPicker } from '../shared/record-picker.tsx';
 import { TagsPicker } from '../shared/tag-picker.tsx';
-import { useNavigate, useParams } from '@tanstack/react-router';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { SenderSelect as SharedSenderSelect } from '../shared/sender-select.tsx';
+import { CreateDialog } from '../money/email/templates-page.tsx';
 
 export interface Named {
   id: string;
@@ -53,47 +55,75 @@ export function useTemplates() {
 export function TemplateSelect({
   value,
   subject,
+  name,
   onChange,
+  onOpenEditor,
   disabled,
   id,
   testId,
 }: {
   value: string;
   subject: string;
+  name: string;
   onChange: (picked: { templateId: string; subject: string }) => void;
+  onOpenEditor?: (templateId: string, subject?: string) => void;
   disabled: boolean;
   id: string;
   testId: string;
 }) {
   const { t } = useApp();
-  const navigate = useNavigate();
-  const { subAccountId } = useParams({ strict: false });
   const templates = useTemplates();
+  const [writing, setWriting] = useState(false);
   const subjectOf = (templateId: string) => templates.data?.templates.find((x) => x.id === templateId)?.subject ?? '';
-  const pick = (templateId: string) => {
-    const given = subjectOf(templateId);
+  const picked = (templateId: string, given: string) => {
     const own = subject.trim() !== '' && subject !== subjectOf(value);
-    onChange({ templateId, subject: given !== '' && !own ? given : subject });
+    return { templateId, subject: given !== '' && !own ? given : subject };
   };
+  const choose = (templateId: string, given: string) => onChange(picked(templateId, given));
+  const none = templates.data?.templates.length === 0;
   return (
     <>
-      <Select value={value || NONE} disabled={disabled} onValueChange={(v) => pick(v === NONE ? '' : v)}>
-        <SelectTrigger id={id} data-testid={testId}>
-          <SelectValue />
-        </SelectTrigger>
-        <SelectContent>
-          <SelectItem value={NONE}>{t('marketing.email.pickTemplate')}</SelectItem>
-          {(templates.data?.templates ?? []).map((x) => (
-            <SelectItem key={x.id} value={x.id}>
-              {x.name}
-            </SelectItem>
-          ))}
-        </SelectContent>
-      </Select>
-      {templates.data?.templates.length === 0 && subAccountId ? (
-        <Button size="sm" variant="ghost" className="self-start" onClick={() => void navigate({ to: '/s/$subAccountId/email-templates', params: { subAccountId } })}>
-          {t('marketing.email.makeTemplate')}
-        </Button>
+      {none ? null : (
+        <Select value={value || NONE} disabled={disabled} onValueChange={(v) => choose(v === NONE ? '' : v, subjectOf(v === NONE ? '' : v))}>
+          <SelectTrigger id={id} data-testid={testId}>
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent>
+            <SelectItem value={NONE}>{t('marketing.email.pickTemplate')}</SelectItem>
+            {(templates.data?.templates ?? []).map((x) => (
+              <SelectItem key={x.id} value={x.id}>
+                {x.name}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+      )}
+      {none ? <p className="text-small text-text-muted">{t('marketing.email.noTemplates')}</p> : null}
+      {disabled ? null : (
+        <div className="flex flex-wrap gap-2">
+          {value && onOpenEditor ? (
+            <Button size="sm" variant="secondary" onClick={() => onOpenEditor(value)} data-testid={`${testId}-edit`}>
+              <Icon icon={PencilLine} size="sm" />
+              {t('marketing.email.editEmail')}
+            </Button>
+          ) : null}
+          <Button size="sm" variant={value ? 'ghost' : 'secondary'} onClick={() => setWriting(true)} data-testid={`${testId}-write`}>
+            <Icon icon={Plus} size="sm" />
+            {t('marketing.email.writeEmail')}
+          </Button>
+        </div>
+      )}
+      {writing ? (
+        <CreateDialog
+          open
+          startName={name.trim()}
+          onClose={() => setWriting(false)}
+          onMade={(made, given) => {
+            const chosen = picked(made, given);
+            onChange(chosen);
+            onOpenEditor?.(chosen.templateId, chosen.subject);
+          }}
+        />
       ) : null}
     </>
   );

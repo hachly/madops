@@ -505,7 +505,7 @@ describe('the Add action panel and the four panels', () => {
       const reason = panel.getByLabel('Lost reason', { exact: true });
       expect(await reason.isDisabled(), 'choices must wait for their first reply').toBe(true);
       expect(await reason.inputValue(), 'the current reason stays readable').toBe('Price');
-      expect(await panel.getByText('One that no longer exists', { exact: true }).count()).toBe(0);
+      expect(await panel.getByText('No longer exists', { exact: true }).count()).toBe(0);
       release.resolve();
 
       const choices = panel.getByRole('combobox', { name: 'Lost reason', exact: true });
@@ -515,7 +515,7 @@ describe('the Add action panel and the four panels', () => {
       await chooseIn(page, choices, 'No reply');
       expect((await savedInput(workflow.id, kept, (input) => input['lostReason'] === 'No reply'))['lostReason']).toBe('No reply');
       const other = await panelOf(page, removed);
-      expect(await other.getByRole('combobox', { name: 'Lost reason', exact: true }).innerText()).toBe('One that no longer exists');
+      expect(await other.getByRole('combobox', { name: 'Lost reason', exact: true }).innerText()).toBe('No longer exists');
     } finally {
       release.resolve();
       await page.context().close();
@@ -524,7 +524,7 @@ describe('the Add action panel and the four panels', () => {
 
 
   for (const look of LOOKS) {
-    it(`the Add action panel lists the four under Opportunity; each panel says what it does, picks the enrolled or the found Opportunity by name, and saves what is typed and chosen; the cards say what each does; a reason deleted since reads as gone; the page fits the screen (${look.theme}, ${look.size})`, async () => {
+    it(`the Add action panel lists the four under Opportunity; each panel picks the enrolled or the found Opportunity by name, and saves what is typed and chosen; the cards say what each does; a reason deleted since reads as gone; the page fits the screen (${look.theme}, ${look.size})`, async () => {
       const implants = await pipeline('Implants');
       const cosmetic = await pipeline('Cosmetic', ['Shade match', 'Whitening booked']);
       const upd = updating('', {});
@@ -556,7 +556,6 @@ describe('the Add action panel and the four panels', () => {
         await page.keyboard.press('Escape');
         let panel = await panelOf(page, upd);
         const text = async () => (await panel.innerText()).replace(/\s+/g, ' ');
-        seen['updateAbout'] = (await text()).includes('Changes the name, value or source of the opportunity this workflow runs for, or of one a Find opportunity step found.');
         const which = panel.getByRole('combobox', { name: 'Opportunity', exact: true });
         seen['which'] = { shows: (await which.innerText()).trim(), offered: await offered(page, which) };
         await panel.getByLabel('Opportunity name', { exact: true }).fill('{{contact.last_name}} implant plan – signed');
@@ -567,7 +566,6 @@ describe('the Add action panel and the four panels', () => {
         seen['updateFits'] = await fits(page);
         await page.screenshot({ path: join(dir, `${name}-update.png`) });
         panel = await panelOf(page, mv);
-        seen['moveAbout'] = (await text()).includes('Moves the opportunity this workflow runs for, or one a Find opportunity step found, to a stage of its pipeline or of another.');
         await chooseIn(page, panel.getByRole('combobox', { name: 'Opportunity', exact: true }), 'The opportunity this workflow runs for');
         const pipelines = await offered(page, panel.getByRole('combobox', { name: 'Pipeline', exact: true }));
         seen['pipelines'] = [implants.name, cosmetic.name].map((n) => pipelines.includes(n));
@@ -579,7 +577,6 @@ describe('the Add action panel and the four panels', () => {
         seen['move'] = await savedInput(wf.id, mv, (i) => i['stageId'] === stage(cosmetic, 'Whitening booked'));
         await page.screenshot({ path: join(dir, `${name}-move.png`) });
         panel = await panelOf(page, st);
-        seen['statusAbout'] = (await text()).includes('Marks the opportunity this workflow runs for, or one a Find opportunity step found, open, won, lost or abandoned.');
         await chooseIn(page, panel.getByRole('combobox', { name: 'Opportunity', exact: true }), 'Found by Find implant plan');
         const statusBox = panel.getByRole('combobox', { name: 'Status', exact: true });
         seen['statuses'] = await offered(page, statusBox);
@@ -594,12 +591,12 @@ describe('the Add action panel and the four panels', () => {
         seen['gone'] = (await panel.getByRole('combobox', { name: 'Lost reason', exact: true }).innerText()).trim();
         await page.screenshot({ path: join(dir, `${name}-gone-reason.png`) });
         panel = await panelOf(page, rm);
-        seen['removeHint'] = (await text()).includes('The opportunity goes to the trash, where it can be restored for 30 days.');
+        seen['removeHint'] = (await text()).includes('The opportunity goes to the trash, where it can be restored for 30 days');
         seen['removeFits'] = await fits(page);
         await page.screenshot({ path: join(dir, `${name}-remove.png`) });
         await panel.getByRole('button', { name: 'Close', exact: true }).click({ timeout: WAIT });
         const card = async (s: Step) => (await page?.getByTestId(`step-${s.id}`).innerText())?.replace(/\s+/g, ' ') ?? '';
-        seen['cards'] = { update: (await card(upd)).includes('Delgado implant plan – signed') || (await card(upd)).includes('{{contact.last_name}} implant plan – signed'), move: (await card(mv)).includes('Moves the opportunity'), status: (await card(st)).includes('Lost'), remove: (await card(rm)).includes('Removes the opportunity') };
+        seen['cards'] = { update: (await card(upd)).includes('Delgado implant plan – signed') || (await card(upd)).includes('{{contact.last_name}} implant plan – signed'), move: (await card(mv)).includes('Move opportunity to a stage'), status: (await card(st)).includes('Lost'), remove: (await card(rm)).includes('Remove this opportunity') };
         seen['canvasFits'] = await fits(page);
         await page.screenshot({ path: join(dir, `${name}-canvas.png`) });
       } finally {
@@ -614,19 +611,16 @@ describe('the Add action panel and the four panels', () => {
           'remove-found-opportunity': { text: 'Remove this opportunity', group: 'Opportunity' },
         },
         pickerFits: true,
-        updateAbout: true,
         which: { shows: 'Found by Find implant plan', offered: ['The opportunity this workflow runs for', 'Found by Find implant plan'] },
         update: { id: foundBy(find), name: '{{contact.last_name}} implant plan – signed', value: { amountMicros: 7_342_190_000 }, source: 'Spring open day' },
         updateFits: true,
-        moveAbout: true,
         pipelines: [true, true],
         stages: ['The first stage', 'Shade match', 'Whitening booked'],
         move: { id: ENROLLED, pipelineId: cosmetic.id, stageId: stage(cosmetic, 'Whitening booked') },
-        statusAbout: true,
         statuses: ['Open', 'Won', 'Lost', 'Abandoned'],
         reasons: ['No reason', ...REASONS],
         status: { id: foundBy(find), status: 'lost', lostReason: 'Price' },
-        gone: 'One that no longer exists',
+        gone: 'No longer exists',
         removeHint: true,
         removeFits: true,
         cards: { update: true, move: true, status: true, remove: true },

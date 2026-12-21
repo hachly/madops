@@ -24,7 +24,7 @@ const admin = () => rest(h, ADMIN);
 const host = () => h.world.brands.find((brand) => brand.name === BRAND)?.host ?? '';
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 const dateOf = (at: number) => new Date(at).toISOString().slice(0, 10);
-const written = (iso: string) => new Intl.DateTimeFormat('en', { timeZone: 'UTC', dateStyle: 'medium' }).format(new Date(iso));
+const written = (iso: string) => new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC' }).format(new Date(iso));
 
 type Page = Awaited<ReturnType<HarnessBrowser['page']>>;
 

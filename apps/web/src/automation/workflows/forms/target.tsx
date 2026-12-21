@@ -56,7 +56,6 @@ export function TargetPicker({ value, onChange, readOnly }: { value: unknown; on
             onChange={(labelId) => write({ labelId })}
           />
           <Named label={t('automation.panel.target.kind')} value={linked.kind ?? ''} items={kinds} none={t('automation.panel.target.anyKind')} readOnly={readOnly} onChange={(kind) => write({ kind })} />
-          <p className="text-caption text-text-muted">{t('automation.panel.target.hint')}</p>
         </>
       ) : null}
     </div>

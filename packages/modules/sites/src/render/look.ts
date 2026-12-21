@@ -5,6 +5,9 @@
 export type Side = number | null;
 
 export interface Look {
+  colour?: Colour;
+  background?: Colour;
+  fontSize?: number;
   padding?: [Side, Side, Side, Side];
   margin?: [Side, Side, Side, Side];
   border?: { width: number; style: 'solid' | 'dashed' | 'dotted'; colour?: string | { token: string } };
@@ -13,7 +16,7 @@ export interface Look {
   parts?: Partial<Record<InnerPart, InnerLook>>;
 }
 
-export const INNER_PARTS = { button: 'ps-part-button', secondary: 'ps-part-secondary', image: 'ps-part-image' } as const;
+export const INNER_PARTS = { headline: 'ps-h1', title: 'ps-h2', lead: 'ps-lead', button: 'ps-part-button', secondary: 'ps-part-secondary', image: 'ps-part-image' } as const;
 export type InnerPart = keyof typeof INNER_PARTS;
 type Colour = string | { token: string };
 export interface InnerLook extends Omit<Look, 'parts'> {
@@ -28,9 +31,11 @@ const sides = (v: unknown, min: number, max: number) => Array.isArray(v) && v.le
 const colourOk = (v: unknown) => (typeof v === 'string' && HEX.test(v)) || (typeof v === 'object' && v !== null && typeof (v as { token?: unknown }).token === 'string' && TOKEN.test((v as { token: string }).token));
 
 export function lookProblem(value: unknown): string | null {
-  const shape = 'look holds { padding: [top, right, bottom, left], margin: [...], border: { width, style: "solid" | "dashed" | "dotted", colour }, radius, lineHeight, parts: { button | secondary | image: the same with background, colour and fontSize } }, each in pixels but lineHeight (0.8 to 3).';
+  const shape = 'look holds { colour, background, fontSize, padding: [top, right, bottom, left], margin: [...], border: { width, style: "solid" | "dashed" | "dotted", colour }, radius, lineHeight, parts: { headline | title | lead | button | secondary | image: the same } }, each in pixels but lineHeight (0.8 to 3).';
   if (value === null || typeof value !== 'object' || Array.isArray(value)) return shape;
   for (const [key, v] of Object.entries(value as Record<string, unknown>)) {
+    if ((key === 'colour' || key === 'background') && !colourOk(v)) return 'Use a hex colour or colour token.';
+    if (key === 'fontSize' && !(typeof v === 'number' && v >= 8 && v <= 200)) return 'Use a font size between 8 and 200.';
     if (key === 'padding' && !sides(v, 0, 400)) return 'look.padding is four sizes from 0 to 400: top, right, bottom, left (null keeps the part\'s own).';
     else if (key === 'margin' && !sides(v, -400, 400)) return 'look.margin is four sizes from -400 to 400: top, right, bottom, left (null keeps the part\'s own).';
     else if (key === 'radius' && !(typeof v === 'number' && v >= 0 && v <= 999)) return 'look.radius is a size from 0 to 999.';
@@ -51,7 +56,7 @@ export function lookProblem(value: unknown): string | null {
         const problem = lookProblem(rest);
         if (problem) return problem.replace(/look\./g, `look.parts.${name}.`);
       }
-    } else if (!['padding', 'margin', 'radius', 'lineHeight', 'border'].includes(key)) return shape;
+    } else if (!['colour', 'background', 'fontSize', 'padding', 'margin', 'radius', 'lineHeight', 'border'].includes(key)) return shape;
   }
   return null;
 }
@@ -63,6 +68,9 @@ export function lookCss(cls: string, value: unknown): string[] {
   const look = value as Look;
   const out: string[] = [];
   const own = lookRules(look);
+  if (look.colour) own.push(`color:${colourCss(look.colour)} !important`);
+  if (look.background) own.push(`background:${colourCss(look.background)} !important`);
+  if (look.fontSize) own.push(`font-size:${look.fontSize}px !important`);
   if (own.length) out.push(`.${cls}{${own.join(';')}}`);
   for (const [name, inner] of Object.entries(look.parts ?? {}) as [InnerPart, InnerLook][]) {
     const { background, colour, fontSize, ...rest } = inner;

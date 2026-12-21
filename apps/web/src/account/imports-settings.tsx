@@ -100,12 +100,9 @@ export function ImportsSection() {
       <SettingsCard
         title={t('imports.new')}
         footer={
-          <>
-            <p className="me-auto text-small text-text-muted">{t('imports.safe')}</p>
-            <Button variant="primary" size="lg" disabled={!file || busy} onClick={() => void start()} data-testid="import-start">
-              {t('imports.start')}
-            </Button>
-          </>
+          <Button variant="primary" size="lg" disabled={!file || busy} onClick={() => void start()} data-testid="import-start">
+            {t('imports.start')}
+          </Button>
         }
       >
         <SettingsCardBody>
@@ -125,7 +122,7 @@ export function ImportsSection() {
         {(data) =>
           data.imports.length === 0 ? (
             csvImports.length > 0 ? null : (
-              <EmptyState icon={FileInput} title={t('imports.none')} description={t('imports.noneDescription')} />
+              <EmptyState icon={FileInput} title={t('imports.none')} />
             )
           ) : (
             <ul className="flex flex-col gap-3" data-testid="imports">
@@ -157,7 +154,6 @@ function ContactImportsCard({ imports }: { imports: readonly ContactImport[] }) 
   return (
     <SettingsCard
       title={t('imports.contacts.title')}
-      description={t('imports.contacts.description')}
       data-testid="imports-contacts"
       aside={
         subAccountId ? (

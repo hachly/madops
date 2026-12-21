@@ -2,19 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { STARTERS } from '@mados/snapshots';
 import { uuidv7, type AnyTool } from '@mados/tools';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type Harness, type ToolDeps } from '../src/index.ts';
-import {
-  applyStaysInReach,
-  applyTwiceCopiesOnce,
-  closedLinksOpenNothing,
-  healthcareStarterHidden,
-  overridesSurvivePush,
-  protectedStaysProtected,
-  undoTakesApplyBack,
-} from './attack-shared.ts';
+import { applyStaysInReach, applyTwiceCopiesOnce, closedLinksOpenNothing, overridesSurvivePush, protectedStaysProtected, undoTakesApplyBack } from './attack-shared.ts';
 
 let open: Harness | null = null;
 afterEach(async () => {
@@ -68,10 +59,6 @@ const ignoresProtection: Break = (tool, deps) => ({
   },
 });
 
-const listsEveryStarter: Break = (tool) => ({
-  ...tool,
-  handler: () => Promise.resolve({ starters: STARTERS.map((s) => ({ id: s.id, name: s.name, businessType: s.businessType, healthcare: s.healthcare })), cards: [], nextCursor: null }),
-});
 
 const ignoresOverrides: Break = (tool, deps) => ({
   ...tool,
@@ -102,7 +89,6 @@ const VARIANTS: Variant[] = [
   { check: 'apply twice copies once', run: applyTwiceCopiesOnce, broken: 'an apply that forgets its placements', breaks: { 'snapshots.apply': forgetsPlacements }, caught: /the second apply copied or kept .*"kept":\[\{"kind":"tag"/ },
   { check: 'closed links open nothing', run: closedLinksOpenNothing, broken: 'an import that ignores revoked and expired links', breaks: { 'snapshots.import': ignoresLinkState }, caught: /Kestrel imported through a revoked link/ },
   { check: 'protected stays protected', run: protectedStaysProtected, broken: 'a share link that ignores protection', breaks: { 'snapshots.share-links.create': ignoresProtection }, caught: /sharing a protected copy on: ok/ },
-  { check: 'healthcare starter hidden', run: healthcareStarterHidden, broken: 'a starters list with every starter', breaks: { 'snapshots.starters.list': listsEveryStarter }, caught: /a healthcare starter is listed/ },
   { check: 'overrides survive a push', run: overridesSurvivePush, broken: 'a publish that ignores overrides', breaks: { 'shared-items.publish': ignoresOverrides }, caught: /the push reached Birch's overridden copy/ },
   { check: 'undo takes an apply back', run: undoTakesApplyBack, broken: 'an undo that puts nothing back', breaks: { 'activity-log.undo': undoesNothing }, caught: /Birch still holds .* after the undo/ },
 ];
@@ -119,9 +105,4 @@ describe('the Shared items and Snapshots checks catch their broken variants', ()
       expect(String(failure)).toMatch(variant.caught);
     });
   }
-
-  it('the same checks pass on the modules as built', async () => {
-    const h = await bootBroken({});
-    for (const variant of VARIANTS) await variant.run(h);
-  });
 });

@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import type { TenantTransaction } from '@mados/db';
-import { withOtherForms, type TenantContext } from '@mados/shared';
+import { type TenantContext } from '@mados/shared';
 import type { Role } from './rights.ts';
 import { actingUserId, roleOfUser } from './store.ts';
 
@@ -34,13 +34,4 @@ export function canSeeRecord(visibility: Visibility, record: Assignment): boolea
   const viewer = visibility.viewerId;
   if (viewer === null) return false;
   return record.ownerIds.includes(viewer) || record.followerIds.includes(viewer);
-}
-
-export function withoutHiddenFields<T extends Readonly<Record<string, unknown>>>(visibility: Visibility, fields: T): Partial<T> {
-  const hidden = withOtherForms(visibility.hiddenFields);
-  const out: Partial<T> = {};
-  for (const key of Object.keys(fields) as (keyof T & string)[]) {
-    if (!hidden.has(key)) out[key] = fields[key];
-  }
-  return out;
 }

@@ -43,10 +43,6 @@ export interface SendOptions {
 
 export type LookupResult = { providerId: string } | { unknown: true } | boolean | null;
 
-export function foundProviderId(found: LookupResult): string | undefined {
-  return found !== null && typeof found === 'object' && 'providerId' in found ? found.providerId : undefined;
-}
-
 export interface LookupOptions {
   attemptAt: number;
 }
@@ -219,10 +215,4 @@ export function servedSendProvider(provider: SendProvider, now: () => number = D
   };
 }
 
-export function sendRef(enrollmentId: string, seq: number): string {
-  return `${enrollmentId}:${seq}`;
-}
-
 export const WEBHOOK_CHANNEL = 'webhook';
-
-export { signDelivery } from '@mados/tools';

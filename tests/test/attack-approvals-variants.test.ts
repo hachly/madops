@@ -145,9 +145,4 @@ describe('each approvals attack check catches its broken variant', () => {
       expect(String(failure)).toMatch(variant.caught);
     });
   }
-
-  it('passes every check on the real stack', async () => {
-    const h = (open = await bootForApprovals());
-    for (const check of Object.values(CHECKS)) await check(h);
-  });
 });

@@ -2965,7 +2965,7 @@
           "id": "ac3", "kind": "happy", "as": "User role", "via": "web", "needs": ["marketing.ads.figures"],
           "given": "a running Ad campaign that spent 40 with 2,000 impressions",
           "when": "they open it in the editor on the web",
-          "then": "its figure strip names each figure as the 'Campaigns' list does, each with the same hint, CPM among them, and shows a CPM of 20",
+          "then": "its figure strip names each figure as the 'Campaigns' list does, CPM among them, and shows a CPM of 20",
           "test": "acceptance/marketing/ad-editor.spec.ts#marketing.ads.editor.ac3"
         },
         {

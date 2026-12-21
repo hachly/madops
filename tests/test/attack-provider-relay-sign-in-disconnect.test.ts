@@ -138,7 +138,7 @@ describe('Channel accounts of one sign-in', () => {
     expect({ first: [first.status, first.reached], account: after.status, items, second: second.ok ? 'sent' : `${second.error.code}${ours(second.error.message) ? ', reconnect it' : `: ${second.error.message}`}`, asked: sends(at).filter((c) => c.startsWith('send:')) }).toEqual({
       first: ['failed', 0],
       account: 'revoked',
-      items: [`${p.name} lost its connection`],
+      items: [`${p.name} needs to reconnect`],
       second: 'invalid_input, reconnect it',
       asked: [],
     });

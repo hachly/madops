@@ -316,7 +316,7 @@ describe('what the item says', () => {
       title: ONE,
       subAccountId: cedarsId(),
       about: { kind: 'booking', id: mine.id },
-      fix: { label: 'Open the appointment to move or cancel it', tool: null, input: null, url: `/s/${cedarsId()}/calendars` },
+      fix: { label: 'Open Calendars', tool: null, input: null, url: `/s/${cedarsId()}/calendars` },
       lines: [line(cedar.name, mine.start, theirs.start, theirs.end)],
     });
     expect([theirs.start, theirs.end], "Acme's booking runs from a quarter past ten to a quarter to eleven").toEqual([at(day, '10:15'), at(day, '10:45')]);

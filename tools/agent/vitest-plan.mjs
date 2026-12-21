@@ -2,7 +2,7 @@
 // Copyright (c) 2026 Hachly Limited and contributors
 // SPDX-License-Identifier: MIT
 
-import { readFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { createRequire } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -125,3 +125,23 @@ function primitiveText(value) {
 }
 
 if (process.env['VITEST_WORKER_ID'] !== undefined) holdPrimitives();
+
+// The check command builds madops-server even in a temporary workspace for a runner test.
+/** @param {string} root */
+export function writeServerFixture(root) {
+  writeFileSync(path.join(root, 'Cargo.toml'), `[workspace]
+[package]
+name = "madops-server"
+version = "0.0.0"
+edition = "2024"
+[[bin]]
+name = "madops-server"
+path = "main.rs"
+[features]
+harness = []
+[profile.server]
+inherits = "dev"
+`);
+  writeFileSync(path.join(root, 'Cargo.lock'), 'version = 4\n\n[[package]]\nname = "madops-server"\nversion = "0.0.0"\n');
+  writeFileSync(path.join(root, 'main.rs'), 'fn main() {}\n');
+}

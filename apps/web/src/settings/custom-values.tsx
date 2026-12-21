@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Mono, Notice, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
-import { Braces, Copy, Lock, Pencil, Plus, Trash2 } from 'lucide-react';
+import { Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Mono, Notice, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
+import { Braces, Copy, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
@@ -45,7 +45,6 @@ export function CustomValuesSection() {
     <SettingsSection data-testid="settings-custom-values">
       <SectionHeader
         title={t('settings.section.custom-values')}
-        description={t('settings.section.custom-values.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setEditing('new')} data-testid="new-custom-value">
             <Icon icon={Plus} size="sm" />
@@ -81,11 +80,7 @@ export function CustomValuesSection() {
               : values.map((v) => (
                   <TableRow key={v.id} data-testid="custom-value" data-name={v.name}>
                     <TableCell className="text-body-medium">
-                      <span className="flex items-center gap-2">
-                        {v.name}
-                        {v.source === 'account' ? <Badge>{t('settings.customValues.fromAccount')}</Badge> : null}
-                        {v.locked ? <Icon icon={Lock} size="xs" aria-label={t('settings.customValues.locked')} /> : null}
-                      </span>
+                      {v.name}
                     </TableCell>
                     <TableCell>
                       <button type="button" className="inline-flex items-center gap-1 text-text-secondary hover:text-text" onClick={() => copy(v.reference)} aria-label={t('settings.customValues.copy', { reference: v.reference })}>
@@ -114,7 +109,7 @@ export function CustomValuesSection() {
                 ))}
           </TableBody>
         </Table>
-        {!query.loading && !query.error && values.length === 0 ? <EmptyState icon={Braces} title={words ? t('settings.customValues.noMatches') : t('settings.customValues.none')} description={t('settings.customValues.noneDescription')} /> : null}
+        {!query.loading && !query.error && values.length === 0 ? <EmptyState icon={Braces} title={words ? t('settings.customValues.noMatches') : t('settings.customValues.none')} /> : null}
       </SettingsList>
       <ValueDialog value={editing} onClose={() => setEditing(null)} />
     </SettingsSection>
@@ -154,7 +149,7 @@ function ValueDialog({ value, onClose }: { value: CustomValue | 'new' | null; on
 
   return (
     <Dialog open={value !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent title={current ? t('settings.customValues.editTitle', { name: current.name }) : t('settings.customValues.addTitle')} description={t('settings.customValues.dialogDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={current ? t('settings.customValues.editTitle', { name: current.name }) : t('settings.customValues.addTitle')} closeLabel={t('shell.close')}>
         <form
           className="flex flex-col gap-1"
           onSubmit={(e) => {

@@ -43,14 +43,14 @@ export default {
     await channelAccount(h, expect, MAIN);
     const block = await done(expect, rest(h, USER), P.BlockCreate, { number: PEST }, 'blocking +12025550166');
     try {
-      const before = expect.done<{ notifications: unknown[] }>(await rest(h, USER).call('notifications.list', {}), 'reading Notifications').notifications.length;
+      const before = expect.done<{ notifications: { count: number }[] }>(await rest(h, USER).call('notifications.list', {}), 'reading Notifications').notifications.reduce((sum, n) => sum + n.count, 0);
       expect.equal(await rings(h, PEST), 'rejected', 'its next call is rejected');
       await fake(h, 'sms').receive({ from: PEST, to: numberOf(MAIN), body: 'Call me back!!' });
       await new Promise((resolve) => setTimeout(resolve, 1000));
       for (const id of await holders(h, expect, PEST)) {
         expect.ok(!(await conversationsOf(h, expect, id)).some((c) => c.lastMessage?.body === 'Call me back!!'), 'its next text never reaches the inbox');
       }
-      const after = expect.done<{ notifications: unknown[] }>(await rest(h, USER).call('notifications.list', {}), 'reading Notifications again').notifications.length;
+      const after = expect.done<{ notifications: { count: number }[] }>(await rest(h, USER).call('notifications.list', {}), 'reading Notifications again').notifications.reduce((sum, n) => sum + n.count, 0);
       expect.equal(after, before, 'with no Notification');
     } finally {
       await done(expect, rest(h, USER), P.BlockDelete, { id: block.id }, 'lifting the block');

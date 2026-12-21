@@ -24,7 +24,7 @@ export function SavedList({ blocks, onAdd, onDrag }: { blocks: readonly SavedBlo
   const { t } = useApp();
   if (blocks === null) return null;
   if (blocks.length === 0) {
-    return <EmptyState icon={Bookmark} size="card" title={t('money.email.reusable.emptyTitle')} description={t('money.email.reusable.emptyDescription')} className="m-3" />;
+    return <EmptyState icon={Bookmark} size="card" title={t('money.email.reusable.emptyTitle')} className="m-3" />;
   }
   return (
     <ul className="flex flex-col gap-2 p-3" data-testid="saved-blocks">
@@ -33,7 +33,7 @@ export function SavedList({ blocks, onAdd, onDrag }: { blocks: readonly SavedBlo
           <button
             type="button"
             draggable
-            className="flex w-full cursor-grab flex-col items-start gap-0.5 rounded-md border border-border bg-surface px-3 py-2 text-start transition-colors hover:border-accent focus-visible:outline-2 focus-visible:outline-focus active:cursor-grabbing"
+            className="flex w-full cursor-grab items-center gap-1.5 rounded-md border border-border bg-surface px-3 py-2 text-start text-body-medium text-text transition-colors hover:border-accent focus-visible:outline-2 focus-visible:outline-focus active:cursor-grabbing"
             onClick={() => onAdd([placement(b.id)])}
             onDragStart={(e) => {
               e.dataTransfer.setData('text/plain', b.name);
@@ -44,11 +44,8 @@ export function SavedList({ blocks, onAdd, onDrag }: { blocks: readonly SavedBlo
             aria-label={t('money.email.canvas.addTile', { block: b.name })}
             data-testid={`saved-block-${b.id}`}
           >
-            <span className="flex items-center gap-1.5 text-body-medium text-text">
-              <Icon icon={Bookmark} size="sm" className="text-text-muted" />
-              {b.name}
-            </span>
-            <span className="text-caption text-text-muted">{t('money.email.reusable.usedBy', { count: b.usedBy.length })}</span>
+            <Icon icon={Bookmark} size="sm" className="text-text-muted" />
+            {b.name}
           </button>
         </li>
       ))}
@@ -84,7 +81,7 @@ export function SaveBlockDialog({ block, onClose, onSaved }: { block: Block | nu
   };
   return (
     <Dialog open={block !== null} onOpenChange={(open) => (open ? null : onClose())}>
-      <DialogContent title={t('money.email.reusable.saveTitle')} description={t('money.email.reusable.saveDescription')} closeLabel={t('shell.close')} data-testid="save-block-dialog">
+      <DialogContent title={t('money.email.reusable.saveTitle')} closeLabel={t('shell.close')} data-testid="save-block-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -117,7 +114,6 @@ export function PlacementPanel({ saved, onEditEverywhere, onDetach, busy }: { sa
   return (
     <div className="flex flex-col gap-3" data-testid="placement-panel">
       <p className="text-body-medium text-text">{saved.name}</p>
-      <p className="text-small text-text-muted">{t('money.email.reusable.placedHelp', { count: saved.usedBy.length })}</p>
       <Button onClick={onEditEverywhere} data-testid="placement-edit">
         <Icon icon={Pencil} size="sm" />
         {t('money.email.reusable.editEverywhere')}
@@ -126,7 +122,6 @@ export function PlacementPanel({ saved, onEditEverywhere, onDetach, busy }: { sa
         <Icon icon={Unlink} size="sm" />
         {t('money.email.reusable.detach')}
       </Button>
-      <p className="text-caption text-text-muted">{t('money.email.reusable.detachHelp')}</p>
     </div>
   );
 }

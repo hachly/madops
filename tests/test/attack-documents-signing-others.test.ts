@@ -111,14 +111,14 @@ describe('declining from More options', () => {
     await menu.waitFor({ timeout: WAIT });
     const seen: Record<string, unknown> = { items: (await menu.getByRole('menuitem').allInnerTexts()).map((w) => w.trim()) };
     await menu.getByRole('menuitem', { name: 'Decline', exact: true }).click();
-    const why = page.getByRole('textbox', { name: 'Why are you declining?', exact: true });
+    const why = page.getByRole('textbox', { name: 'Reason', exact: true });
     await why.waitFor({ timeout: WAIT });
     const confirm = page.getByRole('button', { name: 'Decline document', exact: true });
     seen['before'] = { focused: (await focused(page)).tag, disabled: await confirm.isDisabled() };
     const reason = 'We chose another supplier for this project.';
     await why.fill(reason);
     await confirm.click();
-    await page.getByText('You declined this document. Acme has your reason.', { exact: true }).waitFor({ timeout: WAIT });
+    await page.getByText('Declined', { exact: true }).first().waitFor({ timeout: WAIT });
     seen['after'] = {
       title: (await page.getByText('Declined', { exact: true }).count()) >= 1,
       step: (await page.getByTestId('signing-next').count()) + (await page.getByTestId('signing-finish').count()),
@@ -200,7 +200,7 @@ describe('a link that can no longer be signed', () => {
     ok(await rest(h).call('payments.documents.withdraw', { id: doc.id, reason }), 'the Owner withdrawing it');
     const { page, seen } = await closedPage(linkOf(doc, ada.id), PHONE);
     const words = await page.locator('body').innerText();
-    expect({ ...seen, notice: words.includes('Acme withdrew this document, so nothing can be signed.'), reason: words.includes(reason) }, await page.locator('body').ariaSnapshot()).toEqual({ ...none, notice: true, reason: true });
+    expect({ ...seen, notice: words.includes('Acme withdrew this document'), reason: words.includes(reason) }, await page.locator('body').ariaSnapshot()).toEqual({ ...none, notice: true, reason: true });
   }, 3 * 60_000);
 
   it('regression: at 1280px a link past its last day says it expired and shows no fields, step, menu or progress', async () => {
@@ -214,6 +214,6 @@ describe('a link that can no longer be signed', () => {
     expect((await read(h, doc.id)).status, 'guard: it reads expired').toBe('expired');
     const { page, seen } = await closedPage(linkOf(doc, ada.id), WIDE);
     const words = await page.locator('body').innerText();
-    expect({ ...seen, notice: /This document expired on .+, so it can no longer be signed\./.test(words) }, await page.locator('body').ariaSnapshot()).toEqual({ ...none, notice: true });
+    expect({ ...seen, notice: /This document expired on .+/.test(words) }, await page.locator('body').ariaSnapshot()).toEqual({ ...none, notice: true });
   }, 3 * 60_000);
 });

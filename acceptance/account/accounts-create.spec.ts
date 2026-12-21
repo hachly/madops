@@ -118,7 +118,8 @@ export default {
     expect.ok(!outcome.ok, `the 11th number is refused: ${JSON.stringify(outcome).slice(0, 300)}`);
     if (!outcome.ok) {
       expect.equal(outcome.error.code, 'quota_exceeded', `it is refused as a limit: ${outcome.error.message}`);
-      for (const word of ['10', '30 days']) expect.ok(outcome.error.message.includes(word), `the refusal names the new-Account limit of 10 numbers for 30 days ("${word}"): ${outcome.error.message}`);
+      expect.ok(outcome.error.message.includes('10'), `the refusal names the new-Account limit of 10 numbers: ${outcome.error.message}`);
+      expect.ok(/lifts on \d{1,2} \w+/.test(outcome.error.message), `the refusal names the day the limit lifts: ${outcome.error.message}`);
     }
     expect.equal(held, 10, 'and the Account holds ten numbers, as every new Account may');
   },

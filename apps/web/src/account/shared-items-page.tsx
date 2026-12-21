@@ -57,7 +57,6 @@ export function SharedItemsPage() {
     <div className="flex flex-col" data-testid="shared-items">
       <PageHeader
         title={t('shared.title')}
-        description={t('shared.description')}
         actions={
           <Button variant="primary" onClick={() => setSharing(true)} disabled={subAccounts.list.length === 0} data-testid="shared-create-open">
             <Icon icon={Plus} size="sm" />
@@ -82,7 +81,7 @@ export function SharedItemsPage() {
         <Loaded query={items} rows={3}>
           {(data) =>
             data.items.length === 0 ? (
-              <EmptyState icon={Share2} title={t('shared.empty')} description={t('shared.emptyDescription')} />
+              <EmptyState icon={Share2} title={t('shared.empty')} />
             ) : (
               <ul className="flex flex-col divide-y divide-border rounded-md border border-border bg-surface" data-testid="shared-list">
                 {data.items.map((i) => (
@@ -129,7 +128,6 @@ function ShareDialog({ subAccounts, onClose, onMade }: { subAccounts: { id: stri
       onClose={onClose}
       testId="shared-create"
       title={t('shared.create')}
-      description={t('shared.createDescription')}
       submit={t('shared.createSubmit')}
       disabled={!from || !objectId || !name.trim()}
       fields={['name', 'kind']}
@@ -302,9 +300,9 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
                   ) : null}
                 </div>
                 {pushId ? <PushCard id={pushId} name={name} /> : null}
+                {i.copies.length === 0 ? null : (
                 <section className="flex flex-col gap-2">
                   <h3 className="text-small-medium text-text-secondary">{t('shared.copies')}</h3>
-                  {i.copies.length === 0 ? <p className="text-body text-text-muted">{t('shared.noCopies')}</p> : null}
                   <ul className="flex flex-col divide-y divide-border rounded-md border border-border" data-testid="shared-copies">
                     {i.copies.map((c) => {
                       const waiting = c.bindings.filter((b) => b.value === null).map((b) => b.name);
@@ -312,7 +310,7 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
                         <li key={c.subAccountId} className="flex flex-col gap-2 px-3 py-2" data-testid="shared-copy" data-sub-account={name(c.subAccountId)} data-state={c.state}>
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="text-body-medium text-text">{name(c.subAccountId)}</span>
-                            <Badge tone={c.state === 'following' ? 'success' : 'warning'}>{t(`shared.state.${c.state}` as MessageKey)}</Badge>
+                            {c.state === 'following' ? null : <Badge tone="warning">{t(`shared.state.${c.state}` as MessageKey)}</Badge>}
                             <span className="text-small text-text-muted">{t('shared.version', { version: format.number(c.version) })}</span>
                           </div>
                           {!c.enabled && waiting.length > 0 ? <p className="text-small text-warning">{t('shared.waiting', { bindings: format.list(waiting) })}</p> : null}
@@ -336,6 +334,7 @@ function ItemPanel({ id, name, all, onClose }: { id: string | null; name: (id: s
                     })}
                   </ul>
                 </section>
+                )}
                 {unlinked.length > 0 ? (
                   <section className="flex flex-col gap-2" data-testid="shared-link">
                     <h3 className="text-small-medium text-text-secondary">{t('shared.linkTo')}</h3>
@@ -395,7 +394,7 @@ function PushCard({ id, name }: { id: string; name: (id: string) => string }) {
         {p.results.map((r) => (
           <li key={r.subAccountId} className="flex flex-wrap items-center gap-2 text-small" data-testid="shared-push-result" data-status={r.status}>
             <span className="text-text">{name(r.subAccountId)}</span>
-            <Badge tone={RESULT_TONE[r.status]}>{t(`shared.result.${r.status}` as MessageKey)}</Badge>
+            {r.status === 'updated' ? null : <Badge tone={RESULT_TONE[r.status]}>{t(`shared.result.${r.status}` as MessageKey)}</Badge>}
             {r.reason ? <span className="text-text-muted">{r.reason}</span> : null}
           </li>
         ))}

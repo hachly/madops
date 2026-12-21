@@ -44,7 +44,7 @@ export function TableRow({ selected = false, className, ...props }: TableRowProp
 }
 
 export function TableCell({ className, ...props }: ComponentProps<'td'>) {
-  return <td data-slot="table-cell" className={cn('h-row max-w-80 truncate border-b border-e border-border px-3 align-middle last:border-e-0', className)} {...props} />;
+  return <td data-slot="table-cell" className={cn('h-row max-w-80 truncate border-b border-border px-3 align-middle', className)} {...props} />;
 }
 
 export interface TableHeadProps extends ComponentProps<'th'> {
@@ -59,7 +59,7 @@ export function TableHead({ sort, onSort, className, children, ...props }: Table
       data-slot="table-head"
       scope="col"
       aria-sort={ariaSort}
-      className={cn('h-table-header border-b border-e border-border px-3 text-start align-middle text-table-head whitespace-nowrap text-text-secondary last:border-e-0', className)}
+      className={cn('h-table-header border-b border-border px-3 text-start align-middle text-table-head whitespace-nowrap text-text-muted', className)}
       {...props}
     >
       {onSort ? (
@@ -124,7 +124,7 @@ export function Tag({ removeLabel, onRemove, colour, className, children, ...pro
       data-slot="tag"
       data-colour={isTagColour(colour) ? colour : undefined}
       className={cn(
-        'inline-flex h-tag max-w-full items-center gap-1 rounded-full px-2 text-tag',
+        'inline-flex h-tag max-w-full items-center gap-1 rounded-mark px-2 text-tag',
         isTagColour(colour) ? TAG_COLOURS[colour] : 'bg-chip text-text-secondary',
         className,
       )}
@@ -147,7 +147,7 @@ export interface CardProps extends Omit<ComponentProps<'section'>, 'title'> {
 
 export function Card({ title, actions, className, children, ...props }: CardProps) {
   return (
-    <section data-slot="card" className={cn('flex min-w-0 flex-col rounded-lg border border-border bg-surface flat:rounded-none flat:border-0 flat:border-b flat:bg-transparent flat:last:border-b-0', className)} {...props}>
+    <section data-slot="card" className={cn('flex min-w-0 flex-col rounded-xl border border-border bg-surface flat:rounded-none flat:border-0 flat:border-b flat:bg-transparent flat:last:border-b-0', className)} {...props}>
       {title || actions ? (
         <header className="flex min-h-card-header shrink-0 items-center justify-between gap-2 px-4">
           <h2 className="truncate text-heading text-text">{title}</h2>
@@ -197,7 +197,7 @@ export function Textarea({ className, ...props }: ComponentProps<'textarea'>) {
     <textarea
       data-slot="textarea"
       className={cn(
-        'min-h-20 w-full min-w-0 resize-y rounded-sm border border-border-strong bg-surface px-3 py-2 text-body text-text shadow-xs transition-colors focus-visible:border-accent focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 readonly:resize-none readonly:bg-chip readonly:not-focus-visible:border-border readonly:not-focus-visible:shadow-none aria-invalid:border-danger',
+        'min-h-20 w-full min-w-0 resize-y rounded-md border border-border-strong bg-surface px-3 py-2 text-body text-text shadow-xs transition-colors focus-visible:border-accent focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 readonly:resize-none readonly:bg-chip readonly:not-focus-visible:border-border readonly:not-focus-visible:shadow-none aria-invalid:border-danger',
         className,
       )}
       {...props}

@@ -16,6 +16,8 @@ interface WidgetOptions {
   cData: string;
   'response-field': false;
   retry: 'never';
+  appearance: 'always' | 'interaction-only';
+  'before-interactive-callback'(): void;
   callback(token: string): void;
   'expired-callback'(): void;
   'error-callback'(): void;
@@ -61,7 +63,7 @@ function loadWidget(): Promise<Api> {
   return loading;
 }
 
-export async function proveVisitor(element: HTMLElement, prompt: Prompt, signal?: AbortSignal): Promise<string> {
+export async function proveVisitor(element: HTMLElement, prompt: Prompt, signal?: AbortSignal, appearance: 'always' | 'interaction-only' = 'always', onInteractive: () => void = () => undefined): Promise<string> {
   const api = await loadWidget();
   signal?.throwIfAborted();
   let widget: string | undefined;
@@ -77,6 +79,8 @@ export async function proveVisitor(element: HTMLElement, prompt: Prompt, signal?
         cData: prompt.cData,
         'response-field': false,
         retry: 'never',
+        appearance,
+        'before-interactive-callback': onInteractive,
         callback: resolve,
         'expired-callback': failed,
         'error-callback': failed,

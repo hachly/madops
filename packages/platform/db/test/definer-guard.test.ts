@@ -115,6 +115,19 @@ const NO_RIGHT_NEEDED: Readonly<Record<string, string>> = {
   'account_record_signup_payment(uuid)': 'copies the payment the provider\'s signed event already recorded on the sign-up; takes no amount or status',
   'account_set_closed(timestamp with time zone)': 'only the Account\'s built-in Owner, read here from the Roles; the close time is now()',
   'wallet.reversal_ask(uuid,uuid[],text)': "only an Operator (the sealed tenant's principal_kind), whom tenancy.enter lets into a Sub-account only under the customer's live approval naming it, the runtime holding read against change; the usage it asks for is the caller's in reach (tenancy.sub_account_ids()), each charge read from the ledger's lines and the time from now(), so it takes no amount, state or principal (wallet 0032)",
+  'cloud_accounts(uuid,uuid,text,integer)': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads customer Account names, active Owner emails, lifecycle and Sub-account counts in pages of 100',
+  'cloud_sub_accounts(uuid,uuid,integer)': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads live Sub-account IDs and dates in pages of 100, skipping closed and paused customers for stuck searches',
+  'cloud_activity(uuid[],boolean,integer)': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads last qualifying User activity and recent count for up to 100 Accounts or Sub-accounts, never actions or payloads',
+  'cloud_phone(uuid[])': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads phone setup flags and pendingA2p counts for at most 100 live Sub-accounts',
+  'cloud_contacts(uuid[])': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads contacts setup flags for at most 100 live Sub-accounts',
+  'cloud_workflows(uuid[])': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads workflows setup flags for at most 100 live Sub-accounts',
+  'cloud_calendars(uuid[])': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads calendars setup flags for at most 100 live Sub-accounts',
+  'cloud_email(uuid[],integer)': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads email setup flags and failedEmails counts for at most 100 live Sub-accounts',
+  'cloud_conversations(uuid[],integer)': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads conversations setup flags and failedMessages counts for at most 100 live Sub-accounts',
+  'cloud_marketing(uuid[])': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads marketing setup flags for at most 100 live Sub-accounts',
+  'cloud_billing(uuid[])': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads subscription state and Plan for up to 100 customer Accounts, without payment details',
+  'cloud_partners(timestamp with time zone,timestamp with time zone,uuid,uuid,integer)': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads partner Account names and status, referral totals and commissions per currency only, including one lookahead partner',
+  'cloud_wallet(uuid[])': 'tenancy.require_cloud_operator checks the sealed, undelegated Operator at install Account scope. Reads Wallet balance and net monthly spend in USD micros for up to 100 customer Accounts',
   'accounts_for_operator()': "only an Operator of our staff realm doing its own work (no one it acts for) at the install's own Account scope, read from the sealed tenant; it reads each Account's name, kind, dates and its default Brand's host, and writes nothing (account 0072)",
   'accounts_create_by_operator(text,text,text)': "only an Operator of our staff realm doing its own work (no one it acts for) at the install's own Account scope, read from the sealed tenant; one Account per Owner email under a lock, made through tenancy.account_create, which checks where and who again (account 0028)",
   'accounts_create_by_operator(text,text,text,integer)': "the three-argument accounts_create_by_operator, which checks the caller, then the trial days the Operator chose on the Account it made just now, never one made before (account 0074)",
@@ -142,6 +155,7 @@ const NO_RIGHT_NEEDED: Readonly<Record<string, string>> = {
   'calendars_recheck_clashes_trashing(uuid[],timestamp with time zone,timestamp with time zone)':
     "for the Sub-account a call runs in, about to go to the trash: marks with that Sub-account (data's toldOf, never twice) the job that reads a clash item again, in the caller's own Account's other Sub-accounts out of the trash that keep one and hold a booking of those Users in that time, then brings those jobs forward as calendars_recheck_clashes_elsewhere does; it answers nothing and writes only that mark and that time, on rows that are already there (calendars 0014)",
   'consent_draft_business(uuid)': 'makes the draft Sending business a Sub-account of the caller\'s Account reads consent through; it holds nothing of value',
+  'email_platform_mail_remove(text)': "only an Operator of our staff realm doing its own work (no one it acts for) at the install's own Account scope, read from the sealed tenant; it removes one address from the platform's mail suppressions and its undetermined bounces",
   'email_platform_suppressions(text[])': 'the platform\'s suppressions of the addresses the caller names; reads only',
   'engine.dispatch_step_note(uuid,uuid,text)': "a workflow's own step naming itself, for our operations queue, on a send of its Sub-account it queued; it takes nothing else from the caller and grants nothing",
   'engine.sender_paused(text,uuid,text)': "a module reporting one of the caller's own Sub-account's senders it paused, for our operations queue, which only our Operators read; it grants nothing and touches no other row",
@@ -159,7 +173,7 @@ const NO_RIGHT_NEEDED: Readonly<Record<string, string>> = {
   'engine.move_send_contacts(text,uuid[],uuid)':
     "the engine's own rows of the caller's scope: it sets only the Contact kept for the caller's Account's and Sub-accounts' queued sends of a module (engine.dispatch.contact_id), never their fence, lease or state, in the transaction where Email's merge follower or a merge's undo moves the module's own row; the Contact it names must be a Contact of the caller's Account and Sub-accounts, in the trash or not (NULL, and a Contact of another Sub-account, are refused 42501 and nothing moves), and it moves only sends that keep a Contact, to one of their own Sub-account (a send keeping none still keeps none); and it decides no send: the send gate checks consent by the Contact each module names for the destination it checks (Email and Conversations name their own row's), the kept one only for a recipient none is named for, and a destination that Contact does not hold by the Do Not Disturb of every Contact holding it. Seen (tests/test/attack-conversations-merge-settle-races.test.ts, section 6): an email whose patient unsubscribed while it waited, moved raw as the Owner to a consenting Contact of the same Sub-account (taken), to NULL or to another Sub-account's Contact (both refused 42501, the send's Contact unchanged), and merged into a patient who had not unsubscribed, stays blocked and never reaches the provider; an email with Cc and Bcc whose patient turned on email Do Not Disturb while it waited, the patient its To or only copied, moved raw to a consenting Contact, goes to no one; the real merge and its undo still move the send (engine 0046, 0047)",
   'engine.grant_revoked(text)': 'marks the versions of the caller\'s Account published on a revoked Grant, which only takes rights away (engine 0016)',
-  'engine.enrol_event(uuid,uuid,uuid,uuid,date,text,jsonb)': 'the engine\'s own rows of the caller\'s scope, as its module\'s tool writes them: no money, ownership or authority (the tool checks the right)',
+  'engine.enrol_event(uuid,uuid,uuid,uuid,date,text,jsonb,timestamp with time zone)': 'the engine\'s own rows of the caller\'s scope, as its module\'s tool writes them: no ownership or authority, and the cause time it carries is listed under TIME_ARGUMENTS (the tool checks the right)',
   'engine.enrol_record(uuid,uuid,uuid)': 'the engine\'s own rows of the caller\'s scope, as its module\'s tool writes them: no money, ownership or authority (the tool checks the right)',
   'engine.hold_enrollments(uuid[])': 'the engine\'s own rows of the caller\'s scope, as its module\'s tool writes them: no money, ownership or authority (the tool checks the right)',
   'engine.resume_enrollments(uuid[])': 'the engine\'s own rows of the caller\'s scope, as its module\'s tool writes them: no money, ownership or authority (the tool checks the right)',
@@ -240,7 +254,7 @@ const FAMILY_TABLES: readonly RegExp[] = [
 const WRITABLE: Readonly<Record<string, { columns: readonly string[]; why: string }>> = {
   'billing.accounts': { columns: ['account_id', 'cancel_at', 'card', 'card_changed_at', 'card_ref', 'created_at', 'details', 'details_version', 'subscription_id', 'version'], why: 'the Account\'s own card, billing details and cancel date, set by its billing staff; status, Plan, periods and credit are the definers\' alone' },
   'billing.invoices': { columns: ['attempts', 'first_failed_at', 'next_attempt_at'], why: 'a charge attempt\'s own record; suspension runs on billing.accounts.suspends_at, which the app does not write' },
-  'billing.mail': { columns: ['account_id', 'body', 'created_at', 'id', 'recipients', 'sent_at', 'subject'], why: 'billing\'s own outgoing mail queue; holds no money or status' },
+  'billing.mail': { columns: ['account_id', 'action', 'attachments', 'body', 'created_at', 'id', 'page', 'recipients', 'sent_at', 'subject'], why: 'billing\'s own outgoing mail queue; holds no money or status' },
   'payments.account_sales': { columns: ['account_id', 'amount', 'counterparty_account_id', 'created_at', 'currency', 'description', 'direction', 'id', 'payment_account_id', 'provider_payment_id', 'reference', 'status', 'sub_account_id', 'version'], why: 'the buyer\'s own record of what it bought; the seller\'s ledger is written only by payments.account_sale_sold' },
   'payments.accounts': { columns: ['account_id', 'created_at', 'deleted_at', 'id', 'is_default', 'label', 'losses_carried_by', 'processing_fee', 'provider', 'provider_account_id', 'requirements', 'sub_account_id', 'version'], why: 'a Payment account\'s own record as connect writes it; its status, the provider\'s word, is set only through payments.account_status_set (the signed account.updated) and payments.account_disconnect, and no column that is the provider\'s word may be updated (f); processing_fee (payments 0090, an UPDATE grant on that column alone) is the fee the account passes on to payers on its hosted pages, written by payments.processing-fees.update under the settings right as one Activity log line that undo puts back: it moves no money and is no status or provider\'s word, and a pay charges a fee only when its payer confirmed that very fee (confirmFee), refused with nothing charged when staff changed it meanwhile (tests/test/attack-payments-processing-fees*.test.ts)' },
   'payments.card_links': {
@@ -287,7 +301,7 @@ const WRITABLE: Readonly<Record<string, { columns: readonly string[]; why: strin
   'payments.links': { columns: ['account_id', 'active', 'created_at', 'deleted_at', 'id', 'items', 'name', 'payment_account_id', 'sub_account_id', 'token', 'version'], why: 'the Sub-account\'s own payments setup and records, written by Payments\' tools under row-level security; money moves only on the provider\'s word' },
   'payments.orders': { columns: ['account_id', 'checkout_id', 'contact_id', 'coupon_code', 'created_at', 'currency', 'deleted_at', 'discount_micros', 'id', 'imported', 'lines', 'number', 'payment_account_id', 'pickup', 'shipping_micros', 'source', 'sub_account_id', 'subscription_id', 'tax_micros', 'total_micros', 'tracking', 'version'], why: 'the Sub-account\'s own payments setup and records, written by Payments\' tools under row-level security; money moves only on the provider\'s word' },
   'payments.order_review_links': { columns: ['account_id', 'contact_id', 'created_at', 'deleted_at', 'id', 'order_id', 'sub_account_id', 'token', 'version'], why: "an order's review link for its Contact, made once by a receipt or review request, moved by a merge, closed by an erasure; opens the review form only" },
-  'payments.payments': { columns: ['account_id', 'amount_micros', 'checkout_id', 'contact_id', 'created_at', 'currency', 'deleted_at', 'duplicate', 'failure', 'fee_micros', 'fee_refunded_micros', 'gift_card_id', 'id', 'import_key', 'imported', 'invoice_id', 'method', 'note', 'order_id', 'payment_account_id', 'provider_key', 'provider_payment_id', 'refunded_micros', 'status', 'sub_account_id', 'subscription_id', 'tax_micros', 'tip_micros', 'version'], why: 'the Sub-account\'s own payments setup and records, written by Payments\' tools under row-level security; money moves only on the provider\'s word; provider_key (payments 0043) is our own idempotency key a charge was asked under, written at insert, which the signed event matches a pending row by; tax_micros (payments 0051) is the tax inside a subscription charge\'s amount, from the one tax rule (saleTax), written with the charge at insert and bounded by amount_micros in the database; fee_micros (payments 0090) is the processing fee inside a payer\'s charge on a hosted page, written with the charge at insert and bounded with the tip by amount_micros in the database (payments_fee_within_amount), and fee_refunded_micros what refunds gave back of it, moved with refunded_micros in the same UPDATE (back again when a pending refund fails) and bounded by fee_micros (payments_fee_refunded_within_fee)' },
+  'payments.payments': { columns: ['account_id', 'amount_micros', 'checkout_id', 'contact_id', 'created_at', 'currency', 'deleted_at', 'duplicate', 'failure', 'fee_micros', 'fee_refunded_micros', 'gift_card_id', 'id', 'import_key', 'imported', 'invoice_id', 'method', 'note', 'order_id', 'payment_account_id', 'provider_customer', 'provider_key', 'provider_payment_id', 'refunded_micros', 'status', 'sub_account_id', 'subscription_id', 'tax_micros', 'tip_micros', 'version'], why: 'the Sub-account\'s own payments setup and records, written by Payments\' tools under row-level security; money moves only on the provider\'s word; provider_key (payments 0043) is our own idempotency key a charge was asked under, written at insert, which the signed event matches a pending row by; tax_micros (payments 0051) is the tax inside a subscription charge\'s amount, from the one tax rule (saleTax), written with the charge at insert and bounded by amount_micros in the database; fee_micros (payments 0090) is the processing fee inside a payer\'s charge on a hosted page, written with the charge at insert and bounded with the tip by amount_micros in the database (payments_fee_within_amount), and fee_refunded_micros what refunds gave back of it, moved with refunded_micros in the same UPDATE (back again when a pending refund fails) and bounded by fee_micros (payments_fee_refunded_within_fee); provider_customer (payments 0098) is the provider\'s customer a charge was asked for, written once at insert (INSERT only, never UPDATE) so its signed event and refunds are matched to that customer; it holds no amount or status' },
   'payments.prices': { columns: ['account_id', 'active', 'amount_micros', 'created_at', 'currency', 'deleted_at', 'every', 'id', 'import_key', 'interval', 'position', 'product_id', 'sub_account_id', 'version'], why: 'the Sub-account\'s own payments setup and records, written by Payments\' tools under row-level security; money moves only on the provider\'s word; import_key (payments 0078) is the provider\'s own id of a price payments.products.import brought, written once as the import makes it so importing again makes nothing twice; it holds no amount or status and no definer reads it' },
   'payments.product_imports': {
     columns: ['account_id', 'added', 'created_at', 'created_by_id', 'created_by_kind', 'created_for', 'entry_id', 'file_name', 'id', 'rejected', 'rejected_file_id', 'results', 'rows', 'status', 'sub_account_id', 'updated'],
@@ -339,11 +353,14 @@ const OPEN_WRITABLE: Readonly<Record<string, string>> = {
 };
 
 const TIME_ARGUMENTS: Readonly<Record<string, string>> = {
+  'cloud_partners(timestamp with time zone,timestamp with time zone,uuid,uuid,integer)': 'the interval filters partner events and commission totals only. No dates are written',
   'account_set_closed(timestamp with time zone)': 'only whether to close or reopen; the time written is now()',
   'calendars_users_busy_elsewhere(uuid[],timestamp with time zone,timestamp with time zone)': 'the range it reads, written nowhere',
   'calendars_recheck_clashes_elsewhere(uuid[],timestamp with time zone,timestamp with time zone)': "the range picks the Sub-accounts whose job is brought forward and is written nowhere; the time written is the database's now()",
   'calendars_recheck_clashes_trashing(uuid[],timestamp with time zone,timestamp with time zone)': "the range picks the Sub-accounts whose job is marked and brought forward and is written nowhere; the time written is the database's now()",
   'engine.schedule_event(text,text,text,uuid,jsonb,timestamp with time zone,text)': 'when the module\'s own event is due, which the module chooses',
+  'engine.enrol_event(uuid,uuid,uuid,uuid,date,text,jsonb,timestamp with time zone)': "when the Enrollment's cause happened: the tenant's caused_at, which only the engine sets, from its own event and step rows (no request carries it); it dates held work and picks the billing period of the Activity entries it causes, and NULL falls back to the work's own time (engine 0052)",
+  'engine.move_enrollments(uuid[],text,timestamp with time zone)': "when the reply, goal or approval that moves the Enrollments happened: the tenant's caused_at, which only the engine sets, from its own event and step rows (no request carries it); it dates held work and picks the billing period of the Activity entries it causes, and NULL falls back to the work's own time (engine 0053)",
   'engine.step_complete(uuid,bigint,smallint,smallint,jsonb,smallint,smallint,double precision,double precision,timestamp with time zone)': 'the engine\'s own claim time, from the workflow principal alone',
   'engine.step_complete(uuid,bigint,smallint,smallint,jsonb,smallint,smallint,double precision,double precision,timestamp with time zone,jsonb)': 'the engine\'s own claim time, from the workflow principal alone',
   'tenancy.operator_access_put(uuid,text,uuid[],timestamp with time zone,boolean)': 'an approval\'s end, refused unless it is in the future and within 72 hours on the database\'s clock',
@@ -514,6 +531,7 @@ const ACCOUNT_SCOPE = [
 
 const ACCOUNT_SCOPE_NOT_NEEDED: Readonly<Record<string, string>> = {
   'public.sub_accounts': 'a row is a Sub-account itself: its own session renames it (clients.update), held to its own id by sub_account_ids; it is made, paused and trashed only through definers',
+  'public.platform_notification_reads': "a User's own read mark of their own Account-level Notification, held by the policies to the caller's Account, the caller's User and a Notification of that User with no Sub-account, from any session (platform 0063)",
   'public.activity_log_lines': "an Account-level object's line written on a Sub-account session's own entry, which the trigger activity_log_lines_account_level_here holds it to (outbox migrations 0012, 0013)",
 };
 
@@ -587,36 +605,39 @@ describe("the app role's writes of an Account's own rows", () => {
 
 const RESERVED = 'reserved';
 const ROOT = fileURLToPath(new URL('../../../../', import.meta.url));
-const READS_EVENTS = /\b(outbox_events|outbox_receipts|applyOnce|SnapshotRelay|OutboxEvent|BusinessEvent)\b/;
+const READS_EVENTS = /\b(outbox_events|outbox_receipts|applyOnce|apply_once|SnapshotRelay|OutboxEvent|BusinessEvent)\b/;
 
 const EVENT_CONSUMERS: Readonly<Record<string, Readonly<Record<string, string>>>> = {
-  'apps/api/src/worker.ts': {
-    '*': "relays every event to the engine's enrol (packages/platform/engine), which enrols the event's own place's workflows, each with its publisher's Role; the worker reads no event's type itself",
+  'crates/engine/src/lib.rs': {
+    '*': "relays every event to the engine's enrol (crates/engine), which enrols the event's own place's workflows, each with its publisher's Role; the worker reads no event's type itself",
   },
-  'packages/modules/account/src/plan-setup.ts': {
+  'crates/account/src/plan_setup.rs': {
     'client-plans.signup.paid': RESERVED,
     'client-plans.signup.retried': "an Admin's retry in the event's own Account; the set-up it runs checks on the database that the sign-up is paid and not set up yet",
   },
-  'packages/modules/app-backends/src/tools/functions.ts': { none: "names outbox_events among a tool's tables only; it raises its own events and reads no business event" },
-  'packages/modules/billing/src/activity.ts': { none: "counts the Account's own Activity log entries, not business events" },
-  'packages/modules/consent/src/erasures.ts': { 'contacts.erased': RESERVED },
-  'packages/modules/links/src/tools/stats.ts': { none: "names outbox_events among a tool's tables only, for the opening event (links.link.opened) it raises itself; it reads no business event" },
-  'packages/modules/platform/src/webhooks.ts': { '*': "delivers to the event's own Sub-account's webhook subscriptions what happened there" },
-  'packages/modules/platform/src/worker.ts': {
+  'crates/app-backends/src/tools/functions.rs': { none: "names outbox_events among a tool's tables only; it raises its own events and reads no business event" },
+  'crates/billing/src/activity.rs': { none: "counts the Account's own Activity log entries, not business events" },
+  'crates/consent/src/erasures.rs': { 'contacts.erased': RESERVED },
+  'crates/links/src/tools.rs': { none: "names outbox_events among a tool's tables only, for the opening event (links.link.opened) it raises itself; it reads no business event" },
+  'crates/platform/src/access/webhooks.rs': { '*': "delivers to the event's own Sub-account's webhook subscriptions what happened there" },
+  'crates/platform/src/notifications/worker.rs': {
     '*': "Notifications and Needs attention items in the event's own place, to its own Account's active Users",
     'apps.uninstalled': "tells a developer App of the event's own Account, at the address that Account registered for it",
     'auth.password-reset.requested': "a visitor's ask on a Brand's host; the email goes only to the User that Brand allows, with a link signed for that host alone",
     'users.invited': "the email goes only while the invitation the event names still waits in the event's own Account",
   },
-  'packages/modules/reporting/src/facts.ts': { '*': "facts of the event's own place, which its tenant changes by acting itself" },
-  'packages/modules/snapshots/src/purchases.ts': { 'payments.account-sale.paid': RESERVED },
-  'packages/modules/tasks/src/tools/tasks.ts': { none: "names outbox_events among a tool's tables only; a reminder is the engine's due event, not a business event" },
-  'packages/modules/wallet/src/follower.ts': {
+  'crates/platform/src/notifications/welcome.rs': {
+    'accounts.created': "the welcome email goes at most once per Account (a once-key in outbox_receipts), only for an Account that account_creations records as made by sign-up, and only to the confirmed User of that Account the event names",
+    'auth.email.confirmed': "the welcome email goes at most once per Account (a once-key in outbox_receipts), only for an Account that account_creations records as made by sign-up, and only to the confirmed User of that Account the event names",
+  },
+  'crates/reporting/src/facts.rs': { '*': "facts of the event's own place, which its tenant changes by acting itself" },
+  'crates/snapshots/src/purchases.rs': { 'payments.account-sale.paid': RESERVED },
+  'crates/tasks/src/tools/tasks.rs': { none: "names outbox_events among a tool's tables only; a reminder is the engine's due event, not a business event" },
+  'crates/wallet/src/follower.rs': {
     'usage.recorded': "raised by every module's tool in the tenant's own transaction; charged to the event's own Sub-account under the producer's key",
   },
-  'packages/platform/engine/src/engine.ts': { '*': "enrols the event's own place's workflows, each with its publisher's Role" },
-  'packages/platform/engine/src/enrol.ts': { '*': "enrols the event's own place's workflows, each with its publisher's Role" },
-  'packages/platform/engine/src/triggers.ts': {
+  'crates/engine/src/queue.rs': { '*': "enrols the event's own place's workflows, each with its publisher's Role" },
+  'crates/engine/src/triggers.rs': {
     '*': "enrols the event's own place's workflows, each with its publisher's Role",
     'calendars.booking.created': RESERVED,
     'calendars.booking.payment-paid': RESERVED,
@@ -625,9 +646,14 @@ const EVENT_CONSUMERS: Readonly<Record<string, Readonly<Record<string, string>>>
     'payments.subscription.created': RESERVED,
     'contacts.erased': RESERVED,
   },
-  'packages/platform/live/src/feed.ts': { none: "publishes change notices only (kind, id, version), each to its own Sub-account's feed; a business event's type is never read" },
-  'packages/platform/live/src/notices.ts': { none: 'keeps change notices only and leaves every business event out' },
-  'packages/platform/search/src/feed.ts': { '*': "indexes the event's own place's Records" },
+  'crates/live/src/feed.rs': { none: "publishes change notices only (kind, id, version), each to its own Sub-account's feed; a business event's type is never read" },
+  'crates/base/seams/src/live.rs': { none: 'keeps change notices only and leaves every business event out' },
+  'crates/search/src/feed.rs': { '*': "indexes the event's own place's Records" },
+  'crates/base/core/src/outbox.rs': { none: 'appends the events of a tool in its tenant transaction' },
+  'crates/base/kit/src/lib.rs': { none: 'exports the outbox interfaces' },
+  'crates/engine/src/hooks.rs': { none: 'adjusts event timestamps in the test harness' },
+  'crates/sites/src/tools/moderation.rs': { none: 'sites.abuse.report names outbox_events to raise a report and reads no business event' },
+  'packages/platform/engine/src/engine.ts': { none: 'declares the test harness interface for enrolling events' },
 };
 
 function sources(dir: string): string[] {
@@ -641,18 +667,20 @@ function sources(dir: string): string[] {
   for (const entry of entries) {
     const rel = `${dir}/${entry.name}`;
     if (entry.isDirectory() && entry.name !== 'node_modules') out.push(...sources(rel));
-    else if (entry.isFile() && entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')) out.push(rel);
+    else if (entry.isFile() && (entry.name.endsWith('.rs') || (entry.name.endsWith('.ts') && !entry.name.endsWith('.d.ts')))) out.push(rel);
   }
   return out;
 }
 
 function eventReaders(): string[] {
   const roots = [
+    'crates',
     ...['packages/modules', 'packages/platform'].flatMap((group) => readdirSync(path.join(ROOT, group)).map((name) => `${group}/${name}/src`)),
     ...readdirSync(path.join(ROOT, 'apps')).map((name) => `apps/${name}/src`),
   ].filter((dir) => dir !== 'packages/platform/outbox/src');
   return roots
     .flatMap(sources)
+    .filter((file) => !file.startsWith('crates/base/kit/src/outbox/'))
     .filter((file) => READS_EVENTS.test(readFileSync(path.join(ROOT, file), 'utf8')))
     .sort();
 }

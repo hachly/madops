@@ -135,4 +135,3 @@ export function afterWrite(error: unknown): SendResult {
   if (error instanceof Unreached) return error.before ? { status: 'not_written' } : { status: 'uncertain' };
   return { status: 'uncertain' };
 }
-

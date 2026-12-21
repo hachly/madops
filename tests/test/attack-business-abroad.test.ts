@@ -227,7 +227,7 @@ describe('the screens of a business outside the US', () => {
   it('says in Settings › Payments that no provider serves the country, pointing to bank transfer and cash, and which provider does not on its row', async () => {
     const unserved = await screens('payments-unserved', { as: OWNER, subAccount: 'Acme' }, `/s/${acme}/settings/payment-accounts`, '[data-testid="payments-unserved"]', { before: noProviderServes });
     const row = await screens('payments-providers', { as: OWNER, subAccount: 'Acme' }, `/s/${acme}/settings/payment-accounts`, '[data-testid="payment-provider-fake-b"]');
-    expect({ notice: unserved.includes("Card payments aren't available here for businesses in Georgia yet"), action: unserved.includes('Set up bank transfer and cash'), row: row.includes('Not in Georgia') }).toEqual({
+    expect({ notice: unserved.includes("Card payments aren't available in Georgia"), action: unserved.includes('Set up bank transfer and cash'), row: row.includes('Not in Georgia') }).toEqual({
       notice: true,
       action: true,
       row: true,
@@ -272,8 +272,8 @@ describe('the screens of a business outside the US', () => {
     const cedar = h.world.subAccount('Cedar').id;
     const invoice = await screens('invoice-no-account', { as: OWNER, subAccount: 'Cedar' }, `/s/${cedar}/payments/invoices/new`, '[data-testid="invoice-no-account"]');
     expect({
-      profile: profile.includes('Georgian Lari') && profile.includes('until the business has any'),
-      client: client.includes('Georgian Lari') && client.includes('until the business has any'),
+      profile: profile.includes('Georgian Lari') && profile.includes('Locked once there are prices, invoices or payments'),
+      client: client.includes('Georgian Lari') && client.includes('Locked once there are prices, invoices or payments'),
       manual: invoice.includes('Set up bank transfer or cash'),
     }).toEqual({ profile: true, client: true, manual: true });
   }, SCREENS);

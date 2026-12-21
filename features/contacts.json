@@ -1765,8 +1765,8 @@
     {
       "id": "contacts.merge.apply",
       "title": "Merge two Contacts",
-      "behaviour": "A merge applies a preview in one change. Links, notes, files, tags, Tasks, conversations, Opportunities and appointments move to the kept Contact, and the other is removed. Consent and opt-outs stay with each phone and email, so none is lost. If either Contact changed since the preview, the merge is refused. A merge can be undone.",
-      "tools": ["contacts.merge.apply"],
+      "behaviour": "A merge applies a preview in one change. Links, notes, files, tags, Tasks, conversations, Opportunities and appointments move to the kept Contact, and the other is removed. Consent and opt-outs stay with each phone and email, so none is lost. If either Contact changed since the preview, the merge is refused. A merge can be undone. Every Contact that shares an email or phone can be merged into one in one step, each merged as a pair would be, and undone as one.",
+      "tools": ["contacts.merge.apply", "contacts.merge.many"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "dependsOn": ["contacts.merge.preview"],
       "acceptance": [

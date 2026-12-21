@@ -8,8 +8,8 @@ import { CalendarCheck, Globe } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { clockOptions } from '../../i18n/format.ts';
 import { visitorForLink, type VisitorClient } from '../../api/visitor.ts';
-import { hourCycleOf } from '../../i18n/format.ts';
 import { weekStartOf } from '@mados/shared/local-time';
 
 interface Occurrence {
@@ -120,10 +120,10 @@ function BookingManage({ id, token }: { id: string; token: string }) {
   const open = useMemo(() => new Set((slots ?? []).map((x) => x.local.date)), [slots]);
   const onDay = (slots ?? []).filter((x) => x.local.date === day);
 
-  const hourCycle = hourCycleOf(view?.country) ?? prefs.hourCycle;
+  const hourCycle = prefs.hourCycle;
   const weekStart = weekStartOf(view?.country);
   const format = (iso: string, zone: string, withDay: boolean) =>
-    new Intl.DateTimeFormat(prefs.locale, { timeZone: zone, ...(withDay ? { weekday: 'long', day: 'numeric', month: 'long' } : {}), hour: 'numeric', minute: '2-digit', hourCycle, timeZoneName: 'short' }).format(new Date(iso));
+    new Intl.DateTimeFormat(prefs.dateLocale, { timeZone: zone, ...(withDay ? { weekday: 'long', day: 'numeric', month: 'long' } : {}), ...clockOptions(hourCycle), timeZoneName: 'short' }).format(new Date(iso));
   const tooLate = shown?.changeUntil !== null && shown?.changeUntil !== undefined && Date.parse(shown.changeUntil) <= Date.now();
 
   const act = async (name: 'calendars.bookings.reschedule' | 'calendars.bookings.cancel', following = false) => {
@@ -167,10 +167,7 @@ function BookingManage({ id, token }: { id: string; token: string }) {
         {view ? (
           <>
             <aside className="flex flex-col gap-4 border-b border-border p-6 md:w-72 md:shrink-0 md:border-e md:border-b-0" aria-label={t('booking.about')}>
-              <div className="flex flex-col gap-1">
-                {visit ? null : <span className="text-small text-text-muted">{t(view.occurrences.length > 1 ? 'booking.manageSeries' : 'booking.manageYours')}</span>}
-                <h1 className="text-title-md text-text">{visit ? t('booking.manageVisit') : view.calendar}</h1>
-              </div>
+              <h1 className="text-title-md text-text">{visit ? t('booking.manageVisit') : view.calendar}</h1>
               <ul className="flex flex-col gap-2 text-body text-text-secondary">
                 <li className="flex items-start gap-2 text-text">
                   <Icon icon={CalendarCheck} size="sm" className="mt-0.5 text-text-muted" />
@@ -232,11 +229,6 @@ function BookingManage({ id, token }: { id: string; token: string }) {
                 <h2 className="text-title-sm text-text">
                   {t(done === 'moved' ? (visit ? 'booking.manageVisitMoved' : 'booking.manageMoved') : done === 'following' ? 'booking.manageWereCancelled' : visit ? 'booking.manageVisitCancelled' : 'booking.manageWasCancelled')}
                 </h2>
-                {done === 'moved' ? (
-                  <p className="text-body text-text-secondary" data-testid="booking-manage-new-time">
-                    {format(first?.start ?? shown?.start ?? view.start, view.timeZone, true)}
-                  </p>
-                ) : null}
               </div>
             ) : view.cancelled ? null : tooLate ? (
               <Notice tone="info" title={t('booking.manageTooLate')} />
@@ -276,7 +268,7 @@ function BookingManage({ id, token }: { id: string; token: string }) {
                         setDay(d);
                         setSlot(null);
                       }}
-                      locale={prefs.locale}
+                      locale={prefs.dateLocale}
                       {...(weekStart === null ? {} : { weekStart })}
                       today={today}
                       min={today}
@@ -299,8 +291,8 @@ function BookingManage({ id, token }: { id: string; token: string }) {
                   </div>
                 </div>
                 <div className="flex flex-wrap gap-2">
-                  <Button variant="primary" disabled={busy || slot === null} onClick={() => void act('calendars.bookings.reschedule')} data-testid="booking-manage-move">
-                    {slot ? t('booking.manageMove', { time: format(slot.start, view.timeZone, false) }) : t('booking.manageChange')}
+                  <Button variant="primary" className="h-auto min-h-control whitespace-normal py-2" disabled={busy || slot === null} onClick={() => void act('calendars.bookings.reschedule')} data-testid="booking-manage-move">
+                    {slot ? t('booking.manageMove', { time: format(slot.start, view.timeZone, true) }) : t('booking.manageChange')}
                   </Button>
                   <Button onClick={() => setMode('view')}>{t('booking.manageKeep')}</Button>
                 </div>

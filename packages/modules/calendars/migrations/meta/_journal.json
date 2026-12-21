@@ -204,6 +204,20 @@
       "when": 1796361180000,
       "tag": "0029_outside_copy_home",
       "breakpoints": false
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798600800300,
+      "tag": "0030_booking_ranges",
+      "breakpoints": false
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798600801300,
+      "tag": "0031_cloud_setup",
+      "breakpoints": false
     }
   ]
 }

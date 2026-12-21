@@ -385,7 +385,7 @@ describe('rows that cannot be imported', () => {
       const refusal = (o: Outcome) => (o.ok ? `ok ${said(o)}` : `${o.error.code} ${(o.error.fields ?? []).map((f) => `${f.path}: ${f.message}`).join(' ')}`);
       expect({
         none: refusal(none).replace(/catalogue-\d+/, 'catalogue').replace(/row 1: .*row 2: .*$/, 'row 1: … row 2: …'),
-        names: none.ok ? [] : [none.error.message.includes(`row 1: price: "about twelve" is not an amount of money`), none.error.message.includes('row 2: price: The price -1.00 USD cannot be negative')],
+        names: none.ok ? [] : [none.error.message.includes(`row 1: price: "about twelve" is not an amount of money`), none.error.message.includes('row 2: price: The price -$1.00 cannot be negative')],
         written: { entries: after?.entries === before?.entries, imports: after?.imports === before?.imports, listed },
         notCsv: refusal(notCsv),
         headerOnly: refusal(headerOnly).replace(/catalogue-\d+/, 'catalogue'),
@@ -877,7 +877,7 @@ describe('the Products screen', () => {
           'Sell when out of stock (yes or no)',
         ],
         updateOn: 'true',
-        said: 'Done: 1 added, 1 updated, 1 rejected.',
+        said: 'Done: 1 added, 1 updated, 1 rejected',
         rejectedButton: true,
         blanket: [['40 USD'], [`Size=L PB-L-${t} 2 -`, `Size=M PB-M-${t} 4 -`]],
         throw: [`THROW-${t} 9 -`],

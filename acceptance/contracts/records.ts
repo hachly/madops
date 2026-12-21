@@ -613,7 +613,7 @@ export const ApprovalDecide = contract({
 export const NotificationList = contract({
   name: 'notifications.list',
   input: z.object({}),
-  output: z.object({ notifications: z.array(z.object({ id: Id, kind: z.string(), recordId: Id.nullable(), at: z.iso.datetime() })) }),
+  output: z.object({ notifications: z.array(z.object({ id: Id, ids: z.array(Id), count: z.number().int(), kind: z.string(), recordId: Id.nullable(), at: z.iso.datetime() })) }),
   errors: {},
 });
 

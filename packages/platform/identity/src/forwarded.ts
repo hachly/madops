@@ -59,10 +59,6 @@ function isTrusted(blocks: BlockList, value: string): boolean {
   return plain !== null && blocks.check(plain.address, plain.type);
 }
 
-export function trustedPeer(address: string | undefined, trustedProxies: readonly string[]): boolean {
-  return address !== undefined && trustedProxies.length > 0 && isTrusted(proxyMatcher(trustedProxies), address);
-}
-
 function lastValue(header: string | null): string | null {
   if (header === null) return null;
   const values = header.split(',').map((v) => v.trim()).filter(Boolean);
@@ -92,22 +88,4 @@ export function requestOrigin(request: Request, trust: ProxyTrust = {}): Request
   }
   const host = normalizeHost(urlHost);
   return host === null ? null : { host, clientAddress: peer };
-}
-
-export interface EdgePlace {
-  country: string | null;
-  region: string | null;
-  city: string | null;
-}
-
-export function edgePlace(request: Request, trust: ProxyTrust = {}): EdgePlace {
-  const none: EdgePlace = { country: null, region: null, city: null };
-  const peer = trust.peerAddress?.(request) ?? null;
-  if (peer === null || !isTrusted(proxyMatcher(trust.trustedProxies ?? []), peer)) return none;
-  const text = (name: string): string | null => {
-    const value = request.headers.get(name)?.trim() ?? '';
-    return value === '' || value.length > 100 ? null : value;
-  };
-  const country = text('cf-ipcountry')?.toUpperCase() ?? null;
-  return { country: country !== null && /^[A-Z]{2}$/.test(country) && country !== 'XX' && country !== 'T1' ? country : null, region: text('cf-region'), city: text('cf-ipcity') };
 }

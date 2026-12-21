@@ -5,7 +5,7 @@
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 
-export const APP_ROUTES_FILE = 'packages/platform/tools/src/app-routes.generated.ts';
+export const APP_ROUTES_FILE = 'crates/base/core/src/app_routes.rs';
 
 function callBody(text: string, open: number): string {
   let depth = 0;
@@ -85,10 +85,8 @@ export function appRoutesFile(routes: readonly string[]): string {
     '// SPDX-License-Identifier: AGPL-3.0-only',
     '// Additional terms: see LICENSE-EXCEPTION.md and NOTICE',
     '',
-    "// Generated from the web app's route tree by `pnpm web:reads`. Do not edit.",
-    '',
-    'export const APP_ROUTES: readonly string[] = [',
-    ...routes.map((route) => `  '${route}',`),
+    `pub const APP_ROUTES: [&str; ${routes.length}] = [`,
+    ...routes.map((route) => `    ${JSON.stringify(route)},`),
     '];',
     '',
   ].join('\n');

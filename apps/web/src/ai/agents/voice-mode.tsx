@@ -85,7 +85,7 @@ export function VoiceChoices({ agent }: { agent: LiveAgent }) {
       <Choice label={t('ai.builder.mode')} id="choice-mode" width="w-64">
         <Select value="" disabled>
           <SelectTrigger id="choice-mode" data-testid="choice-mode">
-            <SelectValue placeholder={calls ? t('ai.builder.modeLoading') : t('ai.builder.callsOffShort')} />
+            <SelectValue {...(calls ? { placeholder: t('ai.builder.modeLoading') } : {})} />
           </SelectTrigger>
           <SelectContent />
         </Select>
@@ -116,7 +116,7 @@ export function VoiceChoices({ agent }: { agent: LiveAgent }) {
             if (option?.available) set(option.set, t('ai.builder.savedVoiceChoice', { name: option.name }));
           }}>
             <SelectTrigger id={id} className="min-w-0 flex-1" data-testid={id}>
-              <SelectValue placeholder={calls ? t('ai.builder.pick') : t('ai.builder.callsOffShort')}>{chosen?.name}</SelectValue>
+              <SelectValue {...(calls ? { placeholder: t('ai.builder.pick') } : {})}>{chosen?.name}</SelectValue>
             </SelectTrigger>
             <SelectContent>
               {options.map((o) => (
@@ -150,7 +150,7 @@ export function VoiceChoices({ agent }: { agent: LiveAgent }) {
           if (m && m.id !== mode?.id) set(m.set, t('ai.builder.savedVoiceChoice', { name: m.name }));
         }}>
           <SelectTrigger id="choice-mode" data-testid="choice-mode">
-            <SelectValue placeholder={calls ? t('ai.builder.pick') : t('ai.builder.callsOffShort')}>{mode?.name}</SelectValue>
+            <SelectValue {...(calls ? { placeholder: t('ai.builder.pick') } : {})}>{mode?.name}</SelectValue>
           </SelectTrigger>
           <SelectContent>
             {catalogue.modes.map((m) => (

@@ -19,9 +19,9 @@ export interface PickKind {
 export const kindWord = (kind: ItemKind): MessageKey =>
   kind === 'campaign-template' ? 'shared.kind.campaign-template' : kind === 'course' ? 'portal.item.kind.course' : `snapshots.kind.${kind}`;
 
-export function sourceWord(source: { kind: 'own' | 'shared' | 'purchased' | 'starter' } | 'starter'): MessageKey {
+export function sourceWord(source: { kind: 'own' | 'shared' | 'purchased' | 'starter' } | 'starter'): MessageKey | null {
   if (source === 'starter') return 'snapshots.pick.source.starter';
-  return source.kind === 'shared' ? 'snapshots.pick.source.shared' : source.kind === 'purchased' ? 'snapshots.pick.source.purchased' : 'snapshots.pick.source.own';
+  return source.kind === 'shared' ? 'snapshots.pick.source.shared' : source.kind === 'purchased' ? 'snapshots.pick.source.purchased' : null;
 }
 
 export function skipOf(kinds: readonly PickKind[], off: ReadonlySet<string>): NonNullable<ToolInput<'snapshots.apply'>['skip']> {

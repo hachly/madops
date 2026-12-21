@@ -24,8 +24,8 @@ export default {
     const b = await billing(h, expect);
     expect.equal(
       { plan: b.plan?.id, price: b.plan?.price, launchPrice: b.plan?.launchPrice, limit: b.plan?.subAccountLimit, last4: b.card?.last4 },
-      { plan: AGENCY, price: { amountMicros: 299_000_000, currency: 'USD' }, launchPrice: { amountMicros: 99_000_000, currency: 'USD' }, limit: null, last4: '4242' },
-      'the Agency Plan at 299 USD, 99 USD at the founding price Harbor keeps, for any number of Sub-accounts, and the card by its last four digits',
+      { plan: AGENCY, price: { amountMicros: 199_000_000, currency: 'USD' }, launchPrice: { amountMicros: 99_000_000, currency: 'USD' }, limit: null, last4: '4242' },
+      'the Agency Plan at 199 USD, 99 USD at the founding price Harbor keeps, for any number of Sub-accounts, and the card by its last four digits',
     );
     expect.ok(b.currentPeriodEnd !== null && Date.parse(b.currentPeriodEnd) > h.clock.now(), "the period's end is shown");
     const e = await done(expect, ownerOf(h), BL.EstimateGet, {}, 'the estimate');
@@ -46,7 +46,7 @@ export default {
       const outcome = await call(d, tool, {});
       forbidden(expect, outcome, `${what} from Acme`);
       const text = JSON.stringify(outcome).toLowerCase();
-      for (const word of ['299', '99 usd', 'launch', 'founding', 'agency', 'invoice number', '4242']) expect.ok(!text.includes(word), `${what}: the refusal says nothing of Harbor's Plan, price or card ("${word}")`);
+      for (const word of ['199', '299', '99 usd', 'launch', 'founding', 'agency', 'invoice number', '4242']) expect.ok(!text.includes(word), `${what}: the refusal says nothing of Harbor's Plan, price or card ("${word}")`);
     }
   },
   'billing.plan.view.ac4': async ({ h, expect }) => {
@@ -79,9 +79,9 @@ export default {
       [
         { id: FREE, price: 0, launch: null, limit: 1, trial: 0, limits: { contacts: 1000, activeWorkflows: 5, sites: 1, calendars: 1 } },
         { id: STUDIO, price: 59_000_000, launch: 19_000_000, limit: 4, trial: 14, limits: none },
-        { id: AGENCY, price: 299_000_000, launch: 99_000_000, limit: null, trial: 60, limits: none },
+        { id: AGENCY, price: 199_000_000, launch: 99_000_000, limit: null, trial: 14, limits: none },
       ],
-      'Free for 1 Sub-account (1,000 Contacts, 5 active workflows, 1 Site, 1 Calendar) with no trial, Studio at 59 USD (19 USD at its founding price) for up to 4 and Agency at 299 USD (99 USD at its founding price) for any number, Studio with a 14-day trial and Agency with a 60-day one, and no Plan not on offer',
+      'Free for 1 Sub-account (1,000 Contacts, 5 active workflows, 1 Site, 1 Calendar) with no trial, Studio at 59 USD (19 USD at its founding price) for up to 4 and Agency at 199 USD (99 USD at its founding price) for any number, both with a 14-day trial, and no Plan not on offer',
     );
   },
 } satisfies Bindings;

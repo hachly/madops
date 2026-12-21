@@ -2,4 +2,4 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-export type { Principal, PrincipalKind, TenantContext } from '@mados/shared';
+export type { Principal, TenantContext } from '@mados/shared';

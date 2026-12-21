@@ -23,6 +23,7 @@ export function ConsentStep({
   subAccounts,
   wholeAccount,
   single,
+  staff,
   onBack,
 }: {
   request: RequestFor;
@@ -30,6 +31,7 @@ export function ConsentStep({
   subAccounts: ConsentSubAccount[];
   wholeAccount: boolean;
   single: boolean;
+  staff: boolean;
   onBack: () => void;
 }) {
   const { t, setVariant } = useApp();
@@ -54,7 +56,7 @@ export function ConsentStep({
     setBusy(true);
     setProblem(null);
     try {
-      const done = await client.call('auth.connect.approve', {
+      const done = await client.call('auth.connect.approve', staff ? { ticket } : {
         ticket,
         ...(single ? {} : whole ? { accountScope: true } : { subAccountIds: chosen }),
         access,
@@ -69,7 +71,7 @@ export function ConsentStep({
 
   return (
     <SignInFrame title={t('signIn.consent.title', { who })} testId="sign-in-consent">
-      <dl className="flex flex-col gap-1 rounded-md border border-border bg-surface p-3" data-testid="consent-client">
+      <dl className="flex flex-col gap-1 rounded-lg border border-border bg-surface-subtle p-4" data-testid="consent-client">
         <div className="flex flex-wrap gap-x-2">
           <dt className="text-small text-text-muted">{t('signIn.consent.client')}</dt>
           <dd className="break-all text-body text-text">{request.clientId}</dd>
@@ -78,10 +80,6 @@ export function ConsentStep({
           <dt className="text-small text-text-muted">{t('signIn.consent.returnsTo')}</dt>
           <dd className="break-all text-body text-text">{request.redirectHost ?? t('signIn.consent.unknownHost')}</dd>
         </div>
-        <div className="flex flex-wrap gap-x-2">
-          <dt className="text-small text-text-muted">{t('signIn.consent.kind')}</dt>
-          <dd className="text-body text-text">{request.kind === 'mcp' ? t('signIn.consent.mcp') : t('signIn.consent.app')}</dd>
-        </div>
       </dl>
       {request.verified ? null : request.clientDomain ? (
         <Notice tone="warning" title={t('signIn.consent.fromDomain', { domain: request.clientDomain })} description={t('signIn.consent.fromDomainDescription', { who, domain: request.clientDomain })} data-testid="consent-from-domain" />
@@ -89,19 +87,20 @@ export function ConsentStep({
         <Notice tone="warning" title={t('signIn.consent.unverified')} description={t('signIn.consent.unverifiedDescription', { who })} data-testid="consent-unverified" />
       )}
 
-      <fieldset className="flex flex-col gap-2">
+      {staff ? <p className="text-body text-text">{t('signIn.consent.cloud')}</p> : <>
+      <fieldset className="flex flex-col gap-3">
         <legend className="pb-1 text-body-medium text-text">{t('signIn.consent.subAccounts')}</legend>
         {single ? <p className="text-body text-text" data-testid="consent-business">{t('signIn.consent.business')}</p> : null}
         {single ? null : wholeAccount ? (
           <>
-            <label className="flex items-start gap-2">
+            <label className="flex items-start gap-3">
               <input type="radio" name="consent-reach" className="mt-1" checked={whole} onChange={() => setWhole(true)} data-testid="consent-whole" />
               <span className="flex flex-col">
                 <span className="text-body text-text">{t('signIn.consent.whole')}</span>
                 <span className="text-small text-text-muted">{t('signIn.consent.wholeHelp')}</span>
               </span>
             </label>
-            <label className="flex items-start gap-2">
+            <label className="flex items-start gap-3">
               <input type="radio" name="consent-reach" className="mt-1" checked={!whole} onChange={() => setWhole(false)} data-testid="consent-chosen" />
               <span className="text-body text-text">{t('signIn.consent.chosen')}</span>
             </label>
@@ -122,9 +121,9 @@ export function ConsentStep({
         )}
       </fieldset>
 
-      <fieldset className="flex flex-col gap-2">
+      <fieldset className="flex flex-col gap-3">
         <legend className="pb-1 text-body-medium text-text">{t('signIn.consent.access')}</legend>
-        <label className="flex items-start gap-2">
+        <label className="flex items-start gap-3">
           <input type="radio" name="consent-access" className="mt-1" checked={access === 'read-draft'} onChange={() => setAccess('read-draft')} data-testid="consent-read-draft" />
           <span className="flex flex-col">
             <span className="text-body text-text">{t('signIn.consent.readDraft')}</span>
@@ -140,17 +139,18 @@ export function ConsentStep({
         </label>
       </fieldset>
 
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-1.5">
         <Label htmlFor="consent-cap">{t('signIn.consent.cap')}</Label>
         <MoneyInput id="consent-cap" value={cap} onChange={setCap} currency={CAP_CURRENCY} label={t('signIn.consent.cap')} />
         <p className="text-small text-text-muted">{t('signIn.consent.capHelp')}</p>
       </div>
 
-      <ProblemNotice problem={problem} seconds={seconds} title={t('signIn.consent.failed')} />
-      <Button type="button" variant="primary" disabled={busy || (!single && !whole && chosen.length === 0)} onClick={() => void approve()} data-testid="consent-approve">
+      </>}
+      <ProblemNotice problem={problem} seconds={seconds} />
+      <Button size="lg" className="w-full text-heading" type="button" variant="primary" disabled={busy || (!staff && !single && !whole && chosen.length === 0)} onClick={() => void approve()} data-testid="consent-approve">
         {busy ? t('signIn.checking') : t('signIn.consent.approve')}
       </Button>
-      <Button type="button" variant="ghost" onClick={onBack}>
+      <Button size="lg" className="w-full text-heading" type="button" variant="ghost" onClick={onBack}>
         {t('signIn.consent.cancel')}
       </Button>
     </SignInFrame>

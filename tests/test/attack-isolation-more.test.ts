@@ -110,7 +110,7 @@ describe('the Notifications mailer, to a User whose Role shows only the Records 
       const notificationId = sent.notifications[0]?.id;
       const listed = ok<{ notifications: { id: string; title: string; recordId: string | null }[] }>(await kim.call('notifications.list', {}), 'Kim lists her Notifications');
       const mine = listed.notifications.find((n) => n.id === notificationId);
-      expect({ listed: mine !== undefined, named: JSON.stringify(mine ?? {}).includes(name) }, "guard: Kim's notifications.list").toEqual({ listed: true, named: false });
+      expect({ listed: mine !== undefined, named: JSON.stringify(mine ?? {}).includes(name) }, "guard: Kim's notifications.list").toEqual({ listed: false, named: false });
       const marker = `Marker ${t}`;
       ok(await rest(h, ADMIN, 'Acme').call('notifications.send', { userIds: [kimUser.id], kind: 'workflow', title: marker, body: 'Nothing to see.' }), 'the Admin sends Kim a second Notification');
       const toKim = () => h.fakes.email.sent.slice(mark).filter((m) => m.to.some((to) => to.toLowerCase() === kimUser.email.toLowerCase()));

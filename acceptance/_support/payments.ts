@@ -11,7 +11,7 @@ import * as P from '../contracts/payments.ts';
 import * as PL from '../contracts/platform.ts';
 import type { In, Out } from '../contracts/shared.ts';
 import { ACME_ADMIN, ACME_USER, HARBOR_DIGITAL, MONEY_MODULES, OWNER, signed, usd, type FakeEvent } from './money.ts';
-import { cast, done, entries, rest, userId, withRole, type Entry, ident } from './steps.ts';
+import { cast, done, entries, poll, rest, userId, withRole, type Entry, ident } from './steps.ts';
 
 export { P };
 
@@ -193,13 +193,20 @@ export async function savedCard(h: Harness, expect: Expect, contactId: string, c
   );
 }
 
+export async function firstReceipt(h: Harness, payment: { status: string } | null, email: string | null | undefined, mails: number): Promise<void> {
+  if (payment?.status !== 'succeeded' || !email) return;
+  await poll(async () => (h.fakes.email.sent.slice(mails).some((m) => m.to.includes(email)) ? true : null), "the subscription's first receipt", 15_000);
+}
+
 export const SUBSCRIPTION_TOOLS = [...CARD_TOOLS, 'payments.products.create', 'payments.subscriptions.create'] as const;
 
 export async function subscription(h: Harness, expect: Expect, contact = 'Ada Lovelace') {
   const c = await cast(h, expect, contact);
   const card = await savedCard(h, expect, c.id);
   const p = await product(h, expect);
+  const mails = h.fakes.email.sent.length;
   const made = await done(expect, rest(h, OWNER), P.SubscriptionCreate, { contactId: c.id, priceId: monthly(p).id, paymentMethodId: card.id }, 'starting a subscription');
+  await firstReceipt(h, made.payment, c.email, mails);
   return { ...made, product: p, contactId: c.id, card };
 }
 

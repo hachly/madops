@@ -5,17 +5,11 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Call as VoiceCall, Device } from '@twilio/voice-sdk';
 import type { Api } from '../../api/api-context.tsx';
+import { recoverImport } from '../../shell/stale-build.tsx';
 
 export type VoiceState = 'off' | 'unavailable' | 'starting' | 'ready' | 'failed';
 
 export type VoiceProblem = 'microphone' | 'connection' | null;
-
-interface SoftphoneToken {
-  available: boolean;
-  token: string | null;
-  identity: string | null;
-  expiresAt: string | null;
-}
 
 export interface Voice {
   state: VoiceState;
@@ -45,7 +39,7 @@ function fromOf(call: VoiceCall): string {
   return digitsOf(call.parameters['From']);
 }
 
-export function useVoice(api: Api, onRinging: () => void): Voice {
+export function useVoice(api: Api, canReceive: boolean | undefined, onRinging: () => void): Voice {
   const [state, setState] = useState<VoiceState>('off');
   const [problem, setProblem] = useState<VoiceProblem>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -76,24 +70,20 @@ export function useVoice(api: Api, onRinging: () => void): Voice {
   }, []);
 
   useEffect(() => {
-    if (api.accountScope) return;
+    if (api.accountScope || canReceive === undefined) return;
+    setState(canReceive ? 'starting' : 'unavailable');
+    setFailure(null);
+    setProblem(null);
     let stopped = false;
     let made: Device | null = null;
     const token = () => api.call('calls.softphone-token', {});
     void (async () => {
-      let first: SoftphoneToken;
-      try {
-        first = await token();
-      } catch {
-        return;
-      }
+      const first = await token().catch(() => null);
       if (stopped) return;
-      if (!first.available || first.token === null) {
-        setState('unavailable');
+      if (!canReceive || !first?.available || first.token === null) {
+        setState(canReceive ? 'failed' : 'unavailable');
         return;
       }
-      setState('starting');
-      setFailure(null);
       try {
         const { Device: VoiceDevice } = await import('@twilio/voice-sdk');
         if (stopped) return;
@@ -129,7 +119,10 @@ export function useVoice(api: Api, onRinging: () => void): Voice {
           const gone = () => {
             pending.current = pending.current.filter((c) => c !== call);
           };
-          call.on('cancel', gone);
+          call.on('cancel', () => {
+            gone();
+            ringing.current();
+          });
           call.on('disconnect', gone);
           call.on('reject', gone);
           ringing.current();
@@ -137,6 +130,7 @@ export function useVoice(api: Api, onRinging: () => void): Voice {
         await made.register();
       } catch (error) {
         if (!stopped) {
+          recoverImport(error);
           setState('failed');
           setProblem('connection');
           setFailure((before) => said(error as { code?: number; message?: string } | undefined) ?? before);
@@ -150,7 +144,7 @@ export function useVoice(api: Api, onRinging: () => void): Voice {
       pending.current = [];
       active.current = null;
     };
-  }, [api, take]);
+  }, [api, canReceive, take]);
 
   const expectOwn = useCallback(
     (from: string) => {

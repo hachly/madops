@@ -299,6 +299,7 @@ export default {
     const built = await siteWith(h, expect, 'Acme home', ['/']);
     const home = await publish(h, expect, await placeForm(h, expect, built, selling.id));
     const id = pageOf(funnel, 'order').id;
+    await h.clock.advance(2_000);
     const from = h.clock.now();
     const ordersMetric = async () => (await done(expect, rest(h, USER), M.MetricQuery, { metric: 'sites.orders', period: since(h, from), timeZone: 'UTC' }, 'reading sites.orders for Acme')).total.value ?? 0;
     const onSite = await arrives(h, expect, addressOf(home));

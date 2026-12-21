@@ -42,21 +42,11 @@ const METHODS = [
   'subscriptionResume',
 ] as const;
 
-export const PAYMENTS_ALWAYS: readonly (typeof METHODS)[number][] = ['refund', 'cancelCharge', 'subscriptionEnd', 'findCharge', 'findRefund', 'currencies', 'countries'];
-
-export const PAYMENTS_FOR_A_BROWSER = { answers: ['onboardingUrl', 'check.url', 'url'], arguments: ['card'] } as const;
-
 export const PAYMENT_EVENT = 'payments.events.receive';
 export interface RelayedPaymentEvent {
   provider: string;
   providerAccountId: string;
   payload: string;
-}
-
-export function paymentAccountOf(method: string, args: readonly unknown[]): string | null {
-  if (method === 'connect' || method === 'checkTaxId' || method === 'countries') return null;
-  const named = (args[0] as { providerAccountId?: unknown } | null | undefined)?.providerAccountId;
-  return typeof named === 'string' ? named : null;
 }
 
 const NOT_FINAL = new Set(['action_required', 'processing', 'pending']);
@@ -72,7 +62,7 @@ export function paymentsSeam(provider: string): Seam<RelayedPayments> {
 }
 
 export interface RelayPaymentsOptions {
-  shape: Pick<PaymentProvider, 'id' | 'title' | 'methods' | 'tapToPay'> & { chargeKeepsCard?: boolean; subscriptions?: boolean; needsCountry?: boolean };
+  shape: Pick<PaymentProvider, 'id' | 'title' | 'methods'> & { chargeKeepsCard?: boolean; subscriptions?: boolean; needsCountry?: boolean };
   provider: string;
   signingSecret: (providerAccountId: string | null) => string;
   cardFields: (o: { providerAccountId: string; setupId: string }) => { url: string } | null;
@@ -97,7 +87,6 @@ export function relayPaymentProvider(connector: RelayConnector, options: RelayPa
     id: shape.id,
     title: shape.title,
     methods: shape.methods,
-    tapToPay: shape.tapToPay,
     ...(shape.chargeKeepsCard === undefined ? {} : { chargeKeepsCard: shape.chargeKeepsCard }),
     ...(shape.needsCountry === undefined ? {} : { needsCountry: shape.needsCountry }),
     countries: () => asked.countries({}).catch(() => null),
@@ -207,8 +196,4 @@ export function ownBusinessPayments(relayed: PaymentProvider, account: () => str
       };
     },
   });
-}
-
-export function openOwnBusiness(provider: PaymentProvider, o: { accountId: string; label: string | null; country: string | null }): Promise<{ providerAccountId: string; onboardingUrl: string }> {
-  return provider.connect({ accountId: o.accountId, subAccountId: null, label: o.label, country: o.country, idempotencyKey: `own-business:${o.accountId}` } as Parameters<PaymentProvider['connect']>[0]);
 }

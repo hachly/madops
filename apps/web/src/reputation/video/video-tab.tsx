@@ -4,10 +4,9 @@
 
 import { Button, Icon, cn } from '@mados/ui';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ArrowRight, Circle, CircleCheck, Hand, Plus, Video } from 'lucide-react';
+import { ArrowRight, Circle, CircleCheck, Plus, Video } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
-import { useBootSession } from '../../api/boot.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../money/common.tsx';
@@ -101,8 +100,7 @@ function Overview({ onCreate, onShare, onResponses, onShowAll }: { onCreate: () 
             <Teaching
               icon={Video}
               title={t('reputation.video.collectors.empty')}
-              description={t('reputation.video.collectors.emptyDescription')}
-              action={
+                action={
                 <Button variant="primary" onClick={onCreate} data-testid="overview-create-collector">
                   {t('reputation.video.createCollector')}
                 </Button>
@@ -126,7 +124,7 @@ function Overview({ onCreate, onShare, onResponses, onShowAll }: { onCreate: () 
           <CardsLoading />
         ) : received.length === 0 ? (
           <div>
-            <Teaching icon={Video} title={t('reputation.video.responses.empty')} description={t('reputation.video.responses.emptyDescription')} />
+            <Teaching icon={Video} title={t('reputation.video.responses.empty')} />
           </div>
         ) : (
           <div className="grid gap-4 lg:grid-cols-2 2xl:grid-cols-3">
@@ -146,7 +144,6 @@ function GetStarted({ onCreate, onShare, onShowAll }: { onCreate: () => void; on
   const { t } = useApp();
   const act = useAct();
   const layout = useToolQuery('reputation.layout.get', {});
-  const session = useBootSession();
   const collectors = useToolQuery('testimonials.collectors.list', {});
   const requests = useToolQuery('review-requests.list', { limit: 200 });
   const videos = useToolQuery('testimonials.list', { limit: 1, status: 'approved' });
@@ -163,7 +160,6 @@ function GetStarted({ onCreate, onShare, onShowAll }: { onCreate: () => void; on
   ];
   if (steps.every((s) => s.done)) return null;
   const done = steps.filter((s) => s.done).length;
-  const name = session.data?.user?.name.trim().split(/\s+/)[0] ?? '';
   const skip = () => void act({ tool: 'reputation.layout.set', input: { videoGetStartedSkipped: true }, done: () => t('reputation.video.start.skipped'), refresh: ['reputation.layout.get'] });
   const go = (step: Step) => {
     if (step.id === 'collector') onCreate();
@@ -174,22 +170,13 @@ function GetStarted({ onCreate, onShare, onShowAll }: { onCreate: () => void; on
   };
   return (
     <section className="flex flex-col gap-4 border-b border-border pb-6" data-testid="video-get-started">
-      <div className="flex items-center gap-3">
-        <span className="inline-flex size-8 items-center justify-center rounded-md border border-border bg-surface-subtle text-text-secondary">
-          <Icon icon={Hand} size="sm" />
-        </span>
-        <h2 className="text-title-sm text-text">{name ? t('reputation.video.start.hello', { name }) : t('reputation.video.start.helloNoName')}</h2>
-      </div>
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <span className="text-body-medium text-text">{t('reputation.video.start.title')}</span>
+        <h2 className="text-body-medium text-text">{t('reputation.video.start.title')}</h2>
         <span className="flex items-center gap-3">
           <span className="flex items-center gap-3" role="img" aria-label={t('reputation.video.start.progress', { done, total: steps.length })}>
             {steps.map((s) => (
               <span key={s.id} className={cn('h-2 w-8 rounded-full', s.done ? 'bg-accent' : 'bg-chip')} />
             ))}
-          </span>
-          <span className="text-small text-text-secondary tabular-nums" data-testid="video-start-count">
-            {t('reputation.video.start.count', { done, total: steps.length })}
           </span>
           <button type="button" className="tap-area text-body-medium text-text hover:text-text-accent pointer-coarse:relative" onClick={skip} data-testid="video-start-skip">
             {t('reputation.video.start.skip')}

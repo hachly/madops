@@ -91,7 +91,7 @@ export function CommandMenu<T extends CommandItem>({ open, onOpenChange, items, 
         <DialogPrimitive.Content
           data-slot="command-menu"
           aria-describedby={undefined}
-          className="fixed inset-x-0 top-24 z-50 mx-auto flex w-full max-w-140 flex-col overflow-hidden glass rounded-lg border border-border text-text"
+          className="fixed inset-x-0 top-24 z-50 mx-auto flex w-full max-w-140 flex-col overflow-hidden glass rounded-xl border border-border text-text"
         >
           <DialogPrimitive.Title className="sr-only">{text.title}</DialogPrimitive.Title>
           <div className="flex h-section-header items-center gap-2 border-b border-border px-3">
@@ -126,7 +126,7 @@ export function CommandMenu<T extends CommandItem>({ open, onOpenChange, items, 
                       setOnly(chip);
                       setActive(0);
                     }}
-                    className={cn('h-6 rounded-sm border px-2 text-small transition-colors pointer-coarse:h-control-sm', on ? 'border-border-strong bg-chip text-text' : 'border-transparent text-text-secondary hover:bg-hover hover:text-text')}
+                    className={cn('h-6 rounded-mark border px-2 text-small transition-colors pointer-coarse:h-control-sm', on ? 'border-border-strong bg-chip text-text' : 'border-transparent text-text-secondary hover:bg-hover hover:text-text')}
                     data-command-chip={chip ?? 'all'}
                   >
                     {chip ?? text.all}
@@ -153,7 +153,7 @@ export function CommandMenu<T extends CommandItem>({ open, onOpenChange, items, 
                   aria-selected={selected}
                   onMouseMove={() => setActive(shownResults.indexOf(item))}
                   onClick={() => choose(item)}
-                  className={cn('flex h-9 cursor-default items-center gap-2 rounded-sm px-2 text-body pointer-coarse:h-control', selected && 'bg-hover')}
+                  className={cn('flex h-9 cursor-default items-center gap-2 rounded-mark px-2 text-body pointer-coarse:h-control', i >= 10 && 'content-visibility-auto', selected && 'bg-hover')}
                 >
                   {item.icon ? <Icon icon={item.icon} className="text-text-muted" /> : null}
                   <span className="min-w-0 flex-1 truncate">{item.label}</span>

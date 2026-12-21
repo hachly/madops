@@ -3,11 +3,10 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Worker } from 'node:worker_threads';
-import type { PrintJob } from './print.ts';
-import type { TranscriptJob } from './transcript.ts';
-import type { WebPage } from './web.ts';
 
-export type SandboxJob = { kind: 'pdf'; print: PrintJob } | { kind: 'transcript'; transcript: TranscriptJob } | { kind: 'site'; page: WebPage };
+function exceedsLimit(result: string, limit: number): boolean {
+  return result.length * 6 + 11 > limit && JSON.stringify(result).length > limit;
+}
 
 export interface SandboxLimits {
   timeMs: number;
@@ -21,9 +20,7 @@ export class SandboxRefusal extends Error {}
 
 export interface RenderSandbox {
   readonly limits: SandboxLimits;
-  pdf(job: PrintJob, owner?: string): Promise<{ bytes: Buffer; pages: number; imagesLeftOut: boolean }>;
-  transcript(job: TranscriptJob, owner?: string): Promise<{ bytes: Buffer; pages: number }>;
-  site(page: WebPage, owner?: string): Promise<{ html: string }>;
+  email(source: string, owner?: string): Promise<string>;
   close(): Promise<void>;
 }
 
@@ -31,12 +28,13 @@ interface Slot {
   worker: Worker;
   ready: Promise<void>;
   busy: boolean;
+  idle?: ReturnType<typeof setTimeout>;
 }
 
 interface Pending {
-  job: SandboxJob;
+  source: string;
   owner: string;
-  resolve: (value: unknown) => void;
+  resolve: (value: string) => void;
   reject: (error: Error) => void;
 }
 
@@ -76,12 +74,14 @@ export function createSandbox(options: { size?: number; perOwner?: number; limit
   };
 
   const retire = (slot: Slot) => {
+    clearTimeout(slot.idle);
     const at = slots.indexOf(slot);
     if (at !== -1) slots.splice(at, 1);
     void slot.worker.terminate();
   };
 
   const runOn = (slot: Slot, pending: Pending) => {
+    clearTimeout(slot.idle);
     slot.busy = true;
     running.set(pending.owner, (running.get(pending.owner) ?? 0) + 1);
     const id = ++ids;
@@ -99,16 +99,15 @@ export function createSandbox(options: { size?: number; perOwner?: number; limit
       if (left > 0) running.set(pending.owner, left);
       else running.delete(pending.owner);
       next();
+      if (!closed && !slot.busy && slots.includes(slot)) slot.idle = setTimeout(() => retire(slot), 60_000).unref();
     };
-    const onMessage = (message: { id?: number; ok?: boolean; result?: unknown; refused?: boolean; message?: string }) => {
+    const onMessage = (message: { id?: number; ok?: boolean; result?: string; message?: string }) => {
       if (message.id !== id) return;
       finish(() => {
-        if (message.ok) {
-          const size = JSON.stringify(message.result ?? null).length;
-          if (size > limits.outputBytes) pending.reject(new SandboxRefusal(`The render passed the output limit of ${Math.round(limits.outputBytes / 1024 / 1024)} MB.`));
+        if (message.ok && message.result !== undefined) {
+          if (exceedsLimit(message.result, limits.outputBytes)) pending.reject(new SandboxRefusal(`The render passed the output limit of ${Math.round(limits.outputBytes / 1024 / 1024)} MB.`));
           else pending.resolve(message.result);
-        } else if (message.refused) pending.reject(new SandboxRefusal(message.message ?? 'The render was refused.'));
-        else pending.reject(new Error(`The render failed: ${message.message ?? 'unknown error'}`));
+        } else pending.reject(new Error(`The render failed: ${message.message ?? 'unknown error'}`));
       });
     };
     const onError = (error: Error) =>
@@ -134,7 +133,7 @@ export function createSandbox(options: { size?: number; perOwner?: number; limit
     slot.worker.once('error', onError);
     slot.worker.once('exit', onExit);
     slot.ready.then(
-      () => slot.worker.postMessage({ id, job: pending.job }),
+      () => slot.worker.postMessage({ id, source: pending.source }),
       (error: unknown) =>
         finish(() => {
           retire(slot);
@@ -164,11 +163,11 @@ export function createSandbox(options: { size?: number; perOwner?: number; limit
     }
   };
 
-  const submit = (job: SandboxJob, owner: string): Promise<unknown> => {
+  const submit = (source: string, owner: string): Promise<string> => {
     if (closed) return Promise.reject(new Error('The render sandbox is closed.'));
     return new Promise((resolve, reject) => {
       const waiting = queue.get(owner) ?? [];
-      waiting.push({ job, owner, resolve, reject });
+      waiting.push({ source, owner, resolve, reject });
       queue.set(owner, waiting);
       next();
     });
@@ -176,22 +175,17 @@ export function createSandbox(options: { size?: number; perOwner?: number; limit
 
   return {
     limits,
-    async pdf(print, owner = '') {
-      const out = (await submit({ kind: 'pdf', print }, owner)) as { pdf: string; pages: number; imagesLeftOut?: boolean };
-      return { bytes: Buffer.from(out.pdf, 'base64'), pages: out.pages, imagesLeftOut: out.imagesLeftOut === true };
-    },
-    async transcript(transcript, owner = '') {
-      const out = (await submit({ kind: 'transcript', transcript }, owner)) as { pdf: string; pages: number };
-      return { bytes: Buffer.from(out.pdf, 'base64'), pages: out.pages };
-    },
-    async site(page, owner = '') {
-      return (await submit({ kind: 'site', page }, owner)) as { html: string };
+    email(source, owner = '') {
+      return submit(source, owner);
     },
     async close() {
       closed = true;
       for (const pending of [...queue.values()].flat()) pending.reject(new Error('The render sandbox is closed.'));
       queue.clear();
-      await Promise.all(slots.splice(0).map((slot) => slot.worker.terminate()));
+      await Promise.all(slots.splice(0).map((slot) => {
+        clearTimeout(slot.idle);
+        return slot.worker.terminate();
+      }));
     },
   };
 }

@@ -421,7 +421,7 @@ export function metaMessaging(options: MetaMessagingOptions): MetaMessaging {
     return { fields: older, refused: said(refused) };
   }
 
-  async function connectPages(channel: 'facebook' | 'instagram', credentials: Readonly<Record<string, string>>): Promise<MetaConnectResult> {
+  async function connectPages(channel: 'facebook' | 'instagram', credentials: Readonly<Record<string, string>>, includeLinked: boolean): Promise<MetaConnectResult> {
     const label = LABEL[channel];
     const code = credentials['code'];
     if (code === undefined || code === '') return { ok: false, reason: `${label} connects through Facebook's sign-in; its code is missing.` };
@@ -453,6 +453,7 @@ export function metaMessaging(options: MetaMessagingOptions): MetaMessaging {
         return { ok: false, reason: 'None of the Pages shared has a professional Instagram account linked. Link the Instagram account to its Facebook Page (a personal account must switch to a professional one first), then sign in again.' };
       }
       for (const p of pages) {
+        if (channel === 'instagram' && !includeLinked && p.ig === null) continue;
         const { refused } = await subscribePage(p.id, p.token, label, p.name);
         if (refused !== null) onError(new Error(`${label}: ${p.name} took no reactions or edits (${refused}); subscribed to its messages without them.`));
       }
@@ -463,7 +464,7 @@ export function metaMessaging(options: MetaMessagingOptions): MetaMessaging {
           : [{ channel: 'instagram' as const, name: p.ig.username ?? p.ig.name ?? p.ig.id, address: p.ig.username === null ? null : `@${p.ig.username}`, externalId: p.ig.id, displayName: p.ig.name ?? p.ig.username, abilities: ['messages', 'comments'], webhookSecret: secret(), key: p.token }],
       );
       const [mine, linked] = channel === 'facebook' ? [facebook, instagram] : [instagram, facebook];
-      return { ok: true, accounts: [...mine, ...linked], offered: linked.map((a) => ({ channel: a.channel, name: a.name, externalId: a.externalId })) };
+      return { ok: true, accounts: includeLinked ? [...mine, ...linked] : mine, offered: linked.map((a) => ({ channel: a.channel, name: a.name, externalId: a.externalId })) };
     } catch (error) {
       return { ok: false, reason: reasonOf(error, label) };
     }
@@ -717,8 +718,12 @@ export function metaMessaging(options: MetaMessagingOptions): MetaMessaging {
         ids = got;
       }
       const parts = partsOf(channel, request, ids);
+      const partial = (confirmed: number): SendResult => ({
+        status: 'refused',
+        reason: `${label} confirmed only ${confirmed} of ${parts.length} parts. Check which parts arrived before sending again`,
+      });
       try {
-        await sends.asked(request.ref, channel, account);
+        await sends.asked(request.ref, channel, account, parts.length > 1);
       } catch (error) {
         onError(error);
         return { status: 'not_written' };
@@ -746,7 +751,7 @@ export function metaMessaging(options: MetaMessagingOptions): MetaMessaging {
         } catch (error) {
           if (i > 0) {
             onError(new Error(`${label}: part ${i + 1} of message ${request.ref} did not go: ${error instanceof Error ? error.message : String(error)}`));
-            break;
+            return partial(i);
           }
           if (refused || (error instanceof Unreached && error.before)) return { status: 'not_written' };
           return { status: 'uncertain' };
@@ -755,7 +760,7 @@ export function metaMessaging(options: MetaMessagingOptions): MetaMessaging {
         if (failed !== null) {
           if (i === 0) return sendFailure(channel, failed);
           onError(new Error(`${label}: part ${i + 1} of message ${request.ref} was refused: ${said(failed)}`));
-          break;
+          return partial(i);
         }
         if (i === 0) {
           first = idOf(channel, request, obj(answer.json()));
@@ -770,6 +775,7 @@ export function metaMessaging(options: MetaMessagingOptions): MetaMessaging {
         const partId = request.reply === 'public' ? undefined : idOf(channel, request, obj(answer.json()));
         if (partId !== undefined) await sends.part(account, partId, request.ref).catch(onError);
       }
+      if (parts.length > 1) await sends.complete(request.ref, account).catch(onError);
       return { status: 'sent', ...(first === undefined ? {} : { providerId: first }), ...(recipient === undefined ? {} : { recipient }) };
     },
     lookup: (ref, options) => sends.lookup(ref, options?.attemptAt),
@@ -777,8 +783,8 @@ export function metaMessaging(options: MetaMessagingOptions): MetaMessaging {
 
   const connectors: Record<MetaChannel, MetaConnector> = {
     whatsapp: { connect: (credentials) => connectWhatsApp(credentials), media: (request) => media('whatsapp', request), submitTemplate: (request) => submitTemplate(request) },
-    facebook: { connect: (credentials) => connectPages('facebook', credentials), hideComment: hider('facebook'), media: (request) => media('facebook', request), profile: (request) => profile('facebook', request), post: (request) => readPost(graph, 'facebook', request) },
-    instagram: { connect: (credentials) => connectPages('instagram', credentials), hideComment: hider('instagram'), media: (request) => media('instagram', request), profile: (request) => profile('instagram', request), post: (request) => readPost(graph, 'instagram', request) },
+    facebook: { connect: (credentials, { includeLinked }) => connectPages('facebook', credentials, includeLinked), hideComment: hider('facebook'), media: (request) => media('facebook', request), profile: (request) => profile('facebook', request), post: (request) => readPost(graph, 'facebook', request) },
+    instagram: { connect: (credentials, { includeLinked }) => connectPages('instagram', credentials, includeLinked), hideComment: hider('instagram'), media: (request) => media('instagram', request), profile: (request) => profile('instagram', request), post: (request) => readPost(graph, 'instagram', request) },
   };
 
   return {

@@ -31,7 +31,7 @@ export function PhoneIntegrationSection() {
   const [tab, setTab] = useState<Tab>('overview');
   return (
     <SettingsSection data-testid="settings-phone-integration">
-      <SectionHeader title={t('settings.section.phone-integration')} description={t('settings.section.phone-integration.description')} />
+      <SectionHeader title={t('settings.section.phone-integration')} />
       <Tabs value={tab} onValueChange={(next) => setTab(TABS.find((id) => id === next) ?? 'overview')}>
         <TabsList aria-label={t('phoneIntegration.tabs')}>
           {TABS.map((id) => (
@@ -61,6 +61,11 @@ const percent = (value: number | null, none: string) => (value === null ? none :
 
 function Overview({ onFilter }: { onFilter: () => void }) {
   const { t, format } = useApp();
+  const textsHint = (texts: ToolOutput<'phone.overview.get'>['texts']) => {
+    if (texts === null || texts.sent + texts.notSent === 0) return t('phoneIntegration.last30Days');
+    const counts = { delivered: format.number(texts.delivered), total: format.number(texts.sent + texts.notSent), notSent: format.number(texts.notSent) };
+    return t(texts.notSent > 0 ? 'phoneIntegration.textsDeliveredNotSent' : 'phoneIntegration.textsDeliveredOf', counts);
+  };
   const overview = useToolQuery('phone.overview.get', {});
   return (
     <Loaded query={overview} rows={4}>
@@ -68,7 +73,7 @@ function Overview({ onFilter }: { onFilter: () => void }) {
         <div className="flex flex-col gap-4" data-testid="phone-overview">
           <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
             <Stat label={t('phoneIntegration.activeNumbers')} value={format.number(o.activeNumbers)} hint={t('phoneIntegration.acrossSubAccounts', { count: format.number(o.subAccounts) })} />
-            <Stat label={t('phoneIntegration.deliveryRate')} value={o.texts === null ? t('phoneIntegration.unknown') : percent(o.texts.deliveryRate, t('phoneIntegration.noTexts'))} hint={t('phoneIntegration.last30Days')} />
+            <Stat label={t('phoneIntegration.deliveryRate')} value={o.texts === null ? t('phoneIntegration.unknown') : percent(o.texts.deliveryRate, t('phoneIntegration.noTexts'))} hint={textsHint(o.texts)} />
             <Stat label={t('phoneIntegration.portsInProgress')} value={format.number(o.portsInProgress)} />
             <Stat label={t('phoneIntegration.completionRate')} value={percent(o.calls.completionRate, t('phoneIntegration.noCalls'))} hint={t('phoneIntegration.last30Days')} />
           </div>
@@ -81,7 +86,7 @@ function Overview({ onFilter }: { onFilter: () => void }) {
             </button>
           </div>
           {o.issues.length === 0 ? (
-            <EmptyState icon={PhoneCall} title={t('phoneIntegration.noIssues')} description={t('phoneIntegration.noIssuesDescription')} />
+            <EmptyState icon={PhoneCall} title={t('phoneIntegration.noIssues')} />
           ) : (
             <Table data-testid="phone-issues">
               <TableHeader>
@@ -241,7 +246,7 @@ function SubAccounts() {
                         {row.rebilling === null ? (
                           <span className="text-text-muted">{t('phoneIntegration.unknown')}</span>
                         ) : (
-                          <AppLink href={`/agency/clients/${row.subAccount.id}?tab=rebilling`} className="text-text hover:underline" data-testid="phone-client-rebilling">
+                          <AppLink href={`/agency/sub-accounts/${row.subAccount.id}?tab=rebilling`} className="text-text hover:underline" data-testid="phone-client-rebilling">
                             {row.rebilling.texts || row.rebilling.calls || row.rebilling.numbers ? t('phoneIntegration.on') : t('phoneIntegration.off')}
                           </AppLink>
                         )}
@@ -281,7 +286,6 @@ function Defaults() {
     <Loaded query={defaults} rows={2}>
       {(d) => (
         <div className="flex flex-col gap-3" data-testid="phone-defaults">
-          <p className="text-small text-text-muted">{t('phoneIntegration.defaultsHint')}</p>
           <SettingsCard>
             <label className="flex items-center justify-between gap-4 px-6 py-5">
               <span className="flex flex-col gap-0.5">
@@ -303,7 +307,6 @@ function Defaults() {
               />
             </label>
           </SettingsCard>
-          <p className="text-small text-text-muted">{t('phoneIntegration.defaultsPerNumber')}</p>
         </div>
       )}
     </Loaded>
@@ -359,14 +362,13 @@ function WarningsForm({ settings }: { settings: WarningSettings }) {
   );
   return (
     <div className="flex flex-col gap-4" data-testid="phone-warnings">
-      <p className="text-small text-text-muted">{t('phoneIntegration.warningsHint')}</p>
-      <SettingsCard title={t('phoneIntegration.errorRate')} description={t('phoneIntegration.errorRateHint')}>
+      <SettingsCard title={t('phoneIntegration.errorRate')}>
         <div className="grid grid-cols-2 gap-3 px-6 py-5">
           {field(t('phoneIntegration.warningLevel'), errorWarning, setErrorWarning, 'phone-warnings-error-warning')}
           {field(t('phoneIntegration.restrictionLevel'), errorRestriction, setErrorRestriction, 'phone-warnings-error-restriction')}
         </div>
       </SettingsCard>
-      <SettingsCard title={t('phoneIntegration.optOutRate')} description={t('phoneIntegration.optOutRateHint')}>
+      <SettingsCard title={t('phoneIntegration.optOutRate')}>
         <div className="grid grid-cols-2 gap-3 px-6 py-5">
           {field(t('phoneIntegration.warningLevel'), optOutWarning, setOptOutWarning, 'phone-warnings-opt-out-warning')}
           {field(t('phoneIntegration.restrictionLevel'), optOutRestriction, setOptOutRestriction, 'phone-warnings-opt-out-restriction')}

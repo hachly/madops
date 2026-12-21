@@ -123,7 +123,7 @@ describe('D3. Calendars emails set their blocks as paragraphs, line breaks as <b
     expect({ visit: shape(visit, 'Your visit: '), series: shape(series, 'Your appointments: ') }, JSON.stringify({ visit: visit.html, series: series.html })).toEqual({ visit: want, series: want });
   }, 180_000);
 
-  it("the Calendar's own words with single line breaks (LF and CRLF) and blank lines (one holding a space) become <br>s and paragraphs; a Calendar, Contact and guest name with <b> and & show as typed in the Contact's, the further address's and the guest's emails, escaped once", async () => {
+  it("the Calendar's own words with single line breaks (LF and CRLF) and blank lines (one holding a space) become <br>s and paragraphs; a Calendar and Contact name with <b> and & show as typed in the Contact's, the further address's and the guest's emails, escaped once", async () => {
     const cal = await chair('Cleaning & <b>polish</b>');
     const desk = address('front', 'desk');
     ok(
@@ -143,7 +143,7 @@ describe('D3. Calendars emails set their blocks as paragraphs, line breaks as <b
     );
     await settle();
     const own = mailOf(mark, rosa.email, 'Booked:');
-    const staff = mailOf(mark, desk, 'New booking');
+    const staff = mailOf(mark, desk, 'New Appointment');
     const invited = mailOf(mark, guest, 'You are invited');
     const ps = paragraphs(own.html);
     browser ??= await h.browser();
@@ -176,8 +176,8 @@ describe('D3. Calendars emails set their blocks as paragraphs, line breaks as <b
         guest: {
           paragraphs: paragraphs(invited.html).length,
           escapedOnce: escapedOnce(invited.html),
-          names: (invited.html ?? '').includes('Hi Marcus &lt;b&gt;Bell&lt;/b&gt; &amp; partner,') && (invited.html ?? '').includes('Cleaning &amp; &lt;b&gt;polish&lt;/b&gt;'),
-          textLiteral: (invited.text ?? '').includes('Hi Marcus <b>Bell</b> & partner,'),
+          names: (invited.html ?? '').includes('Cleaning &amp; &lt;b&gt;polish&lt;/b&gt;'),
+          textLiteral: (invited.text ?? '').includes('Cleaning & <b>polish</b>'),
         },
       },
       JSON.stringify({ contact: own.html, staff: staff.html, guest: invited.html }),
@@ -243,7 +243,7 @@ describe('D4. a whole series cancel notice follows the number of dates it lists'
     ok(await cancelOf(s.id, { scope: 'all' }), 'cancelling the whole series');
     await settle();
     const whole = cancels(mark, rosa.email, name);
-    const dateIn = (text: string) => /^Hi Rosa, your appointment for Bayside Dental hygiene on (.+) is cancelled\.$/.exec(text)?.[1] ?? null;
+    const dateIn = (text: string) => /^Your appointment for Bayside Dental hygiene on (.+) is cancelled\.$/.exec(text)?.[1] ?? null;
     const left = whole[0] === undefined ? null : dateIn(whole[0]);
     const earlier = ones.map(dateIn);
     expect(
@@ -263,7 +263,7 @@ describe('D4. a whole series cancel notice follows the number of dates it lists'
     ok(await cancelOf(s.id, { scope: 'all' }), 'cancelling the whole series');
     await settle();
     const whole = cancels(mark, marcus.email, name);
-    const m = /^Hi Marcus, your appointments for Bayside Dental orthodontic review on (.+) are cancelled\.$/.exec(whole[0] ?? '');
+    const m = /^Your appointments for Bayside Dental orthodontic review on (.+) are cancelled\.$/.exec(whole[0] ?? '');
     expect({ whole: whole.length, dates: m?.[1]?.split('; ').length ?? 0 }, JSON.stringify(whole)).toEqual({ whole: 1, dates: 3 });
   }, 180_000);
 
@@ -276,7 +276,7 @@ describe('D4. a whole series cancel notice follows the number of dates it lists'
     const mark = h.fakes.email.sent.length;
     ok(await cancelOf(s.id, { scope: 'all' }), 'cancelling the whole series');
     await settle();
-    expect(cancels(mark, elena.email, name)).toEqual([`Hi Elena, your repeating appointment for ${name} is cancelled.`]);
+    expect(cancels(mark, elena.email, name)).toEqual([`Your repeating appointment for ${name} is cancelled.`]);
   }, 180_000);
 });
 

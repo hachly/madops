@@ -61,8 +61,7 @@ export function GoalsSection({ agent }: { agent: LiveAgent }) {
   );
   const set = (i: number, goal: Goal) => s.setDraft(s.draft.map((g, n) => (n === i ? goal : g)));
   return (
-    <SectionCard id="goals" title={t('ai.agent.section.goals')} description={t('ai.agent.goals.description')} summary={listed(agent.instructions.goals.map((g) => t(`ai.agent.goal.${g.kind}` as MessageKey)), t('ai.agent.summary.none'))} invite={agent.instructions.goals.length ? null : { text: t('ai.agent.invite.goals'), action: t('ai.agent.invite.goalsAction') }} state={s}>
-      {s.draft.length === 0 ? <p className="text-body text-text-muted">{t('ai.agent.goals.none')}</p> : null}
+    <SectionCard id="goals" title={t('ai.agent.section.goals')} summary={listed(agent.instructions.goals.map((g) => t(`ai.agent.goal.${g.kind}` as MessageKey)), t('ai.agent.summary.none'))} invite={agent.instructions.goals.length ? null : { action: t('ai.agent.invite.goalsAction') }} state={s}>
       <ul className="flex flex-col gap-3">
         {s.draft.map((goal, i) => (
           <li key={i} className="flex flex-col gap-2 rounded-md border border-border p-2.5 sm:flex-row sm:flex-wrap sm:items-end" data-testid="goal-row">
@@ -187,7 +186,7 @@ function OwnSteps({ agent }: { agent: LiveAgent }) {
   };
   const stepOptions = [{ value: 'none', label: t('ai.agent.flow.noNext') }, ...steps.map((st, n) => ({ value: st.id, label: t('ai.agent.flow.stepName', { number: n + 1, kind: t(`ai.agent.flow.kind.${st.kind}` as MessageKey) }) }))];
   return (
-    <SectionCard id="flow" title={t('ai.agent.section.steps')} description={t('ai.agent.steps.description')} summary={agent.voice?.on ? `${t('ai.agent.summary.flow', { count: String(agent.instructions.flow?.steps.length ?? 0) })} · ${t('ai.agent.steps.guidance')}` : t('ai.agent.summary.flow', { count: String(agent.instructions.flow?.steps.length ?? 0) })} state={s}>
+    <SectionCard id="flow" title={t('ai.agent.section.steps')} summary={agent.voice?.on ? `${t('ai.agent.summary.flow', { count: String(agent.instructions.flow?.steps.length ?? 0) })} · ${t('ai.agent.steps.guidance')}` : t('ai.agent.summary.flow', { count: String(agent.instructions.flow?.steps.length ?? 0) })} state={s}>
       {agent.voice?.on ? <p className="text-caption text-text-muted" data-testid="steps-guidance">{t('ai.agent.steps.guidance')}</p> : null}
       {flow ? (
         <>
@@ -272,7 +271,7 @@ function OwnSteps({ agent }: { agent: LiveAgent }) {
 }
 
 export function KnowledgeSection({ agent, subAccountId }: { agent: LiveAgent; subAccountId: string }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const bases = useToolQuery('knowledge-bases.list', { limit: 200 });
   const s = useSection(
     agent,
@@ -283,9 +282,8 @@ export function KnowledgeSection({ agent, subAccountId }: { agent: LiveAgent; su
     <SectionCard
       id="knowledge"
       title={t('ai.agent.section.knowledge')}
-      description={t('ai.agent.knowledge.description')}
       summary={listed((bases.data?.knowledgeBases ?? []).filter((b) => agent.knowledgeBaseIds.includes(b.id)).map((b) => b.name), t('ai.agent.summary.none'))}
-      invite={agent.knowledgeBaseIds.length ? null : { text: t('ai.agent.invite.knowledge'), action: t('ai.agent.invite.knowledgeAction') }}
+      invite={agent.knowledgeBaseIds.length ? null : { action: t('ai.agent.invite.knowledgeAction') }}
       state={s}
       actions={
         <Button size="sm" variant="ghost" asChild>
@@ -300,7 +298,7 @@ export function KnowledgeSection({ agent, subAccountId }: { agent: LiveAgent; su
         value={s.draft}
         onChange={s.setDraft}
         empty={t('ai.agent.knowledge.none')}
-        options={(bases.data?.knowledgeBases ?? []).map((kb) => ({ id: kb.id, label: kb.name, hint: t('ai.list.sources', { count: format.number(kb.sources.length) }) }))}
+        options={(bases.data?.knowledgeBases ?? []).map((kb) => ({ id: kb.id, label: kb.name }))}
       />
     </SectionCard>
   );
@@ -327,7 +325,7 @@ export function ActionsSection({ agent }: { agent: LiveAgent }) {
   const setAction = (i: number, action: HttpAction) => s.setDraft({ ...d, httpActions: d.httpActions.map((a, n) => (n === i ? action : a)) });
   const setText = (i: number, action: TextAction) => s.setDraft({ ...d, textActions: d.textActions.map((a, n) => (n === i ? action : a)) });
   return (
-    <SectionCard id="actions" title={t('ai.agent.section.actions')} description={t('ai.agent.actions.description')} summary={listed([...agent.tools.map(toolWords), ...agent.httpActions.map((a) => a.name), ...agent.textActions.map((a) => a.name)], t('ai.agent.summary.none'))} invite={agent.tools.length || agent.httpActions.length || agent.textActions.length ? null : { text: t('ai.agent.invite.actions'), action: t('ai.agent.invite.actionsAction') }} state={s}>
+    <SectionCard id="actions" title={t('ai.agent.section.actions')} summary={listed([...agent.tools.map(toolWords), ...agent.httpActions.map((a) => a.name), ...agent.textActions.map((a) => a.name)], t('ai.agent.summary.none'))} invite={agent.tools.length || agent.httpActions.length || agent.textActions.length ? null : { action: t('ai.agent.invite.actionsAction') }} state={s}>
       {TOOL_GROUPS.map((group) => {
         const tools = (options?.tools ?? []).filter((tool) => toolGroup(tool) === group);
         return tools.length ? (
@@ -338,29 +336,29 @@ export function ActionsSection({ agent }: { agent: LiveAgent }) {
       })}
       {s.problem('tools') ? <p className="text-small text-danger">{s.problem('tools')}</p> : null}
       {d.tools.some(isCalendarTool) ? (
-        <Field label={t('ai.agent.reach.calendars')} hint={t('ai.agent.reach.calendarsHint')} error={s.problem('calendarIds')}>
+        <Field label={t('ai.agent.reach.calendars')} error={s.problem('calendarIds')}>
           <CheckList idPrefix="calendar" value={d.calendarIds} onChange={(calendarIds) => s.setDraft({ ...d, calendarIds })} empty={t('ai.agent.reach.noCalendars')} options={(calendars.data?.calendars ?? []).map((c) => ({ id: c.id, label: c.name }))} />
         </Field>
       ) : null}
       {has('workflows.enrol') ? (
-        <Field label={t('ai.agent.reach.workflows')} hint={t('ai.agent.reach.workflowsHint')} error={s.problem('workflowIds')}>
+        <Field label={t('ai.agent.reach.workflows')} error={s.problem('workflowIds')}>
           <CheckList idPrefix="workflow" value={d.workflowIds} onChange={(workflowIds) => s.setDraft({ ...d, workflowIds })} empty={t('ai.agent.reach.noWorkflows')} options={(workflows.data?.workflows ?? []).map((w) => ({ id: w.id, label: w.name }))} />
         </Field>
       ) : null}
       {has('contacts.update') ? (
-        <Field label={t('ai.agent.reach.settableFields')} hint={t('ai.agent.reach.settableFieldsHint')} error={s.problem('settableFields')}>
+        <Field label={t('ai.agent.reach.settableFields')} error={s.problem('settableFields')}>
           <CheckList columns idPrefix="settable" value={d.settableFields} onChange={(settableFields) => s.setDraft({ ...d, settableFields })} options={fieldOptions} />
         </Field>
       ) : null}
       {has('records.tags.add') || has('records.tags.remove') ? (
-        <Field label={t('ai.agent.reach.tags')} hint={t('ai.agent.reach.tagsHint')} error={s.problem('settableTags')}>
+        <Field label={t('ai.agent.reach.tags')} error={s.problem('settableTags')}>
           <TagsPicker value={d.settableTags} onChange={(settableTags) => s.setDraft({ ...d, settableTags })} text={{ label: t('ai.agent.reach.tags'), empty: t('ai.agent.reach.noTags') }} />
         </Field>
       ) : null}
       <Field label={t('ai.agent.reach.visibleFields')} hint={t('ai.agent.reach.visibleFieldsHint')} error={s.problem('visibleFields')}>
         <CheckList columns idPrefix="visible" value={d.visibleFields} onChange={(visibleFields) => s.setDraft({ ...d, visibleFields })} options={fieldOptions} />
       </Field>
-      <Field label={t('ai.agent.http.title')} hint={t('ai.agent.http.hint')}>
+      <Field label={t('ai.agent.http.title')}>
         <ul className="flex flex-col gap-3">
           {d.httpActions.map((action, i) => (
             <li key={i} className="flex flex-col gap-2 rounded-md border border-border p-2.5" data-testid="http-action">
@@ -424,7 +422,7 @@ export function ActionsSection({ agent }: { agent: LiveAgent }) {
           </Button>
         </div>
       </Field>
-      <Field label={t('ai.agent.text.title')} hint={t('ai.agent.text.hint')}>
+      <Field label={t('ai.agent.text.title')}>
         <ul className="flex flex-col gap-3">
           {d.textActions.map((action, i) => (
             <li key={i} className="flex flex-col gap-2 rounded-md border border-border p-2.5" data-testid="text-action">
@@ -485,11 +483,11 @@ export function HandoffSection({ agent }: { agent: LiveAgent }) {
   );
   const d = s.draft;
   return (
-    <SectionCard id="handoff" title={t('ai.agent.section.handoff')} description={t('ai.agent.handoff.description')} state={s}>
+    <SectionCard id="handoff" title={t('ai.agent.section.handoff')} state={s}>
       <Field label={t('ai.agent.handoff.person')} htmlFor="handoff-person" hint={t('ai.agent.handoff.personHint')} error={s.problem('handoff.userId')}>
         <PersonPicker id="handoff-person" label={t('ai.agent.handoff.person')} value={d.userId} onChange={(userId) => s.setDraft({ ...d, userId })} clearable />
       </Field>
-      <Field label={t('ai.agent.handoff.agents')} hint={t('ai.agent.handoff.agentsHint')} error={s.problem('handoff.agentIds')}>
+      <Field label={t('ai.agent.handoff.agents')} error={s.problem('handoff.agentIds')}>
         <CheckList
           idPrefix="handoff-agent"
           value={d.agentIds}
@@ -537,7 +535,7 @@ export function HoursSection({ agent }: { agent: LiveAgent }) {
     setHours({ ...hours, weekly });
   };
   return (
-    <SectionCard id="hours" title={t('ai.agent.section.hours')} description={t('ai.agent.hours.description')} state={s}>
+    <SectionCard id="hours" title={t('ai.agent.section.hours')} state={s}>
       <label className="flex items-center gap-2 text-body text-text">
         <Switch
           checked={hours !== null}
@@ -594,7 +592,6 @@ export function HoursSection({ agent }: { agent: LiveAgent }) {
       </label>
       {follow ? (
         <div className="flex flex-col gap-2">
-          <p className="text-small text-text-muted">{t('ai.agent.followUps.hint')}</p>
           {follow.after.map((after, i) => (
             <div key={i} className="flex items-center gap-2">
               <span className="w-24 text-body text-text-secondary">{t('ai.agent.followUps.nth', { number: i + 1 })}</span>
@@ -685,7 +682,7 @@ export function ChannelsSection({ agent, subAccountId }: { agent: LiveAgent; sub
     'live-ai-agents.channels.set',
   );
   return (
-    <SectionCard id="channels" title={t('ai.agent.section.channels')} description={t('ai.agent.channels.description')} summary={t('ai.agent.summary.channels', { count: String(agent.channelAccountIds.length) })} state={s}>
+    <SectionCard id="channels" title={t('ai.agent.section.channels')} summary={t('ai.agent.summary.channels', { count: String(agent.channelAccountIds.length) })} state={s}>
       {agent.status !== 'live' ? <Notice tone="info" title={t('ai.agent.channels.notLive')} /> : null}
       <CheckList
         idPrefix="channel"

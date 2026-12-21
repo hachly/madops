@@ -10,7 +10,7 @@ export const area: Area = {
   settings: [
     { id: 'calendars', group: 'business', icon: Calendar, needsApi: true, tool: 'calendars.list', component: lazyPart(async () => (await import('./calendars/settings-links.tsx')).CalendarsSettingsLink), home: 'calendars/settings' },
     { id: 'calendar-sync', group: 'integrations', icon: CalendarSync, needsApi: true, tool: 'calendars.connections.list', component: lazyPart(async () => (await import('./calendars/settings-links.tsx')).CalendarSyncSettingsLink), home: 'calendars/settings?show=connections' },
-    { id: 'send-windows', group: 'automation', icon: Clock, needsApi: true, tool: 'workflows.send-windows.get', component: lazyPart(async () => (await import('./workflows/send-windows.tsx')).SendWindowsSection) },
+    { id: 'send-windows', group: 'messaging', icon: Clock, needsApi: true, tool: 'workflows.send-windows.get', component: lazyPart(async () => (await import('./workflows/send-windows.tsx')).SendWindowsSection) },
   ],
   commands: [
     { id: 'workflows-list', path: 'automation', label: 'automation.tab.workflows', keywords: 'automation.tab.workflows.keywords', icon: Workflow },

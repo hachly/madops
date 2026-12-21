@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, Icon } from '@mados/ui';
+import { Button, Card, Icon } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { MessagesSquare, X } from 'lucide-react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
+import { mayShow, useMay } from '../../shared/may.tsx';
 import { channelText } from '../../conversations/types.ts';
 import { ContactName } from '../../money/common.tsx';
 import { useChange } from './side-cards.tsx';
@@ -24,6 +25,7 @@ function LinkedConversation({ link, subAccountId }: { link: ConversationLink; su
   const { t } = useApp();
   const api = useApi();
   const change = useChange();
+  const { may, probe } = useMay(['records.conversation-links.remove'], { failedIsNone: true });
   const conversation = useToolQuery('conversations.get', { id: link.conversationId, markRead: false });
   return (
     <li className="flex min-h-row items-center gap-2 rounded-sm px-2 py-1 hover:bg-hover" data-testid="conversation-link" data-conversation={link.conversationId}>
@@ -36,15 +38,18 @@ function LinkedConversation({ link, subAccountId }: { link: ConversationLink; su
           {link.messageIds === null ? t('records.conversations.whole') : t('records.conversations.messages', { count: link.messageIds.length })}
         </span>
       </span>
-      <Button
-        variant="ghost"
-        size="icon-sm"
-        aria-label={t('records.conversations.unlink')}
-        onClick={() => void change({ tool: 'records.conversation-links.remove', input: { id: link.id }, done: t('records.conversations.unlinked'), after: () => api.cache.invalidate(...CONVERSATION_LINK_READS) })}
-        data-testid="conversation-unlink"
-      >
-        <Icon icon={X} size="sm" />
-      </Button>
+      {probe}
+      {mayShow(may, 'records.conversation-links.remove') ? (
+        <Button
+          variant="ghost"
+          size="icon-sm"
+          aria-label={t('records.conversations.unlink')}
+          onClick={() => void change({ tool: 'records.conversation-links.remove', input: { id: link.id }, done: t('records.conversations.unlinked'), after: () => api.cache.invalidate(...CONVERSATION_LINK_READS) })}
+          data-testid="conversation-unlink"
+        >
+          <Icon icon={X} size="sm" />
+        </Button>
+      ) : null}
     </li>
   );
 }
@@ -60,7 +65,6 @@ export function ConversationLinksCard({ recordId, subAccountId }: { recordId: st
         <span className="flex items-center gap-2">
           <Icon icon={MessagesSquare} size="sm" className="text-text-muted" />
           {t('records.conversations.title')}
-          <Badge tone="neutral">{list.length}</Badge>
         </span>
       }
       data-testid="conversation-links-card"

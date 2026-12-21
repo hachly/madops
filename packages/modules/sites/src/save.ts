@@ -46,6 +46,7 @@ export function checked(files: Files, map?: ProblemMap): Checked {
 
 export interface SaveOptions {
   summary: string;
+  upload?: boolean;
   name?: string;
   restoredFrom?: number;
   map?: ProblemMap;
@@ -53,10 +54,12 @@ export interface SaveOptions {
 }
 
 export async function saveFiles(context: ToolContext, db: ClientBase, place: Place, row: ProjectRow, given: Files, now: string, options: SaveOptions): Promise<ProjectRow> {
-  const files = contentFromPages(await resolveSavedBlocks(db, place, given));
-  checked(files, options.map);
+  const uploaded = row.files['static.upload'] !== undefined;
+  if (uploaded && !options.upload && !options.restoredFrom) refuse([{ path: 'id', message: 'Replace this Site with Upload a site.' }]);
+  const files = uploaded ? given : contentFromPages(await resolveSavedBlocks(db, place, given));
+  if (!uploaded) checked(files, options.map);
   const name = options.name ?? row.name;
-  if (name === row.name && sameValue(files, row.files)) return kept(context, row);
+  if (name === row.name && sameValue(files, row.files)) return options.upload ? row : kept(context, row);
   checkExpected(row, options.expectedVersion);
   const changedPaths = [...new Set([...Object.keys(files), ...Object.keys(row.files)])].filter((path) => files[path] !== row.files[path]).sort();
   const version = row.last_version + 1;

@@ -44,7 +44,7 @@
           "needs": ["wallet.reserve"],
           "given": "Acme's Wallet cannot cover one SMS",
           "when": "they send Ada an SMS",
-          "then": "nothing is sent, and Needs attention says the Wallet is empty, with a way to fund it",
+          "then": "nothing is sent and the message says the Wallet is empty; Needs attention says so, with a way to fund it, to the Owner who can top up, and shows the User nothing about the Wallet",
           "test": "acceptance/conversations/send.spec.ts#conversations.send.ac5"
         },
         {
@@ -1537,7 +1537,7 @@
           "needs": ["wallet.reserve"],
           "given": "Acme's Wallet cannot cover a call block",
           "when": "they call Ada on WhatsApp",
-          "then": "the call does not start, and Needs attention says the Wallet is empty",
+          "then": "the call does not start and says the Wallet is empty; Needs attention says so to the Owner who can top up, and shows the User nothing about the Wallet",
           "test": "acceptance/conversations/whatsapp-calls.spec.ts#conversations.whatsapp.calls.ac6"
         }
       ]

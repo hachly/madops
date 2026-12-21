@@ -265,7 +265,7 @@ describe("the agency view's session, kept in step with session.get", () => {
     const deleted = page.waitForResponse((r) => r.url().startsWith(`${origin}/api/clients/delete`), { timeout: WAIT });
     await page.getByTestId('client-delete-dialog-submit').click();
     expect((await deleted).status(), 'clients.delete').toBe(200);
-    await page.waitForURL(/\/agency\/clients/, { timeout: WAIT });
+    await page.waitForURL(/\/agency\/sub-accounts/, { timeout: WAIT });
     const gone = await until(async () => {
       await page.getByTestId('sub-account-switcher').click({ timeout: 5_000 });
       const listed = await page.getByRole('menuitem', { name }).count();

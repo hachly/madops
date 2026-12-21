@@ -34,7 +34,7 @@ import { isPrincipalKind, type PrincipalKind } from '@mados/shared';
 import { Download, History, KeyRound, MoreHorizontal, Plus, Undo2, UserPlus, Users } from 'lucide-react';
 import { useNavigate, useRouterState } from '@tanstack/react-router';
 import { useEffect, useState, type ComponentType } from 'react';
-import { examplePhone } from '@mados/shared/phone';
+import { displayPhone, examplePhone } from '@mados/shared/phone';
 import { useApi, useSession, useToolQuery } from '../api/api-context.tsx';
 import { useBootSession } from '../api/boot.ts';
 import { deviceRegion } from '../i18n/format.ts';
@@ -128,7 +128,6 @@ function ReachDialog({ user, onClose }: { user: StaffUser | null; onClose: () =>
       onClose={onClose}
       testId="user-reach"
       title={t('team.reachTitle', { name: user?.name ?? '' })}
-      description={t('team.reachDescription')}
       submit={t('wallet.save')}
       disabled={'subAccountIds' in reach && reach.subAccountIds.length === 0}
       fields={['reach']}
@@ -173,7 +172,6 @@ export function NameDialog({ user, onClose }: { user: { id: string; name: string
       onClose={onClose}
       testId="user-name"
       title={t('team.nameTitle', { name: user?.name ?? '' })}
-      description={t('team.nameDescription')}
       submit={t('wallet.save')}
       disabled={!first.trim() && !last.trim()}
       fields={['firstName', 'lastName']}
@@ -222,7 +220,6 @@ export function PhoneDialog({ user, onClose }: { user: { id: string; name: strin
       onClose={onClose}
       testId="user-phone"
       title={t('team.phoneTitle', { name: user?.name ?? '' })}
-      description={t('team.phoneDescription')}
       submit={phone.trim() ? t('wallet.save') : t('team.phoneClear')}
       fields={['phone']}
       onSubmit={async () => {
@@ -306,7 +303,6 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
       onClose={close}
       testId="invite"
       title={t('team.invite')}
-      description={api.accountScope ? t('team.inviteAccount') : t('team.inviteSubAccount')}
       submit={t('team.inviteSubmit')}
       disabled={waitingForQuote || !email.trim() || (api.accountScope && 'subAccountIds' in reach && reach.subAccountIds.length === 0)}
       fields={['email', 'role', 'reach']}
@@ -366,7 +362,7 @@ function InviteDialog({ open, onClose, roles }: { open: boolean; onClose: () => 
 const STAFF_CHANGES: readonly ToolName[] = ['users.invite', 'users.invitations.list', 'users.remove', 'users.role.set', 'users.reach.set'];
 
 export function StaffSection() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const { session } = useSession();
   const { change } = useSettingsChange();
   const [removed, setRemoved] = useState(false);
@@ -387,7 +383,6 @@ export function StaffSection() {
     <SettingsSection data-testid="settings-staff">
       <SectionHeader
         title={t('settings.section.staff')}
-        description={t('settings.section.staff.description')}
         actions={
           can('users.invite') ? (
             <Button variant="primary" onClick={() => setInviting(true)} data-testid="invite-open">
@@ -447,7 +442,7 @@ export function StaffSection() {
                       <TableCell className="text-text-secondary">{u.email}</TableCell>
                       <TableCell>
                         <button type="button" className="rounded-sm text-start hover:underline" onClick={() => setPhoneOf(u)} aria-label={t('team.phoneTitle', { name: u.name })} data-testid={`phone-${u.name}`}>
-                          {u.phone ? <Mono>{format.phone(u.phone)}</Mono> : <span className="text-text-muted">{t('team.addPhone')}</span>}
+                          {u.phone ? <Mono>{displayPhone(u.phone)}</Mono> : <span className="text-text-muted">{t('team.addPhone')}</span>}
                         </button>
                       </TableCell>
                       <TableCell className="w-56">
@@ -499,7 +494,6 @@ export function StaffSection() {
                       <TableCell className="font-medium">
                         <span className="flex min-w-0 items-center gap-2">
                           <Avatar name={inv.email} aria-hidden />
-                          <span className="truncate text-text-muted">{t('team.invitedName')}</span>
                           <Badge>{t('team.invitedBadge')}</Badge>
                         </span>
                       </TableCell>
@@ -548,7 +542,6 @@ export function RolesSection() {
     <SettingsSection data-testid="settings-roles">
       <SectionHeader
         title={t('settings.section.roles')}
-        description={t('settings.section.roles.description')}
         actions={
           <Button variant="primary" onClick={() => open({ seed: null })} disabled={!roles.data} data-testid="role-create-open">
             <Icon icon={Plus} size="sm" />
@@ -651,7 +644,6 @@ export function KeysSection() {
     <SettingsSection data-testid="settings-keys">
       <SectionHeader
         title={t('settings.section.api-keys')}
-        description={t('settings.section.api-keys.description')}
         actions={
           <IfMay tool="keys.create">
             <Button variant="primary" onClick={() => setCreating(true)} data-testid="key-create-open">
@@ -685,7 +677,7 @@ export function KeysSection() {
         <Loaded query={keys}>
           {(data) =>
             data.keys.length === 0 ? (
-              <EmptyState icon={KeyRound} title={t('keys.empty')} description={t('keys.emptyDescription')} />
+              <EmptyState icon={KeyRound} title={t('keys.empty')} />
             ) : (
               <Table data-testid="keys-table">
                 <TableHeader>
@@ -782,9 +774,7 @@ export function KeysSection() {
                   </SelectContent>
                 </Select>
               </FieldRow>
-            ) : (
-              <p className="text-small text-text-muted">{t('keys.masterNote')}</p>
-            )}
+            ) : null}
           </>
         )}
       </FormDialog>
@@ -892,7 +882,7 @@ export function ActivitySection() {
   };
   return (
     <SettingsSection data-testid="settings-activity">
-      <SectionHeader title={t('settings.section.activity')} description={t('settings.section.activity.description')} actions={<ActivityExport />} />
+      <SectionHeader title={t('settings.section.activity')} actions={<ActivityExport />} />
       {record ? (
         <p className="flex items-center gap-2 text-body text-text-secondary" data-testid="activity-one-record">
           {t('activity.oneRecord')}

@@ -166,7 +166,7 @@ export function LostDialog({ opportunity, onClose, setStatus }: { opportunity: O
   return (
     <Dialog open={opportunity !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
       {opportunity ? (
-        <DialogContent title={t('opportunities.lost.title', { name: opportunity.name })} description={t('opportunities.lost.description')} closeLabel={t('shell.close')}>
+        <DialogContent title={t('opportunities.lost.title', { name: opportunity.name })} closeLabel={t('shell.close')}>
           <form
             className="flex flex-col gap-3"
             data-testid="lost-dialog"

@@ -19,6 +19,13 @@ import { CollectorPage, type CollectorStep } from './collector-page.tsx';
 import { COLLECTOR_READS, MAX_BYTES, MAX_SECONDS, type Collector, type CollectorDraft } from './types.ts';
 
 type Pane = 'welcome' | 'questions' | 'attribution' | 'thank-you' | 'look';
+const PANE_WORDS = {
+  'welcome': { name: 'reputation.collector.pane.welcome' },
+  'questions': { name: 'reputation.collector.pane.questions' },
+  'attribution': { name: 'reputation.collector.pane.attribution' },
+  'thank-you': { name: 'reputation.collector.pane.thank-you' },
+  'look': { name: 'reputation.collector.pane.look' },
+} as const satisfies Record<Pane, Record<'name', MessageKey>>;
 const SETUP: readonly Pane[] = ['welcome', 'questions', 'attribution', 'thank-you'];
 const PREVIEW_STEP: Record<Pane, CollectorStep> = { welcome: 'welcome', questions: 'questions', attribution: 'attribution', 'thank-you': 'thank-you', look: 'welcome' };
 const COLOURS = ['background', 'text', 'secondaryText', 'accent', 'buttonText'] as const;
@@ -149,7 +156,7 @@ function Builder({ collector, subAccountId }: { collector: Collector; subAccount
           {pane === 'look' ? <LookPane ui={ui} /> : null}
         </main>
         <aside className="flex min-h-0 min-w-96 flex-1 basis-0 flex-col items-center gap-4 overflow-y-auto bg-chip px-6 py-5 max-lg:min-w-0 max-lg:overflow-visible" aria-label={t('reputation.collector.preview')} data-testid="collector-preview">
-          <h2 className="text-title-sm text-text-muted">{t(`reputation.collector.pane.${pane}` as MessageKey)}</h2>
+          <h2 className="text-title-sm text-text-muted">{t(PANE_WORDS[pane].name)}</h2>
           <div className="flex overflow-hidden rounded-md border border-border-control bg-surface" role="group" aria-label={t('reputation.collector.device')}>
             {(['phone', 'desktop'] as const).map((d) => (
               <button
@@ -249,31 +256,17 @@ function NavButton({ pane, current, onPane }: { pane: Pane; current: Pane; onPan
       className={cn('flex h-9 items-center rounded-md px-4 text-start text-body-medium pointer-coarse:h-control', pane === current ? 'bg-accent-soft text-text-accent' : 'text-text-secondary hover:bg-hover hover:text-text')}
       data-testid={`collector-nav-${pane}`}
     >
-      {t(`reputation.collector.pane.${pane}` as MessageKey)}
+      {t(PANE_WORDS[pane].name)}
     </button>
   );
 }
 
-function PaneHeader({ pane, action }: { pane: Pane; action?: ReactNode }) {
-  const { t } = useApp();
-  return (
-    <header className="flex items-start justify-between gap-3">
-      <div className="flex min-w-0 flex-col gap-0.5">
-        <h1 className="text-title-sm text-text-secondary">{t(`reputation.collector.pane.${pane}.title` as MessageKey)}</h1>
-        <p className="text-body text-text-muted">{t(`reputation.collector.pane.${pane}.description` as MessageKey)}</p>
-      </div>
-      {action}
-    </header>
-  );
-}
-
-function SettingsCard({ title, description, children, testId }: { title?: string; description?: string; children: ReactNode; testId?: string }) {
+function SettingsCard({ title, children, testId }: { title?: string; children: ReactNode; testId?: string }) {
   return (
     <section className="flex flex-col gap-4 rounded-lg border border-border bg-surface p-6 max-md:p-4" {...(testId ? { 'data-testid': testId } : {})}>
       {title ? (
         <div className="flex flex-col gap-0.5 border-b border-border pb-4">
           <h2 className="text-heading text-text-secondary">{title}</h2>
-          {description ? <p className="text-body text-text-muted">{description}</p> : null}
         </div>
       ) : null}
       {children}
@@ -315,7 +308,6 @@ function PictureField({ value, onChange, testId }: { value: string | null; onCha
       >
         {value ? <img src={value} alt="" className="size-avatar-48 rounded-md object-cover" /> : <Icon icon={ImagePlus} className="text-text-muted" />}
         <span className="text-body-medium text-text-accent">{value ? t('reputation.collector.picture.change') : t('reputation.collector.picture.choose')}</span>
-        <span className="text-small text-text-muted">{t('reputation.collector.picture.hint')}</span>
       </button>
       {value ? (
         <Button variant="ghost" size="sm" className="self-start" onClick={() => onChange(null)} data-testid={`${testId}-remove`}>
@@ -343,13 +335,12 @@ function WelcomePane({ ui }: { ui: Ui }) {
   const person = (patch: Partial<CollectorDraft['welcome']['spokesperson']>) => set({ spokesperson: { ...w.spokesperson, ...patch } });
   return (
     <>
-      <PaneHeader pane="welcome" />
-      <SettingsCard title={t('reputation.collector.welcome.publicTitle')}>
-        <Field id="vc-title" label={t('reputation.collector.welcome.publicTitle')} hint={t('reputation.collector.welcome.publicTitleHint')} error={ui.problem('welcome.title')}>
+      <SettingsCard>
+        <Field id="vc-title" label={t('reputation.collector.welcome.publicTitle')} error={ui.problem('welcome.title')}>
           <Input id="vc-title" maxLength={200} value={w.title} onChange={(e) => set({ title: e.target.value })} data-testid="vc-title" />
         </Field>
       </SettingsCard>
-      <SettingsCard title={t('reputation.collector.welcome.spokesperson')} description={t('reputation.collector.welcome.spokespersonDescription')}>
+      <SettingsCard title={t('reputation.collector.welcome.spokesperson')}>
         <Toggle checked={w.spokesperson.enabled} onChange={(enabled) => person({ enabled })} label={t('reputation.collector.enable')} testId="vc-spokesperson" />
         {w.spokesperson.enabled ? (
           <>
@@ -363,7 +354,7 @@ function WelcomePane({ ui }: { ui: Ui }) {
           </>
         ) : null}
       </SettingsCard>
-      <SettingsCard title={t('reputation.collector.welcome.howItWorks')} description={t('reputation.collector.welcome.howItWorksDescription')}>
+      <SettingsCard title={t('reputation.collector.welcome.howItWorks')}>
         <Field id="vc-how-title" label={t('reputation.collector.welcome.howTitle')} error={ui.problem('welcome.howItWorksTitle')}>
           <Input id="vc-how-title" maxLength={200} value={w.howItWorksTitle} onChange={(e) => set({ howItWorksTitle: e.target.value })} data-testid="vc-how-title" />
         </Field>
@@ -371,7 +362,7 @@ function WelcomePane({ ui }: { ui: Ui }) {
           <Textarea id="vc-how-text" rows={3} maxLength={2000} value={w.howItWorks} onChange={(e) => set({ howItWorks: e.target.value })} data-testid="vc-how-text" />
         </Field>
       </SettingsCard>
-      <SettingsCard title={t('reputation.collector.welcome.message')} description={t('reputation.collector.welcome.messageDescription')}>
+      <SettingsCard>
         <Field id="vc-message" label={t('reputation.collector.welcome.message')} error={ui.problem('welcome.message')}>
           <Textarea id="vc-message" rows={4} maxLength={2000} value={w.message} onChange={(e) => set({ message: e.target.value })} data-testid="vc-message" />
         </Field>
@@ -405,15 +396,13 @@ function QuestionsPane({ ui }: { ui: Ui }) {
         newField={(type, all) => ({ key: `q${all.length + 1}`, label: '', type })}
         words={{
           add: t('reputation.collector.questions.add'),
-          empty: t('reputation.collector.questions.label', { n: 1 }),
           type: () => t('reputation.collector.questions.type'),
           untitled: (index) => t('reputation.collector.questions.label', { n: index + 1 }),
         }}
-        lead={<PaneHeader pane="questions" />}
         testIds={{ list: 'vc-questions', add: 'vc-question-add', row: (index) => `vc-question-row-${index}`, label: (index) => `vc-question-${index}`, remove: (index) => `vc-question-remove-${index}` }}
         idPrefix="vc-question"
       />
-      <SettingsCard title={t('reputation.collector.questions.buttons')} description={t('reputation.collector.questions.buttonsDescription')}>
+      <SettingsCard title={t('reputation.collector.questions.buttons')}>
         <Toggle checked={q.hideRecord} disabled={!q.hideRecord && q.hideUpload} onChange={(hideRecord) => set({ hideRecord })} label={t('reputation.collector.questions.hideRecord')} testId="vc-hide-record" />
         <Toggle checked={q.hideUpload} disabled={!q.hideUpload && q.hideRecord} onChange={(hideUpload) => set({ hideUpload })} label={t('reputation.collector.questions.hideUpload')} testId="vc-hide-upload" />
         {ui.problem('questions.hideUpload') ? <p className="text-small text-danger">{ui.problem('questions.hideUpload')}</p> : null}
@@ -428,7 +417,6 @@ function AttributionPane({ ui, collector }: { ui: Ui; collector: Collector }) {
   const set = (patch: Partial<CollectorDraft['attribution']>) => ui.change((d) => ({ ...d, attribution: { ...d.attribution, ...patch } }));
   return (
     <>
-      <PaneHeader pane="attribution" />
       <SettingsCard>
         <Field id="vc-attribution-headline" label={t('reputation.collector.headline')} error={ui.problem('attribution.headline')}>
           <Input id="vc-attribution-headline" maxLength={200} value={a.headline} onChange={(e) => set({ headline: e.target.value })} data-testid="vc-attribution-headline" />
@@ -437,7 +425,7 @@ function AttributionPane({ ui, collector }: { ui: Ui; collector: Collector }) {
           <Textarea id="vc-attribution-message" rows={4} maxLength={2000} value={a.message} onChange={(e) => set({ message: e.target.value })} data-testid="vc-attribution-message" />
         </Field>
       </SettingsCard>
-      <SettingsCard title={t('reputation.collector.attribution.fixed')} description={t('reputation.collector.attribution.fixedDescription')}>
+      <SettingsCard title={t('reputation.collector.attribution.fixed')}>
         <div className="flex flex-col gap-1">
           <span className="text-small-medium text-text-secondary">{t('reputation.collector.attribution.statement')}</span>
           <p className="rounded-md border border-border bg-surface-subtle p-3 text-small text-text-secondary" data-testid="vc-statement">
@@ -461,7 +449,6 @@ function ThankYouPane({ ui }: { ui: Ui }) {
   const set = (patch: Partial<CollectorDraft['thankYou']>) => ui.change((d) => ({ ...d, thankYou: { ...d.thankYou, ...patch } }));
   return (
     <>
-      <PaneHeader pane="thank-you" />
       <SettingsCard>
         <Field id="vc-thanks-headline" label={t('reputation.collector.headline')} error={ui.problem('thankYou.headline')}>
           <Input id="vc-thanks-headline" maxLength={200} value={ty.headline} onChange={(e) => set({ headline: e.target.value })} data-testid="vc-thanks-headline" />
@@ -485,7 +472,6 @@ function LookPane({ ui }: { ui: Ui }) {
   const colour = (key: (typeof COLOURS)[number], value: string) => ui.change((d) => ({ ...d, look: { ...d.look, colours: { ...d.look.colours, [key]: value } } }));
   return (
     <>
-      <PaneHeader pane="look" />
       <SettingsCard title={t('reputation.collector.look.logo')}>
         <PictureField value={look.logo.url} onChange={(url) => logo({ url })} testId="vc-logo" />
         <Toggle checked={look.logo.enabled} onChange={(enabled) => logo({ enabled })} label={t('reputation.collector.enable')} testId="vc-logo-enabled" />

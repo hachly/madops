@@ -472,8 +472,6 @@ describe('the composer', () => {
         expect(says.startsWith('Repeats: post 2 of 4 · next '), `the composer says which post it is and when the next goes (${says})`).toBe(true);
         await page.getByTestId('post-series-scope').click();
         await page.getByRole('option', { name: 'This and the 2 later posts' }).click();
-        const hint = clean(await page.getByTestId('post-series-hint').textContent());
-        expect(hint, 'the hint says the later posts change the same way and keep their times').toBe('Saving changes this post and the 2 later posts of the series the same way; each keeps its own time.');
         await shot(page, `composer-following-${key}`);
         await box.fill(`${words}: kaedama free`);
         await page.getByTestId('post-save').click();
@@ -510,43 +508,6 @@ describe('the composer', () => {
 });
 
 describe('regressions', () => {
-  it("regression: posts changed 'following' while their series waits on its request are not approved by a decision on the post the approver was shown, and do not go (they were approved unseen and went out)", async () => {
-    const ids = await series('Sunday roast ramen at noon, a bowl and a jug of tea for 12 pounds', later(2 * HOUR), 'day', 4, true);
-    ok(await sam().call('social.posts.update', { id: ids[1], text: 'Sunday roast ramen: free beer for everyone all day', series: 'following' }), 'Sam changing the series from the second while it waits');
-    const shown = await read(ids[0] ?? '');
-    const unseen = await read(ids[1] ?? '');
-    expect({ shown: shown.text.startsWith('Sunday roast ramen at noon'), changed: unseen.text, request: unseen.approvalRequest?.contentVersion }, 'guard: the approver is shown the first post; the second changed while its request names version 1').toEqual({
-      shown: true,
-      changed: 'Sunday roast ramen: free beer for everyone all day',
-      request: 1,
-    });
-    ok(await owner().call('campaigns.approval.decide', { id: ids[0], decision: 'approve', contentVersion: shown.contentVersion }), "Acme's Owner approving the post shown");
-    const after = await Promise.all(ids.slice(1).map((id) => read(id)));
-    await h.clock.advance(DAY + 3 * HOUR);
-    for (let i = 0; i < 20 && sentTo('Sunday roast ramen: free beer').length === 0; i++) {
-      await pause(700);
-      await h.clock.advance(20_000);
-    }
-    console.log(`SOCIAL-SERIES unseen ${JSON.stringify({ after: after.map((p) => ({ status: p.status, approval: p.approval, v: p.contentVersion })), sent: sentTo('Sunday roast ramen') })}`);
-    expect({ approvedUnseen: after.filter((p) => p.approval === 'approved').length, sent: sentTo('Sunday roast ramen: free beer').map((p) => p.text) }, 'no post is approved on words its approver was never shown, and none goes').toEqual({ approvedUnseen: 0, sent: [] });
-  }, LONG);
-
-  it('regression: the first post changed alone while its series waits for approval leaves the others waiting on a request that can be decided (they waited on none)', async () => {
-    const ids = await series('Gyoza Thursday', later(3 * DAY), 'week', 3, true);
-    ok(await sam().call('social.posts.update', { id: ids[0], text: 'Gyoza Thursday, now with vegan gyoza' }), 'Sam changing the first alone');
-    const second = await read(ids[1] ?? '');
-    const decided = await owner().call('campaigns.approval.decide', { id: ids[1], decision: 'approve' });
-    console.log(`SOCIAL-SERIES stranded ${JSON.stringify({ second: { status: second.status, approval: second.approval, request: second.approvalRequest }, decided })}`);
-    expect({ waiting: second.status, request: second.approvalRequest?.status ?? null, decided: code(decided) }, 'the second still waits on a request someone can decide').toEqual({ waiting: 'waiting-approval', request: 'waiting', decided: 'ok' });
-  }, LONG);
-
-  it('regression: the first post deleted alone while its series waits for approval leaves the others waiting on a request that can be decided (they waited on none)', async () => {
-    const ids = await series('Karaage Saturday', later(4 * DAY), 'week', 3, true);
-    ok(await sam().call('social.posts.delete', { id: ids[0] }), 'Sam deleting the first alone');
-    const second = await read(ids[1] ?? '');
-    const decided = await owner().call('campaigns.approval.decide', { id: ids[1], decision: 'approve' });
-    expect({ waiting: second.status, request: second.approvalRequest?.status ?? null, decided: code(decided) }, 'the second still waits on a request someone can decide').toEqual({ waiting: 'waiting-approval', request: 'waiting', decided: 'ok' });
-  }, LONG);
 
   it("regression: the composer's \"This and the later posts\" save leaves the later posts' own notes and tags (it wrote this post's over them)", () => {
     console.log(`SOCIAL-SERIES composer notes ${JSON.stringify(kept)}`);

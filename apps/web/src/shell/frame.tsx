@@ -2,10 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { BrandLogo, BrandMark, Button, FramePages, FrameTitle, Icon, Kbd, MenuCollapsed, Sheet, SheetContent, Tooltip, cn } from '@mados/ui';
+import { BrandLogo, BrandMark, Button, FramePages, FrameTitle, Icon, Kbd, MenuCollapsed, Sheet, SheetContent, Tooltip, chosenAccent, cn } from '@mados/ui';
 import { useLocation, useRouter, useRouterState } from '@tanstack/react-router';
 import { ChevronLeft, Search } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type CSSProperties, type ReactNode } from 'react';
 import { useSession } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { useKeyboard } from './keyboard.ts';
@@ -20,6 +20,7 @@ declare module '@tanstack/react-router' {
   interface HistoryState {
     onboardingStep?: string;
     fromOnboardingHelp?: SetupVisit;
+    backTo?: { href: string; label: string };
   }
 }
 
@@ -93,7 +94,7 @@ export function MenuSearch({ onSearch, shortcut, apple }: { onSearch: () => void
         onClick={onSearch}
         aria-keyshortcuts={apple ? 'Meta+K' : 'Control+K'}
         aria-label={t('shell.search.button')}
-        className="flex h-nav-item w-full items-center gap-2 rounded-sm px-2 text-body-medium text-text-secondary transition-colors hover:bg-sidebar-control hover:text-text group-data-collapsed/menu:justify-center group-data-collapsed/menu:px-0"
+        className="flex h-nav-item w-full items-center gap-2 rounded-mark px-2 text-body-medium text-text-secondary transition-colors hover:bg-sidebar-control hover:text-text group-data-collapsed/menu:justify-center group-data-collapsed/menu:px-0"
         data-testid="menu-search"
       >
         <Icon icon={Search} size="sm" className="shrink-0" />
@@ -134,7 +135,12 @@ export interface ShellFrameProps {
 }
 
 export function ShellFrame({ menu, menuTop, menuLabel, topBar, frameTitle = null, framePages = NO_PAGES, panel, children, state, testId }: ShellFrameProps) {
-  const { t } = useApp();
+  const { t, brand } = useApp();
+  const steel = !chosenAccent(brand.colours);
+  useLayoutEffect(() => {
+    document.body.classList.toggle('palette-steel', steel);
+    return () => document.body.classList.remove('palette-steel');
+  }, [steel]);
   const toggleLabel = state.collapsed ? t('shell.menu.expand') : t('shell.menu.collapse');
   const keyboard = useKeyboard();
   useEffect(() => {
@@ -186,13 +192,13 @@ export function ShellFrame({ menu, menuTop, menuLabel, topBar, frameTitle = null
         </Tooltip>
       </aside>
       <Sheet open={state.drawer} onOpenChange={state.setDrawer}>
-        <SheetContent side="start" title={menuLabel} hideHeader closeLabel={t('shell.close')} className="glass group/menu w-sidebar gap-0 border-0 p-0 text-text" data-menu data-testid="menu-drawer">
+        <SheetContent side="start" title={menuLabel} hideHeader closeLabel={t('shell.close')} className="group/menu w-sidebar gap-0 border-0 p-0 text-text" data-menu data-testid="menu-drawer">
           <MenuHead />
           {menuTop}
           {menu}
         </SheetContent>
       </Sheet>
-      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface md:my-2 md:me-2 md:rounded-lg md:border md:border-border">
+      <div className="flex min-w-0 flex-1 flex-col overflow-hidden bg-surface md:my-2 md:me-2 md:rounded-xl md:border md:border-border">
         <div className={cn('contents', keyboard.open && 'max-md:hidden')}>{topBar}</div>
         <main id="main" tabIndex={-1} data-scroll-restoration-id="main" className="min-h-0 flex-1 overflow-y-auto outline-none contain-paint">
           <BackToSetup />

@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { postgresFileStore } from '@mados/records';
-import { createMedia } from '@mados/media';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAEklEQVR4nGP4z8DAwPCfAUIBABvyA/3MQfc+AAAAAElFTkSuQmCC';
 
@@ -22,12 +21,10 @@ async function edited(context: ObjectMakerContext): Promise<string> {
 export default defineHarnessModule({
   name: 'media',
   after: ['records'],
-  compose({ pools, now, records }) {
+  compose({ records }) {
     if (!records) throw new Error('Media composes after Records, whose file links it uses');
-    const media = createMedia({ files: postgresFileStore(pools.migrator), links: records.links, now });
     return {
-      tools: media.tools,
-      undoTargets: media.undoTargets,
+      tools: moduleTools('media'),
       makers: {
         'media.files:file': image,
         'media.files:version': edited,

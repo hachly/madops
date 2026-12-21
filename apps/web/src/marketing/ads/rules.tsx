@@ -57,10 +57,7 @@ export function RulesTab({ set }: AdTabProps) {
   return (
     <section className="flex flex-col" data-testid="ads-rules">
       {all.length > 0 ? (
-        <div className="flex flex-col gap-3 p-4 pb-3 md:flex-row md:items-center md:justify-between">
-          <p className="text-body text-text-muted">{t('ads.rules.line')}</p>
-          {newButton}
-        </div>
+        <div className="flex justify-end p-4 pb-3">{newButton}</div>
       ) : null}
       <div className={all.length > 0 ? 'px-4 pb-4' : 'p-4'}>
         {rules.error && rules.data === undefined ? (
@@ -83,7 +80,6 @@ export function RulesTab({ set }: AdTabProps) {
           <EmptyState
             icon={Gauge}
             title={t('ads.rules.empty')}
-            description={t('ads.rules.emptyLine')}
             action={
               usable.length === 0 && accounts.data !== undefined ? (
                 <Button onClick={() => set({ tab: 'settings' })} data-testid="ads-rules-connect">

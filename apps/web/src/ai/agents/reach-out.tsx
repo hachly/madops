@@ -71,7 +71,7 @@ export function ReachOutSection({ agent }: { agent: LiveAgent }) {
           }
         />
       ) : null}
-      <Field label={t('ai.agent.reachOut.contacts')} htmlFor="reach-contact" hint={t('ai.agent.reachOut.contactsHint')}>
+      <Field label={t('ai.agent.reachOut.contacts')} htmlFor="reach-contact">
         <RecordPicker id="reach-contact" kind={contactKind} label={t('ai.agent.reachOut.add')} value={null} onChange={(id) => id && !contactIds.includes(id) && setContactIds([...contactIds, id])} />
         <ul className="flex flex-col gap-1">
           {contactIds.map((id) => (
@@ -172,7 +172,7 @@ export function CopyDialog({ agent, open, onClose, onCopied }: { agent: LiveAgen
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('ai.agent.copy.title', { name: agent.name })} description={t('ai.agent.copy.description')} closeLabel={t('shell.close')} data-testid="copy-dialog">
+      <DialogContent title={t('ai.agent.copy.title', { name: agent.name })} closeLabel={t('shell.close')} data-testid="copy-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {

@@ -277,10 +277,10 @@ describe('each moved section stays reachable', () => {
     }
   });
 
-  it("Conversations' Snippets tab opens the snippets, and Help articles' menu opens the help centre's setup, by keyboard", async () => {
+  it("Conversations' Snippets tab opens the snippets, and the Tickets menu, which holds Help articles, opens the help centre's setup, by keyboard", async () => {
     const page = await opened(ACME_ADMIN, 'Acme', 'conversations/articles');
     try {
-      await tabByKeyboard(page, 'help-centre-settings', 'help-articles');
+      await tabByKeyboard(page, 'help-centre-settings', 'tickets');
       expect(await landsOn(page, acme('conversations/settings/help-centre'))).toBe(acme('conversations/settings/help-centre'));
       expect(await page.getByTestId('settings-help-centre').waitFor({ state: 'visible', timeout: WAIT }).then(() => true, () => false), 'the help centre setup draws').toBe(true);
       await tabByKeyboard(page, 'conversations-snippets');

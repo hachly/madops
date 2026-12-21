@@ -44,7 +44,6 @@ export function AudiencesPart({ label, accounts }: { label: string; accounts: re
     <PartCard
       icon={Users}
       title={t('ads.settings.audiences.title')}
-      description={t('ads.settings.audiences.description', { network: label })}
       testId="ads-settings-audiences"
       actions={
         <AdIf tool="ad-audiences.create">
@@ -58,7 +57,7 @@ export function AudiencesPart({ label, accounts }: { label: string; accounts: re
       {list.error && list.data === undefined ? (
         <Notice tone="danger" title={t('ads.settings.audiences.readError')} description={list.error.message} />
       ) : list.data === undefined ? null : audiences.length === 0 ? (
-        <EmptyState icon={Users} title={t('ads.settings.audiences.empty')} description={t('ads.settings.audiences.emptyLine')} className="py-12" data-testid="ads-settings-audiences-empty" />
+        <EmptyState icon={Users} title={t('ads.settings.audiences.empty')} className="py-12" data-testid="ads-settings-audiences-empty" />
       ) : (
         <TableBox>
           <Table aria-label={t('ads.settings.audiences.title')}>
@@ -200,7 +199,6 @@ function CreateAudience({ accounts, lists, onClose }: { accounts: readonly AdAcc
     <Dialog open onOpenChange={(o) => (o ? null : onClose())}>
       <DialogContent
         title={step === 'source' ? t('ads.settings.audiences.sourceTitle') : t(`ads.settings.audiences.source.${source ?? 'website'}` as MessageKey)}
-        description={step === 'source' ? t('ads.settings.audiences.sourceLine') : t(`ads.settings.audiences.source.${source ?? 'website'}.line` as MessageKey)}
         closeLabel={t('shell.close')}
         className="max-w-160"
         data-testid="ads-audience-dialog"
@@ -350,9 +348,6 @@ function CreateAudience({ accounts, lists, onClose }: { accounts: readonly AdAcc
                       <Input id="ads-audience-percent" data-testid="ads-audience-percent" className="w-24" type="number" min={1} max={10} value={percent} onChange={(e) => setPercent(Number(e.target.value) || 1)} />
                     </FieldRow>
                   </div>
-                ) : null}
-                {account?.network === 'google-ads' || account?.network === 'meta-ads' ? (
-                  <Notice tone="warning" title={t(account.network === 'google-ads' ? 'ads.settings.audiences.googleMinimum' : 'ads.settings.audiences.metaMinimum')} />
                 ) : null}
                 <p className="text-small text-text-muted">{t('marketing.audiences.privacy')}</p>
               </>

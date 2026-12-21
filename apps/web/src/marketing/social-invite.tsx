@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Icon, Input, Label, Notice } from '@mados/ui';
+import { Button, Icon, Input, Label, Notice } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { ExternalLink } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
@@ -34,7 +34,7 @@ function stoppedBy(error: unknown): Stopped | null {
 type Pending = { kind: 'window'; network: Network; blocked: string | null } | { kind: 'code'; network: Network };
 
 export function SocialInviteScreen() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const { token = '' } = useParams({ strict: false });
   const [client, setClient] = useState<VisitorClient | null>(null);
   const [invite, setInvite] = useState<Invite | null>(null);
@@ -45,7 +45,6 @@ export function SocialInviteScreen() {
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [connected, setConnected] = useState<{ network: string; names: string[] } | null>(null);
   const open = useRef<SignInWindow | null>(null);
 
   useEffect(() => {
@@ -80,10 +79,9 @@ export function SocialInviteScreen() {
     setBusy(true);
     setError(null);
     try {
-      const done = await client.call('social-accounts.invites.connect', { invite: token, network: network.name, code: got.code, ...(got.state === undefined ? {} : { state: got.state }) });
+      await client.call('social-accounts.invites.connect', { invite: token, network: network.name, code: got.code, ...(got.state === undefined ? {} : { state: got.state }) });
       setPending(null);
       setCode('');
-      setConnected({ network: network.label, names: done.accounts.map((a) => a.name) });
       setInvite(await client.call('social-accounts.invites.open', { invite: token }));
     } catch (caught) {
       refused(caught);
@@ -94,7 +92,6 @@ export function SocialInviteScreen() {
 
   const start = (network: Network) => {
     setError(null);
-    setConnected(null);
     open.current?.cancel();
     open.current = null;
     if (approvalOf(network.signInUrl) === null) {
@@ -151,19 +148,14 @@ export function SocialInviteScreen() {
         <>
           <header className="flex flex-col gap-1">
             <h1 className="text-title-md text-text">{t('public.socialInvite.title')}</h1>
-            <p className="text-body text-text" data-testid="social-invite-from">
-              {inv.requesterName ? t('public.socialInvite.askedBy', { name: inv.requesterName }) : t('public.socialInvite.asked')}
-            </p>
-            <p className="text-small text-text-muted" data-testid="social-invite-until">
-              {t('public.socialInvite.sentTo', { email: inv.email, when: format.dateTime(new Date(inv.expiresAt)) })}
-            </p>
+            {inv.requesterName ? (
+              <p className="text-body text-text-muted" data-testid="social-invite-from">
+                {t('public.socialInvite.askedBy', { name: inv.requesterName })}
+              </p>
+            ) : null}
           </header>
-          <p className="text-body text-text-muted">{t('public.socialInvite.howItWorks')}</p>
 
-          <section className="flex flex-col gap-2" aria-labelledby="social-invite-networks-title" data-testid="social-invite-networks">
-            <h2 id="social-invite-networks-title" className="text-body-medium text-text">
-              {t('public.socialInvite.networks')}
-            </h2>
+          <section className="flex flex-col gap-2" data-testid="social-invite-networks">
             {inv.networks.map((n) => (
               <Button key={n.name} variant="secondary" className="justify-between" disabled={busy} onClick={() => disclosure.ask(googleFeatureOf(n.name), () => start(n))} data-testid={`social-invite-network-${n.name}`}>
                 <span className="min-w-0 truncate">
@@ -171,14 +163,6 @@ export function SocialInviteScreen() {
                 </span>
                 <Icon icon={ExternalLink} size="sm" />
               </Button>
-            ))}
-            {inv.comingSoon.map((n) => (
-              <div key={n.name} className="flex min-h-control items-center justify-between gap-2 rounded-md border border-border px-3" data-testid={`social-invite-soon-${n.name}`}>
-                <span className="min-w-0 truncate text-body text-text-muted">
-                  {n.label} · {t(`marketing.accounts.kind.${n.kind}` as MessageKey)}
-                </span>
-                <Badge>{t('marketing.accounts.comingSoon')}</Badge>
-              </div>
             ))}
             {inv.networks.length === 0 ? <p className="text-body text-text-muted">{t('public.socialInvite.noNetworks')}</p> : null}
             {inv.networks.some((n) => n.name === 'youtube') ? (
@@ -225,35 +209,25 @@ export function SocialInviteScreen() {
               </form>
             ) : null}
             {error !== null ? <Notice tone="danger" title={error} data-testid="social-invite-error" /> : null}
-            {connected !== null ? (
-              <Notice
-                tone="success"
-                title={t('public.socialInvite.connected', { network: connected.network, names: connected.names.join(', ') })}
-                description={t('public.socialInvite.more')}
-                data-testid="social-invite-connected"
-              />
-            ) : null}
           </section>
 
-          <section className="flex flex-col gap-2 border-t border-border pt-4" aria-labelledby="social-invite-accounts-title" data-testid="social-invite-accounts">
-            <h2 id="social-invite-accounts-title" className="text-body-medium text-text">
-              {t('public.socialInvite.accounts')}
-            </h2>
-            {inv.accounts.length ? (
+          {inv.accounts.length ? (
+            <section className="flex flex-col gap-2 border-t border-border pt-4" aria-labelledby="social-invite-accounts-title" data-testid="social-invite-accounts">
+              <h2 id="social-invite-accounts-title" className="text-body-medium text-text">
+                {t('public.socialInvite.accounts')}
+              </h2>
               <ul className="flex flex-col">
                 {inv.accounts.map((a) => (
                   <li key={a.id} className="flex items-center gap-2 border-b border-border py-2 last:border-b-0" data-testid={`social-invite-account-${a.name}`}>
                     <span className="min-w-0 flex-1 truncate text-body text-text">
                       {a.name} <span className="text-text-muted">· {a.networkLabel}</span>
                     </span>
-                    <StatusBadge status={a.status} />
+                    {a.status === 'connected' ? null : <StatusBadge status={a.status} />}
                   </li>
                 ))}
               </ul>
-            ) : (
-              <p className="text-body text-text-muted">{t('public.socialInvite.noAccounts')}</p>
-            )}
-          </section>
+            </section>
+          ) : null}
         </>
       ) : null}
       {disclosure.dialog}

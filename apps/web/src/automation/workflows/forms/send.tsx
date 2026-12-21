@@ -62,7 +62,6 @@ function AccountSelect({ channel, value, onChange, readOnly }: { channel: string
         <Notice
           tone="warning"
           title={t('automation.panel.send.noAccount', { channel: name })}
-          description={t('automation.panel.send.noAccountWhy')}
           data-testid="send-no-account"
           action={
             <Button asChild size="sm" variant="secondary">
@@ -85,7 +84,7 @@ function EmailTemplate({ value, onChange, readOnly }: { value: string; onChange:
     ? (list?.cards.find((c) => c.id === value) ?? { id: value, type: 'email', name: named?.name ?? value, description: null, category: null, tags: [], source: 'saved', updatedAt: null, preview: { kind: 'none' } })
     : null;
   return (
-    <Field label={t('automation.panel.send.emailTemplate')} hint={t('automation.panel.send.emailTemplateHint')}>
+    <Field label={t('automation.panel.send.emailTemplate')}>
       {(id) => <TemplateField id={id} type="email" sources={['saved', 'shared-item']} value={card} onChange={onChange} clearable disabled={readOnly} placeholder={t('automation.panel.send.noTemplate')} testId="send-email-template" />}
     </Field>
   );
@@ -125,8 +124,8 @@ function CopyLines({ step, set, readOnly, open }: Pick<FormProps, 'step' | 'set'
   const lines = COPY_LINES.filter((line) => open[line]);
   return (
     <>
-      {lines.map((line, i) => (
-        <Field key={line} label={t(`automation.panel.send.${line}`)} {...(i === lines.length - 1 ? { hint: t('automation.panel.send.copiesHint') } : {})}>
+      {lines.map((line) => (
+        <Field key={line} label={t(line === 'cc' ? 'automation.panel.send.cc' : 'automation.panel.send.bcc')}>
           {(id) => (
             <Input
               id={id}
@@ -156,7 +155,7 @@ function WhatsAppTemplate({ step, set, readOnly }: Pick<FormProps, 'step' | 'set
   const label = t('automation.panel.send.whatsappTemplate');
   return (
     <>
-      <Field label={label} hint={t('automation.panel.send.whatsappTemplateHint')}>
+      <Field label={label}>
         {(id) => (
           <Select
             value={str(step['templateId']) || DEFAULT}
@@ -205,7 +204,7 @@ function MediaFiles({ ids, onChange, readOnly }: { ids: readonly string[]; onCha
   const { t } = useApp();
   const [picking, setPicking] = useState(false);
   return (
-    <Field label={t('automation.panel.send.files')} hint={t('automation.panel.send.filesHint')}>
+    <Field label={t('automation.panel.send.files')}>
       {() => (
         <div className="flex flex-col gap-1" data-testid="send-files">
           {ids.length ? (
@@ -281,7 +280,7 @@ export function SendForm({ step, definition, set, readOnly }: FormProps) {
       </Field>
       {email ? (
         <>
-          <TextField label={t('automation.panel.fromName')} value={str(step['fromName'])} merge={false} {...(defaultName ? { placeholder: defaultName, hint: t('automation.panel.send.defaultFromName', { name: defaultName }) } : {})} readOnly={readOnly} onChange={(fromName, soon) => set({ fromName: fromName === '' ? undefined : fromName }, soon)} />
+          <TextField label={t('automation.panel.fromName')} value={str(step['fromName'])} merge={false} {...(defaultName ? { placeholder: defaultName } : {})} readOnly={readOnly} onChange={(fromName, soon) => set({ fromName: fromName === '' ? undefined : fromName }, soon)} />
           <Field label={t('automation.panel.send.fromEmail')}>
             {(id) => (
               <>
@@ -297,7 +296,6 @@ export function SendForm({ step, definition, set, readOnly }: FormProps) {
             <TextField
               label={t('automation.panel.send.previewText')}
               value={str(step['previewText'])}
-              hint={t('automation.panel.send.previewTextHint')}
               mergeFor="email"
               readOnly={readOnly}
               onChange={(previewText, soon) => set({ previewText: previewText === '' ? undefined : previewText }, soon)}
@@ -310,7 +308,7 @@ export function SendForm({ step, definition, set, readOnly }: FormProps) {
       {whatsapp ? <WhatsAppTemplate step={step} set={set} readOnly={readOnly} /> : null}
       {templated ? null : (
         <>
-          <TextField label={t('automation.panel.message')} value={body} multiline rows={email ? 8 : 4} hint={t('automation.panel.mergeHint')} {...(email ? { mergeFor: 'email' as const } : {})} write="send-write-ai" place={{ kind: email ? 'email-body' : channel === 'sms' ? 'sms' : channel === 'social-comment' ? 'comment-reply' : 'chat' }} readOnly={readOnly} onChange={(next, soon) => set({ body: next }, soon)} />
+          <TextField label={t('automation.panel.message')} value={body} multiline rows={email ? 8 : 4} {...(email ? { mergeFor: 'email' as const } : {})} write="send-write-ai" place={{ kind: email ? 'email-body' : channel === 'sms' ? 'sms' : channel === 'social-comment' ? 'comment-reply' : 'chat' }} readOnly={readOnly} onChange={(next, soon) => set({ body: next }, soon)} />
           <p className="text-caption text-text-muted" data-testid="send-count">
             {t('automation.panel.send.count', { characters: body.length, words: body.trim() === '' ? 0 : body.trim().split(/\s+/).length })}
           </p>

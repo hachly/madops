@@ -51,7 +51,6 @@ export function ConnectedAssistantsSection() {
     <SettingsSection width="form" data-testid="settings-connected-assistants">
       <SectionHeader
         title={t('settings.section.connected-assistants')}
-        description={t('assistants.description')}
         actions={
           <label className="flex items-center gap-2 text-small text-text-secondary">
             <Switch checked={ended} onCheckedChange={setEnded} aria-label={t('assistants.showEnded')} />
@@ -64,7 +63,7 @@ export function ConnectedAssistantsSection() {
           const shown = data.grants.filter((g) => ended || g.status === 'active');
           return shown.length === 0 ? (
             <SettingsCard>
-              <EmptyState icon={Bot} title={t('assistants.empty')} description={t('assistants.emptyDescription')} />
+              <EmptyState icon={Bot} title={t('assistants.empty')} />
             </SettingsCard>
           ) : (
             <ul className="flex flex-col gap-6" data-testid="grants">
@@ -234,10 +233,7 @@ export function SendLimitSection() {
           <>
             <SettingsCard>
               <label className="flex items-center justify-between gap-4 px-6 py-5">
-                <span className="flex flex-col gap-0.5">
-                  <span className="text-body-medium text-text">{api.accountScope ? t('sendLimit.account') : t('sendLimit.subAccount')}</span>
-                  <span className="text-small text-text-muted">{t('sendLimit.hint')}</span>
-                </span>
+                <span className="text-body-medium text-text">{api.accountScope ? t('sendLimit.account') : t('sendLimit.subAccount')}</span>
                 <Switch
                   checked={here(l) === 'on'}
                   data-testid="send-limit-switch"
@@ -260,9 +256,6 @@ export function SendLimitSection() {
             </SettingsCard>
             {error ? <Notice tone="danger" title={t('account.refused')} description={error.message} /> : null}
             {!api.accountScope && l.account === 'on' ? <Notice tone="info" title={t('sendLimit.accountOn')} data-testid="send-limit-account-on" /> : null}
-            <p className="text-small text-text-muted" data-testid="send-limit-effective">
-              {l.effective === 'on' ? t('sendLimit.effectiveOn') : t('sendLimit.effectiveOff')}
-            </p>
           </>
         )}
       </Loaded>

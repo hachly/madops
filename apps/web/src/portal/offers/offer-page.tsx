@@ -78,7 +78,6 @@ function OfferPage({ subAccountId, offerId }: { subAccountId: string; offerId: s
       </div>
       <PageHeader
         title={o?.name ?? t('portal.part.offers')}
-        description={o ? t(o.paid ? 'portal.offer.paid' : 'portal.offer.free') : undefined}
         actions={
           o ? (
             <>
@@ -137,9 +136,7 @@ function ItemsCard({ offer }: { offer: Offer }) {
         </Button>
       }
     >
-      {offer.items.length === 0 ? (
-        <p className="p-3 text-body text-text-muted">{t('portal.offer.noItems')}</p>
-      ) : (
+      {offer.items.length === 0 ? null : (
         <ul className="flex flex-col">
           {offer.items.map((item) => (
             <li key={`${item.kind}-${item.id}`} className="flex items-center gap-2 border-b border-border px-3 py-2 last:border-b-0" data-testid="offer-item">
@@ -207,7 +204,7 @@ function AddItemDialog({ open, offer, onClose }: { open: boolean; offer: Offer; 
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('portal.offer.addItem')} description={t('portal.offer.addItemHint')} closeLabel={t('shell.close')} data-testid="offer-item-dialog">
+      <DialogContent title={t('portal.offer.addItem')} closeLabel={t('shell.close')} data-testid="offer-item-dialog">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
         <FieldRow label={t('portal.offer.itemKind')}>
           <Select
@@ -569,7 +566,6 @@ function HoldersCard({ offer }: { offer: Offer }) {
       }
     >
       {offer.status !== 'published' ? <p className="px-3 pt-3 text-small text-text-muted">{t('portal.offer.grantDraftHint')}</p> : null}
-      {holders.data && holders.data.entitlements.length === 0 ? <p className="p-3 text-body text-text-muted">{t('portal.offer.noHolders')}</p> : null}
       <ul className="flex flex-col">
         <MemberNameRows rows={holders.data?.entitlements ?? []}>{(e, name) => (
           <li key={e.id} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0" data-testid="holder-row">

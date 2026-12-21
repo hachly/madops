@@ -407,7 +407,7 @@ describe('exactly one row of the menu is lit', () => {
 });
 
 describe("the crumb's menus", () => {
-  const AGENCY_WORDS = /Agency report|Agency view|Sub-accounts|Client plans|Snapshots|Reselling|Rebilling/;
+  const AGENCY_WORDS = /Agency report|Agency view|Account scope|Sub-accounts|Client plans|Snapshots|Reselling|Rebilling/;
 
   it("offer a Sub-account's own Admin only places of the menu and the group's modules, never an agency page", async () => {
     const page = await opened(ACME_ADMIN, 'Acme', 'contacts');

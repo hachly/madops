@@ -3,8 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomUUID } from 'node:crypto';
-import { join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
+import { workspaceRoot } from '@mados/db';
 import { textSegments } from '@mados/shared';
 import { Wallet, defaultConfig, type PriceLine } from '@mados/wallet';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -17,9 +18,13 @@ import { established } from './attack-phone.ts';
 type Who = 'Harbor' | 'Juniper' | 'Kestrel';
 const OWNER_OF: Record<Who, string> = { Harbor: 'Owner of Harbor', Juniper: 'Owner of Juniper', Kestrel: 'Owner of Kestrel' };
 
+const { plans: shippedPlans } = JSON.parse(readFileSync(path.join(workspaceRoot(), 'packages', 'modules', 'billing', 'plans.json'), 'utf8')) as {
+  plans: { id: string; founding?: { throughPlace: number; priceMicros: number }[] }[];
+};
 const STUDIO_PRICE = 59_000_000;
 const STUDIO_LAUNCH = 19_000_000;
-const STUDIO_LAST = 39_000_000;
+const LAST = shippedPlans.find((plan) => plan.id === STUDIO)?.founding?.at(-1) ?? { throughPlace: 0, priceMicros: 0 };
+const STUDIO_LAST = LAST.priceMicros;
 const AGENCY_LAUNCH = 99_000_000;
 
 interface Money {
@@ -129,10 +134,10 @@ function declineOnly(h: Harness, nth: number): () => void {
 }
 
 describe("Studio's last founding places", () => {
-  it('three Accounts starting Studio paid at once with two places left: two take places 69 and 70 and pay 39 USD, the third 59 USD, and no place is given past 70', async () => {
+  it('three Accounts starting Studio paid at once with two places left: two take them and pay the last founding price, the third 59 USD, and no place is given past them', async () => {
     await withHarness(async (h) => {
       const all: Who[] = ['Harbor', 'Juniper', 'Kestrel'];
-      await placesTaken(h, 68);
+      await placesTaken(h, LAST.throughPlace - 2);
       await trialUsed(h, ...all);
       const mark = h.fakes.payments.sent.length;
       const outs = await Promise.all(all.map((w) => act(h, w, 'billing.subscription.start', { planId: STUDIO })));
@@ -155,8 +160,8 @@ describe("Studio's last founding places", () => {
       const holders = all.filter((w) => now.held[w]?.left === false);
       expect({ outs: outs.map(said), taken: now.taken, places: Object.values(now.held).map((p) => p.place).sort((a, b) => a - b), holders: holders.length }).toEqual({
         outs: ['ok', 'ok', 'ok'],
-        taken: 70,
-        places: [69, 70],
+        taken: LAST.throughPlace,
+        places: [LAST.throughPlace - 1, LAST.throughPlace],
         holders: 2,
       });
       for (const w of all) {
@@ -174,9 +179,9 @@ describe("Studio's last founding places", () => {
     });
   }, 5 * 60_000);
 
-  it('a paid start and a trial start of Studio at once with one place left: one takes place 70, and each pays by it at start, at the trial end and at the renewal after', async () => {
+  it('a paid start and a trial start of Studio at once with one place left: one takes it, and each pays by it at start, at the trial end and at the renewal after', async () => {
     await withHarness(async (h) => {
-      await placesTaken(h, 69);
+      await placesTaken(h, LAST.throughPlace - 1);
       await trialUsed(h, 'Harbor');
       const mark = h.fakes.payments.sent.length;
       const outs = await Promise.all([act(h, 'Harbor', 'billing.subscription.start', { planId: STUDIO }), act(h, 'Kestrel', 'billing.subscription.start', { planId: STUDIO })]);
@@ -187,7 +192,7 @@ describe("Studio's last founding places", () => {
       const harbor = (await invoicesOf(h, 'Harbor')).filter((i) => planLine(i) !== null).map(planLine).reverse();
       const kestrel = (await invoicesOf(h, 'Kestrel')).filter((i) => planLine(i) !== null).map(planLine).reverse();
       const allCharges = [...(await matched(h, 'Harbor', mark)), ...(await matched(h, 'Kestrel', mark))];
-      expect({ outs: outs.map(said), taken: (await offer(h)).taken, holders: [harborHolds, kestrelHolds].filter(Boolean).length }).toEqual({ outs: ['ok', 'ok'], taken: 70, holders: 1 });
+      expect({ outs: outs.map(said), taken: (await offer(h)).taken, holders: [harborHolds, kestrelHolds].filter(Boolean).length }).toEqual({ outs: ['ok', 'ok'], taken: LAST.throughPlace, holders: 1 });
       expect({ harbor, kestrel }).toEqual({
         harbor: harborHolds ? [STUDIO_LAST, STUDIO_LAST] : [STUDIO_PRICE, STUDIO_PRICE],
         kestrel: kestrelHolds ? [STUDIO_LAST] : [STUDIO_PRICE],
@@ -196,9 +201,9 @@ describe("Studio's last founding places", () => {
     });
   }, 5 * 60_000);
 
-  it("regression: a charge at Studio's place 70 the provider does not answer holds the place while another Account starts, and its retry with the same operation id is charged what its invoice says", async () => {
+  it("regression: a charge at Studio's last place the provider does not answer holds the place while another Account starts, and its retry with the same operation id is charged what its invoice says", async () => {
     await withHarness(async (h) => {
-      await placesTaken(h, 69);
+      await placesTaken(h, LAST.throughPlace - 1);
       await trialUsed(h, 'Harbor', 'Juniper');
       const mark = h.fakes.payments.sent.length;
       const operationId = randomUUID();
@@ -222,7 +227,7 @@ describe("Studio's last founding places", () => {
       const charges = await matched(h, 'Harbor', mark);
       expect({ first: first.ok ? 'ok' : first.error.code, placeAfterFirst: afterFirst.held['Harbor'] ?? null, juniper: said(juniper), juniperPlace: (await offer(h)).held['Juniper'] ?? null }).toEqual({
         first: 'operation_in_progress',
-        placeAfterFirst: { place: 70, left: false },
+        placeAfterFirst: { place: LAST.throughPlace, left: false },
         juniper: 'ok',
         juniperPlace: null,
       });
@@ -518,7 +523,6 @@ describe('starting a Plan again with an invoice still open', () => {
   }, 5 * 60_000);
 });
 
-const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(2_000, 7), Buffer.from([0xff, 0xd9])]);
 
 const TEXTS: Record<string, PriceLine> = {
@@ -559,17 +563,6 @@ describe('a text at 9,500 millionths of a dollar a segment', () => {
     await later(h, 10 * MINUTE);
     return (await usage()).filter((l) => !before.has(l.id)).map((l) => ({ item: l.item, units: l.units, charge: l.charge?.amountMicros ?? Number.NaN }));
   }
-
-  it("phone keeps no figure of its own for a text (the Wallet's book prices it)", async () => {
-    const { PRICES } = (await import(join(ROOT, 'packages/modules/phone/src/common.ts'))) as { PRICES: Record<string, number> };
-    expect([PRICES['smsSegment'], PRICES['mmsMessage']]).toEqual([undefined, undefined]);
-  });
-
-  it("phone's own figure for a minute out (an estimate where no Wallet is composed) is the default book's voice.out price", async () => {
-    const list = (await import(join(ROOT, 'apps/api/src/price-book.ts'))) as { PROVIDER_COSTS: { book: { items: Record<string, PriceLine> } } };
-    const { PRICES } = (await import(join(ROOT, 'packages/modules/phone/src/common.ts'))) as { PRICES: Record<string, number> };
-    expect(BigInt(PRICES['callMinute'] ?? -1)).toBe(list.PROVIDER_COSTS.book.items['voice.out']?.price);
-  });
 
   it("a text of one and of two segments is charged 9,500 a segment, an MMS 23,000 and a text received 9,500; the send's estimate and phone.sms.estimate say the same", async () => {
     const spends = h.registry.get('conversations.send')?.spends;

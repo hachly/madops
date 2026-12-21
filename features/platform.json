@@ -5,7 +5,7 @@
     {
       "id": "platform.settings.search",
       "title": "Find any setting in one searchable Settings area",
-      "behaviour": "Each Sub-account has one Settings area and the Account has another; modules keep no settings of their own. Search finds a setting by its name or by other common names for it, and opens it. Each setting shows whether the Account set it and whether the Sub-account may change it. Users see only the settings their Role lets them view or change.",
+      "behaviour": "Each Sub-account has one Settings area and the Account has another; modules keep no settings of their own. Search finds a setting by its name or by other common names for it, and opens it. A setting the Account locked can't be changed in the Sub-account. Users see only the settings their Role lets them view or change.",
       "tools": ["settings.search", "settings.get"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "acceptance": [
@@ -1161,7 +1161,7 @@
     {
       "id": "platform.notification.inbox",
       "title": "Receive Notifications in the app and by email",
-      "behaviour": "Notifications are news for one User, such as a new message, an assigned Contact, a booking, a Task due or a mention. They arrive in the app's drawer and by email in the User's language and Brand, and by push in the mobile app, as each User chose. They never contain fields the User cannot see, and never ask for a fix. Users mark them read one at a time or all at once.",
+      "behaviour": "Notifications are news for one User, such as a new message, an assigned Contact, a booking, a Task due or a mention, in the app's drawer, by email in the User's language and Brand and by push, as each User chose. They never show fields the User cannot see. Each names what happened and links to it; repeats about the same thing show as one with a count. A Sub-account shows its own and the Account's that apply there. One about what the User no longer sees, or that is gone, is left out; nobody is told of their own action. Users mark them read one at a time or all at once.",
       "tools": ["notifications.list", "notifications.read"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "acceptance": [
@@ -2234,7 +2234,7 @@
           "id": "ac5", "kind": "permission", "as": "Admin role", "needs": ["shared-items.override"],
           "given": "Harbor locked retention for Acme",
           "when": "they change it",
-          "then": "refused; Settings shows the Account set it",
+          "then": "refused; the retention read says the Account set it and locked it",
           "test": "acceptance/platform/privacy.spec.ts#platform.privacy.retention.ac5"
         },
         {
@@ -2786,7 +2786,7 @@
     {
       "id": "platform.settings.cards",
       "title": "Change one thing at a time on Settings' cards",
-      "behaviour": "Each card in a Sub-account's Settings saves only what the person changed there, and opening a section changes nothing. The business hours card offers its save once the week differs and sends the hours alone, which the business hours merge field then says in the same words; a day that closes before it opens is refused and kept to fix. Email's open and click tracking switches each save their own choice and say who set it. The team's Notification defaults show only to those who may change them, each switch naming one kind and channel and each row who set it. Set business hours say who set them.",
+      "behaviour": "Each card in a Sub-account's Settings saves only what the person changed there, and opening a section changes nothing. The business hours card offers its save once the week differs and sends the hours alone, which the business hours merge field then says in the same words; a day that closes before it opens is refused and kept to fix. Email's open and click tracking switches each save their own choice. The team's Notification defaults show only to those who may change them, each switch naming one kind and channel. No switch, row or card says who set it; the setting reads do.",
       "tools": ["settings.business-hours.set", "settings.business-hours.get", "custom-values.list", "tracking.set", "notifications.defaults.set", "settings.get"],
       "surfaces": ["web"],
       "acceptance": [
@@ -2815,7 +2815,7 @@
           "id": "ac4", "kind": "edge", "as": "Admin of Acme", "via": "web",
           "given": "the Account turned click tracking off for its Sub-accounts, and Acme set no tracking of its own",
           "when": "they open 'Email' in Settings on the web",
-          "then": "the 'Open and click tracking' card shows click tracking off, its switch saying under its hint that the Account set it, and opening the section sends nothing",
+          "then": "the 'Open and click tracking' card shows click tracking off, as the Account set it, says nothing of who set it, and opening the section sends nothing",
           "test": "acceptance/platform/settings-cards.spec.ts#platform.settings.cards.ac4"
         },
         {
@@ -2843,49 +2843,49 @@
           "id": "ac8", "kind": "edge", "as": "Admin of Acme", "via": "web",
           "given": "Acme's Settings",
           "when": "they open each section Settings lists on the web, and each setting that now lives in its module (the payments settings, snippets, the help centre and the calendars settings) from its old Settings address",
-          "then": "every section opens with its title, and none sends a change: every request is a read",
+          "then": "every section opens with its title, or with its tab marked when tabs name it, and none sends a change: every request is a read",
           "test": "acceptance/platform/settings-cards.spec.ts#platform.settings.cards.ac8"
         },
         {
           "id": "ac9", "kind": "happy", "as": "Admin of Birch", "via": "web",
           "given": "the Account set open tracking on and click tracking off for its Sub-accounts, and Birch set no tracking of its own",
           "when": "they open 'Email' in Settings on the web and turn 'Count opens' off",
-          "then": "before the save each switch says under its hint that the Account set it, and the card has no line of its own; the save sends open tracking alone, off; then 'Count opens' says it was set here and 'Count link clicks' still says the Account set it, as the tracking read's sources say",
+          "then": "no switch says who set it, before or after the save; the save sends open tracking alone, off; then the tracking read's sources say open tracking is Birch's own and click tracking still follows the Account",
           "test": "acceptance/platform/settings-cards.spec.ts#platform.settings.cards.ac9"
         },
         {
           "id": "ac10", "kind": "edge", "as": "Admin of Birch", "via": "web",
           "given": "the Account made push off by default for 'A Task is due', and Birch set no defaults of its own",
           "when": "they open Notifications in Settings on the web and flip email for 'A new appointment' on the 'Team defaults' card, then email for 'A Task is due'",
-          "then": "at first 'A Task is due' ends with a note that the Account set it, while 'A new appointment' and 'Someone mentions you', on the platform's defaults, show none; after the first flip 'A new appointment' says it was set here; after the second 'A Task is due' still says the Account set it, as its push still follows the Account; 'Someone mentions you' shows nothing throughout",
+          "then": "no row says who set it; each flip names that kind and way alone; after the first flip the read says email for 'A new appointment' is Birch's own; after the second, 'A Task is due' has email of Birch's own beside push that still follows the Account",
           "test": "acceptance/platform/settings-cards.spec.ts#platform.settings.cards.ac10"
         },
         {
           "id": "ac11", "kind": "edge", "as": "Admin of Birch", "via": "web",
           "given": "Birch has no business hours",
           "when": "they open 'Business profile' in Settings on the web, set business hours and save",
-          "then": "before the save the business hours card says nothing of who set them; after it the card says they were set here, as the hours read's source says",
+          "then": "the business hours card says nothing of who set them, before or after the save; after it the hours read says they are Birch's own",
           "test": "acceptance/platform/settings-cards.spec.ts#platform.settings.cards.ac11"
         },
         {
           "id": "ac12", "kind": "edge", "as": "Admin of Birch", "via": "web",
           "given": "Birch's business hours follow Harbor's linked copy, Monday to Friday 9 to 5, unlocked",
           "when": "they open 'Business profile' in Settings on the web, add Saturday and save",
-          "then": "before the save the business hours card says the Account set them, and opening it sends nothing; the save sends the hours alone, Monday to Saturday, 9 to 5; after it the card says they were set here, as the hours read's source says, and the hours read back so",
+          "then": "the business hours card says nothing of who set them, and opening it sends nothing; the save sends the hours alone, Monday to Saturday, 9 to 5; after it the hours read says they are Birch's own, and the hours read back so",
           "test": "acceptance/platform/settings-cards.spec.ts#platform.settings.cards.ac12"
         },
         {
           "id": "ac13", "kind": "permission", "as": "Lee, a User of Birch", "via": "web",
           "given": "Birch's business hours follow Harbor's linked copy, and Lee's Role has every right but manage-settings in Settings",
           "when": "Lee opens 'Business profile' in Settings on the web, adds Saturday and saves",
-          "then": "the save is refused with the permission error, the page says why in plain words, the card still says the Account set them, and the hours stay as Harbor's copy has them",
+          "then": "the save is refused with the permission error, the page says why in plain words, and the hours stay as Harbor's copy has them",
           "test": "acceptance/platform/settings-cards.spec.ts#platform.settings.cards.ac13"
         },
         {
           "id": "ac14", "kind": "permission", "as": "Lee, a User of Birch", "via": "web",
-          "given": "Lee's Role has every right of every module but none in Sub-accounts, so Lee may read Birch's business hours and duplicate rules but not its profile",
+          "given": "Lee's Role has every right of every module but none in Sub-accounts, so Lee may read Birch's business hours but not its profile",
           "when": "Lee opens 'Business profile' in Settings on the web",
-          "then": "the page says once, in plain words, why Lee may not read the profile, and that one refused read never blanks the page: the business hours card and the 'Duplicate Contacts' card each show, standing on their own reads, while the cards that need the profile are hidden; opening it sends nothing",
+          "then": "the page says once, in plain words, why Lee may not read the profile, and that one refused read never blanks the page: the business hours card and the 'Duplicate rules' card, which links to its own Settings page, each show, standing on their own reads, while the cards that need the profile are hidden; opening it sends nothing",
           "test": "acceptance/platform/settings-cards.spec.ts#platform.settings.cards.ac14"
         },
         {
@@ -2913,7 +2913,7 @@
           "id": "ac18", "kind": "edge", "as": "Owner of Harbor", "via": "web",
           "given": "email is on by default for 'Someone mentions you', and Birch set no defaults of its own",
           "when": "they open Notifications in the Account's Settings on the web and turn email off for 'Someone mentions you' on the 'Team defaults' card; then Birch's Admin opens Notifications in Birch's Settings and flips email for a new message",
-          "then": "the Owner's flip sends one change naming that kind and channel alone, at Account scope; in Birch that row then says the Account set it and shows email off; Birch's own flip takes over the new message row alone, which says it was set here, while the mentions row still follows the Account",
+          "then": "the Owner's flip sends one change naming that kind and channel alone, at Account scope; in Birch that row shows email off and no row says who set it; Birch's own flip takes over the new message row alone, while the mentions row still follows the Account, as the read says",
           "test": "acceptance/platform/settings-cards.spec.ts#platform.settings.cards.ac18"
         }
       ]

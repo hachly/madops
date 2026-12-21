@@ -119,7 +119,7 @@ async function notice(page: BrowserPage) {
 
 const ONE = {
   title: 'A social account needs signing in again',
-  description: `The network took back our access to ${named(kitchen)}. Its scheduled posts wait and go out once it is connected again.`,
+  description: `Scheduled posts for ${named(kitchen)} wait until it is connected again`,
 };
 
 describe('the Social Planner names the accounts that need signing in again', () => {
@@ -164,7 +164,7 @@ describe('the Social Planner names the accounts that need signing in again', () 
       const both = await notice(page);
       console.log(`SOCIAL-RECONNECT both ${JSON.stringify(both)}`);
       expect(both?.title, 'the title counts two accounts').toBe('2 social accounts need signing in again');
-      const plural = (names: string) => `The networks took back our access to ${names}. Their scheduled posts wait and go out once each is connected again.`;
+      const plural = (names: string) => `Scheduled posts for ${names} wait until each is connected again`;
       expect([plural(`${named(kitchen)}, ${named(profile)}`), plural(`${named(profile)}, ${named(kitchen)}`)], 'the description names both, each with its network').toContain(both?.description);
       await page.screenshot({ path: join(shotDir(), 'notice-both-dark-desktop.png') }).catch(() => undefined);
     } finally {

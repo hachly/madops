@@ -5,12 +5,12 @@
   "type": "module",
   "license": "AGPL-3.0-only",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./web": "./src/web.ts"
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs .",
-    "test": "vitest run"
+    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs ."
   },
   "dependencies": {
     "@fontsource/dancing-script": "catalog:",
@@ -29,7 +29,6 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "sanitize-html": "catalog:",
-    "sharp": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
@@ -40,7 +39,6 @@
     "@types/react-dom": "catalog:",
     "@types/sanitize-html": "catalog:",
     "eslint": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
+    "typescript": "catalog:"
   }
 }

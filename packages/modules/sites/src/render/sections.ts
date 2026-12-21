@@ -34,6 +34,7 @@ export const ICONS: Readonly<Record<string, string>> = {
 };
 
 export interface SectionLinks {
+  annotate?: boolean | undefined;
   href: (value: unknown) => string | undefined;
   image: (value: unknown) => string | undefined;
 }
@@ -47,26 +48,30 @@ function icon(name: string, key?: string | number): ReactNode {
   return h('svg', { key, viewBox: '0 0 24 24', 'aria-hidden': 'true', className: 'ps-icon', fill: 'none', stroke: 'currentColor', strokeWidth: 1.8, strokeLinecap: 'round', strokeLinejoin: 'round' }, h('path', { d }));
 }
 
-function paragraphs(text: string, className: string): ReactNode[] {
+function field(links: SectionLinks, name: string): Record<string, string> {
+  return links.annotate ? { 'data-ps-field': name } : {};
+}
+
+function paragraphs(text: string, className: string, links: SectionLinks, name: string): ReactNode[] {
   return text
     .split(/\n\s*\n/)
     .map((part) => part.trim())
     .filter(Boolean)
-    .map((part, i) => h('p', { key: i, className }, part));
+    .map((part, i) => h('p', { key: i, className, ...field(links, name) }, part));
 }
 
-function button(links: SectionLinks, text: unknown, href: unknown, ghost = false, key?: string, part: 'button' | 'secondary' = 'button'): ReactNode {
+function button(links: SectionLinks, text: unknown, href: unknown, ghost = false, key?: string, part: 'button' | 'secondary' = 'button', name = part === 'secondary' ? 'secondaryText' : 'buttonText'): ReactNode {
   const label = str(text);
   const to = links.href(href);
   if (label === '' || to === undefined) return null;
-  return h('a', { key, className: `${ghost ? 'ps-btn ps-btn-ghost' : 'ps-btn'} ps-part-${part}`, href: to }, label);
+  return h('a', { key, className: `${ghost ? 'ps-btn ps-btn-ghost' : 'ps-btn'} ps-part-${part}`, href: to, ...field(links, name) }, label);
 }
 
-function heading(level: 1 | 2 | 3, text: string, className: string): ReactNode {
-  return text === '' ? null : h(`h${level}`, { className }, text);
+function heading(level: 1 | 2 | 3, text: string, className: string, links: SectionLinks, name: string): ReactNode {
+  return text === '' ? null : h(`h${level}`, { className, ...field(links, name) }, text);
 }
 
-function intro(p: Record<string, unknown>, center = true): ReactNode {
+function intro(p: Record<string, unknown>, links: SectionLinks, center = true): ReactNode {
   const eyebrow = str(p['eyebrow']);
   const title = str(p['title']);
   const lead = str(p['intro']);
@@ -74,9 +79,9 @@ function intro(p: Record<string, unknown>, center = true): ReactNode {
   return h(
     'div',
     { className: center ? 'ps-intro ps-center' : 'ps-intro' },
-    eyebrow ? h('span', { className: 'ps-eyebrow' }, eyebrow) : null,
-    heading(2, title, 'ps-h2'),
-    lead ? h('p', { className: 'ps-lead' }, lead) : null,
+    eyebrow ? h('span', { className: 'ps-eyebrow', ...field(links, 'eyebrow') }, eyebrow) : null,
+    heading(2, title, 'ps-h2', links, 'title'),
+    lead ? h('p', { className: 'ps-lead', ...field(links, 'intro') }, lead) : null,
   );
 }
 
@@ -90,7 +95,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
       const nav = items(p['links'])
         .map((item, i) => {
           const to = links.href(item['href']);
-          return to === undefined ? null : h('a', { key: i, href: to }, str(item['label']) || to);
+          return to === undefined ? null : h('a', { key: i, href: to, ...field(links, `links/${i}/label`) }, str(item['label']) || to);
         })
         .filter(Boolean);
       return h(
@@ -99,7 +104,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
         h(
           'div',
           { className: 'ps-in' },
-          h('a', { className: 'ps-brand', href: '/' }, logo ? h('img', { src: logo, alt: name || 'Home' }) : null, logo && name === '' ? null : h('span', null, name)),
+          h('a', { className: 'ps-brand', href: '/' }, logo ? h('img', { ...field(links, 'logo'), src: logo, alt: name || 'Home' }) : null, logo && name === '' ? null : h('span', field(links, 'name'), name)),
           nav.length ? h('nav', { className: 'ps-nav', 'aria-label': 'Menu' }, ...nav) : null,
           button(links, p['buttonText'], p['buttonHref']),
           nav.length ? h('details', { className: 'ps-burger' }, h('summary', { 'aria-label': 'Menu' }, h('span', { 'aria-hidden': true }, '\u2630')), h('nav', { className: 'ps-burger-nav', 'aria-label': 'Menu' }, ...nav)) : null,
@@ -112,11 +117,11 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
       const copy = h(
         'div',
         { className: 'ps-hero-copy' },
-        str(p['eyebrow']) ? h('span', { className: 'ps-eyebrow' }, str(p['eyebrow'])) : null,
-        heading(1, str(p['headline']), 'ps-h1'),
-        ...paragraphs(str(p['subheadline']), 'ps-lead'),
+        str(p['eyebrow']) ? h('span', { className: 'ps-eyebrow', ...field(links, 'eyebrow') }, str(p['eyebrow'])) : null,
+        heading(1, str(p['headline']), 'ps-h1', links, 'headline'),
+        ...paragraphs(str(p['subheadline']), 'ps-lead', links, 'subheadline'),
         h('div', { className: 'ps-actions' }, button(links, p['buttonText'], p['buttonHref'], false, 'a'), button(links, p['secondaryText'], p['secondaryHref'], true, 'b', 'secondary')),
-        str(p['note']) ? h('p', { className: 'ps-note' }, str(p['note'])) : null,
+        str(p['note']) ? h('p', { className: 'ps-note', ...field(links, 'note') }, str(p['note'])) : null,
         layout !== 'split' && kids.length ? h('div', { className: 'ps-hero-slot' }, ...kids) : null,
       );
       if (layout === 'cover') {
@@ -126,7 +131,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
           h('div', { className: 'ps-in' }, copy),
         );
       }
-      const side = layout === 'split' ? (kids.length ? h('div', { className: 'ps-hero-slot ps-card' }, ...kids) : img ? h('img', { className: 'ps-hero-img ps-part-image', src: img, alt: str(p['imageAlt']) }) : null) : null;
+      const side = layout === 'split' ? (kids.length ? h('div', { className: 'ps-hero-slot ps-card' }, ...kids) : img ? h('img', { className: 'ps-hero-img ps-part-image', ...field(links, 'image'), src: img, alt: str(p['imageAlt']) }) : null) : null;
       return wrap('section', toneOf(p['tone'], 'light'), [h('div', { className: layout === 'split' && side ? 'ps-hero-grid' : 'ps-hero-solo' }, copy, side)]);
     }
     case 'features': {
@@ -136,25 +141,25 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
           'div',
           { key: i, className: 'ps-card ps-feature' },
           str(item['icon']) ? h('span', { className: 'ps-icon-tile' }, icon(str(item['icon']))) : null,
-          heading(3, str(item['title']), 'ps-h3'),
-          ...paragraphs(str(item['text']), 'ps-muted'),
+          heading(3, str(item['title']), 'ps-h3', links, `items/${i}/title`),
+          ...paragraphs(str(item['text']), 'ps-muted', links, `items/${i}/text`),
         ),
       );
-      return wrap('section', toneOf(p['tone'], 'light'), [intro(p), h('div', { className: `ps-grid ps-cols-${cols}` }, ...cards)]);
+      return wrap('section', toneOf(p['tone'], 'light'), [intro(p, links), h('div', { className: `ps-grid ps-cols-${cols}` }, ...cards)]);
     }
     case 'feature-row': {
       const img = links.image(p['image']);
-      const bullets = items(p['bullets']).map((item, i) => h('li', { key: i }, icon('check'), h('span', null, str(item['text']))));
+      const bullets = items(p['bullets']).map((item, i) => h('li', { key: i }, icon('check'), h('span', field(links, `bullets/${i}/text`), str(item['text']))));
       const copy = h(
         'div',
         { className: 'ps-row-copy' },
-        str(p['eyebrow']) ? h('span', { className: 'ps-eyebrow' }, str(p['eyebrow'])) : null,
-        heading(2, str(p['title']), 'ps-h2'),
-        ...paragraphs(str(p['text']), 'ps-lead'),
+        str(p['eyebrow']) ? h('span', { className: 'ps-eyebrow', ...field(links, 'eyebrow') }, str(p['eyebrow'])) : null,
+        heading(2, str(p['title']), 'ps-h2', links, 'title'),
+        ...paragraphs(str(p['text']), 'ps-lead', links, 'text'),
         bullets.length ? h('ul', { className: 'ps-checks' }, ...bullets) : null,
         h('div', { className: 'ps-actions' }, button(links, p['buttonText'], p['buttonHref'])),
       );
-      const picture = img ? h('img', { className: 'ps-row-img ps-part-image', src: img, alt: str(p['imageAlt']) }) : null;
+      const picture = img ? h('img', { className: 'ps-row-img ps-part-image', ...field(links, 'image'), src: img, alt: str(p['imageAlt']) }) : null;
       return wrap('section', toneOf(p['tone'], 'light'), [h('div', { className: `ps-row${str(p['side']) === 'left' ? ' ps-row-flip' : ''}${picture ? '' : ' ps-row-solo'}` }, copy, picture)]);
     }
     case 'testimonials': {
@@ -163,35 +168,35 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
         return h(
           'figure',
           { key: i, className: 'ps-card ps-quote' },
-          h('blockquote', null, str(item['quote'])),
+          h('blockquote', field(links, `items/${i}/quote`), str(item['quote'])),
           h(
             'figcaption',
             null,
-            avatar ? h('img', { src: avatar, alt: '' }) : h('span', { className: 'ps-initial', 'aria-hidden': 'true' }, str(item['name']).charAt(0) || '·'),
-            h('span', null, h('strong', null, str(item['name'])), str(item['role']) ? h('small', null, str(item['role'])) : null),
+            avatar ? h('img', { ...field(links, `items/${i}/avatar`), src: avatar, alt: '' }) : h('span', { className: 'ps-initial', 'aria-hidden': 'true' }, str(item['name']).charAt(0) || '·'),
+            h('span', null, h('strong', field(links, `items/${i}/name`), str(item['name'])), str(item['role']) ? h('small', field(links, `items/${i}/role`), str(item['role'])) : null),
           ),
         );
       });
-      return wrap('section', toneOf(p['tone'], 'tint'), [intro(p), h('div', { className: 'ps-grid ps-cols-3' }, ...cards)]);
+      return wrap('section', toneOf(p['tone'], 'tint'), [intro(p, links), h('div', { className: 'ps-grid ps-cols-3' }, ...cards)]);
     }
     case 'stats': {
-      const figures = items(p['items']).map((item, i) => h('div', { key: i, className: 'ps-stat' }, h('strong', null, str(item['value'])), h('span', null, str(item['label']))));
-      return wrap('section', toneOf(p['tone'], 'light'), [intro(p), h('div', { className: 'ps-stats' }, ...figures)]);
+      const figures = items(p['items']).map((item, i) => h('div', { key: i, className: 'ps-stat' }, h('strong', field(links, `items/${i}/value`), str(item['value'])), h('span', field(links, `items/${i}/label`), str(item['label']))));
+      return wrap('section', toneOf(p['tone'], 'light'), [intro(p, links), h('div', { className: 'ps-stats' }, ...figures)]);
     }
     case 'logos': {
       const logos = items(p['items']).map((item, i) => {
         const src = links.image(item['src']);
-        return h('div', { key: i, className: 'ps-logo' }, src ? h('img', { src, alt: str(item['name']) }) : h('span', null, str(item['name'])));
+        return h('div', { key: i, className: 'ps-logo' }, src ? h('img', { ...field(links, `items/${i}/src`), src, alt: str(item['name']) }) : h('span', field(links, `items/${i}/name`), str(item['name'])));
       });
-      return wrap('section', toneOf(p['tone'], 'light'), [str(p['title']) ? h('p', { className: 'ps-logos-title' }, str(p['title'])) : null, h('div', { className: 'ps-logos' }, ...logos)], 'ps-slim');
+      return wrap('section', toneOf(p['tone'], 'light'), [str(p['title']) ? h('p', { className: 'ps-logos-title', ...field(links, 'title') }, str(p['title'])) : null, h('div', { className: 'ps-logos' }, ...logos)], 'ps-slim');
     }
     case 'steps': {
-      const steps = items(p['items']).map((item, i) => h('li', { key: i, className: 'ps-step' }, h('span', { className: 'ps-step-n', 'aria-hidden': 'true' }, String(i + 1)), heading(3, str(item['title']), 'ps-h3'), ...paragraphs(str(item['text']), 'ps-muted')));
-      return wrap('section', toneOf(p['tone'], 'light'), [intro(p), h('ol', { className: 'ps-steps' }, ...steps), h('div', { className: 'ps-actions ps-center' }, button(links, p['buttonText'], p['buttonHref']))]);
+      const steps = items(p['items']).map((item, i) => h('li', { key: i, className: 'ps-step' }, h('span', { className: 'ps-step-n', 'aria-hidden': 'true' }, String(i + 1)), heading(3, str(item['title']), 'ps-h3', links, `items/${i}/title`), ...paragraphs(str(item['text']), 'ps-muted', links, `items/${i}/text`)));
+      return wrap('section', toneOf(p['tone'], 'light'), [intro(p, links), h('ol', { className: 'ps-steps' }, ...steps), h('div', { className: 'ps-actions ps-center' }, button(links, p['buttonText'], p['buttonHref']))]);
     }
     case 'faq': {
-      const qa = items(p['items']).map((item, i) => h('details', { key: i, className: 'ps-qa' }, h('summary', null, str(item['question'])), ...paragraphs(str(item['answer']), 'ps-muted')));
-      return wrap('section', toneOf(p['tone'], 'light'), [intro(p), h('div', { className: 'ps-faq-list' }, ...qa)]);
+      const qa = items(p['items']).map((item, i) => h('details', { key: i, className: 'ps-qa' }, h('summary', field(links, `items/${i}/question`), str(item['question'])), ...paragraphs(str(item['answer']), 'ps-muted', links, `items/${i}/answer`)));
+      return wrap('section', toneOf(p['tone'], 'light'), [intro(p, links), h('div', { className: 'ps-faq-list' }, ...qa)]);
     }
     case 'pricing': {
       const plans = items(p['plans']).map((plan, i) => {
@@ -203,15 +208,15 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
         return h(
           'div',
           { key: i, className: featured ? 'ps-card ps-plan ps-plan-featured' : 'ps-card ps-plan' },
-          featured ? h('span', { className: 'ps-badge' }, str(plan['badge'])) : null,
-          heading(3, str(plan['name']), 'ps-h3'),
-          h('p', { className: 'ps-price' }, h('strong', null, str(plan['price'])), str(plan['period']) ? h('span', null, ` ${str(plan['period'])}`) : null),
-          str(plan['description']) ? h('p', { className: 'ps-muted' }, str(plan['description'])) : null,
-          features.length ? h('ul', { className: 'ps-checks' }, ...features.map((f, n) => h('li', { key: n }, icon('check'), h('span', null, f)))) : null,
-          button(links, plan['buttonText'], plan['buttonHref'], !featured),
+          featured ? h('span', { className: 'ps-badge', ...field(links, `plans/${i}/badge`) }, str(plan['badge'])) : null,
+          heading(3, str(plan['name']), 'ps-h3', links, `plans/${i}/name`),
+          h('p', { className: 'ps-price' }, h('strong', field(links, `plans/${i}/price`), str(plan['price'])), str(plan['period']) ? h('span', field(links, `plans/${i}/period`), ` ${str(plan['period'])}`) : null),
+          str(plan['description']) ? h('p', { className: 'ps-muted', ...field(links, `plans/${i}/description`) }, str(plan['description'])) : null,
+          features.length ? h('ul', { className: 'ps-checks' }, ...features.map((f, n) => h('li', { key: n }, icon('check'), h('span', field(links, `plans/${i}/features`), f)))) : null,
+          button(links, plan['buttonText'], plan['buttonHref'], !featured, undefined, 'button', `plans/${i}/buttonText`),
         );
       });
-      return wrap('section', toneOf(p['tone'], 'light'), [intro(p), h('div', { className: `ps-grid ps-cols-${Math.min(3, Math.max(1, plans.length))}` }, ...plans)]);
+      return wrap('section', toneOf(p['tone'], 'light'), [intro(p, links), h('div', { className: `ps-grid ps-cols-${Math.min(3, Math.max(1, plans.length))}` }, ...plans)]);
     }
     case 'guarantee':
       return wrap('section', toneOf(p['tone'], 'light'), [
@@ -219,7 +224,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
           'div',
           { className: 'ps-card ps-guarantee' },
           h('span', { className: 'ps-seal' }, icon('shield'), str(p['badge']) ? h('span', null, str(p['badge'])) : null),
-          h('div', null, heading(2, str(p['title']), 'ps-h3'), ...paragraphs(str(p['text']), 'ps-muted')),
+          h('div', null, heading(2, str(p['title']), 'ps-h3', links, 'title'), ...paragraphs(str(p['text']), 'ps-muted', links, 'text')),
         ),
       ]);
     case 'cta':
@@ -227,10 +232,10 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
         h(
           'div',
           { className: 'ps-cta-box ps-center' },
-          heading(2, str(p['title']), 'ps-h2'),
-          ...paragraphs(str(p['text']), 'ps-lead'),
+          heading(2, str(p['title']), 'ps-h2', links, 'title'),
+          ...paragraphs(str(p['text']), 'ps-lead', links, 'text'),
           h('div', { className: 'ps-actions' }, button(links, p['buttonText'], p['buttonHref'])),
-          str(p['note']) ? h('p', { className: 'ps-note' }, str(p['note'])) : null,
+          str(p['note']) ? h('p', { className: 'ps-note', ...field(links, 'note') }, str(p['note'])) : null,
           kids.length ? h('div', { className: 'ps-hero-slot' }, ...kids) : null,
         ),
       ]);
@@ -238,7 +243,7 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
       const nav = items(p['links'])
         .map((item, i) => {
           const to = links.href(item['href']);
-          return to === undefined ? null : h('a', { key: i, href: to }, str(item['label']) || to);
+          return to === undefined ? null : h('a', { key: i, href: to, ...field(links, `links/${i}/label`) }, str(item['label']) || to);
         })
         .filter(Boolean);
       return h(
@@ -247,9 +252,9 @@ export function renderSection(type: SectionType, p: Record<string, unknown>, kid
         h(
           'div',
           { className: 'ps-in' },
-          h('div', null, h('strong', null, str(p['name'])), ...paragraphs(str(p['text']), 'ps-muted')),
+          h('div', null, h('strong', field(links, 'name'), str(p['name'])), ...paragraphs(str(p['text']), 'ps-muted', links, 'text')),
           nav.length ? h('nav', { 'aria-label': 'Footer' }, ...nav) : null,
-          str(p['note']) ? h('p', { className: 'ps-note' }, str(p['note'])) : null,
+          str(p['note']) ? h('p', { className: 'ps-note', ...field(links, 'note') }, str(p['note'])) : null,
         ),
       );
     }

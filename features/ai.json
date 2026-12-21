@@ -223,8 +223,8 @@
     {
       "id": "ai.draft.text",
       "title": "Draft and rewrite text with AI",
-      "behaviour": "In any text a User writes (a note, an email, a social post, a reply, a page), AI can draft from a short brief or rewrite: shorter, longer, clearer, with spelling fixed, in another tone or another language. The result is a suggestion the User edits or discards, and nothing is saved until they accept it. Drafting reads only what the User can see, keeps merge fields as they are, and is charged as Live AI.",
-      "tools": ["ai.text.draft"],
+      "behaviour": "In any text a User writes (a note, an email, a social post, a reply, a page), AI can draft from a short brief or rewrite: shorter, longer, clearer, with spelling fixed, in another tone or another language. The result is a suggestion the User edits or discards, and nothing is saved until they accept it. A reply answers from what the business knows (details, hours, knowledge bases, free times, prices, the Contact's records), marks gaps for staff and lists its sources. Drafting reads only what the User can see, keeps merge fields as they are, and is charged as Live AI.",
+      "tools": ["ai.text.draft", "ai.replies.ground"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "dependsOn": ["ai.gateway.call"],
       "acceptance": [

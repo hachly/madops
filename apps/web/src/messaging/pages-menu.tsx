@@ -4,12 +4,12 @@
 
 import { Button, Icon, MenuItem, MenuLabel, MenuTrigger, cn } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
-import { BookOpen, Check, ChevronDown, LifeBuoy, MessageSquareQuote, MessagesSquare, MousePointerClick, ListTodo, Phone, Timer, type LucideIcon } from 'lucide-react';
+import { BookOpen, Check, ChevronDown, LifeBuoy, MessageSquareQuote, MessagesSquare, ListTodo, Phone, type LucideIcon } from 'lucide-react';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { UnreadBadge, useTeamChatUnread } from './inbox-rail.tsx';
 
-export type MessagingPage = 'inbox' | 'calls' | 'tickets' | 'articles' | 'snippets' | 'trigger-links' | 'manual-actions' | 'internal-chat' | 'analytics';
+export type MessagingPage = 'inbox' | 'calls' | 'tickets' | 'articles' | 'snippets' | 'manual-actions' | 'internal-chat';
 
 export const MESSAGING_PAGES = [
   { id: 'inbox', to: '/s/$subAccountId/conversations', label: 'messaging.tab.inbox', icon: MessagesSquare },
@@ -19,8 +19,6 @@ export const MESSAGING_PAGES = [
   { id: 'manual-actions', to: '/s/$subAccountId/conversations/manual-actions', label: 'messaging.tab.manualActions', icon: ListTodo },
   { id: 'internal-chat', to: '/s/$subAccountId/conversations/internal-chat', label: 'messaging.tab.internalChat', icon: MessagesSquare },
   { id: 'snippets', to: '/s/$subAccountId/conversations/snippets', label: 'messaging.tab.snippets', icon: MessageSquareQuote },
-  { id: 'trigger-links', to: '/s/$subAccountId/conversations/trigger-links', label: 'messaging.tab.triggerLinks', icon: MousePointerClick },
-  { id: 'analytics', to: '/s/$subAccountId/conversations/analytics', label: 'messaging.tab.analytics', icon: Timer },
 ] as const satisfies readonly { id: MessagingPage; to: string; label: MessageKey; icon: LucideIcon }[];
 
 export function MessagingPageItems({ subAccountId, current, skipInbox = false }: { subAccountId: string; current: MessagingPage | null; skipInbox?: boolean }) {

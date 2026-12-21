@@ -1,0 +1,5 @@
+{
+  "imports": {
+    "@mados/pages": "../../platform/pages/src/format.ts"
+  }
+}

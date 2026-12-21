@@ -447,7 +447,7 @@ const checks: AttackChecks = {
     const breath = page.getByRole('group', { name: /Which comes first\?/ });
     expect.equal([await balance.getByRole('checkbox').count(), await balance.getByRole('radio').count()], [3, 0], 'the several-answer question shows three tick boxes');
     expect.equal([await breath.getByRole('radio').count(), await breath.getByRole('checkbox').count()], [2, 0], 'the one-answer question shows two round choices');
-    expect.ok(await balance.getByText('Tick every right answer.').isVisible(), 'and says to tick every right answer');
+    expect.ok(await balance.getByText('Tick every right answer').isVisible(), 'and says to tick every right answer');
     const submit = page.getByTestId('member-quiz-submit');
     expect.ok(await submit.isDisabled(), 'Submit waits for answers');
     await breath.getByRole('radio', { name: 'Breathe out' }).check();

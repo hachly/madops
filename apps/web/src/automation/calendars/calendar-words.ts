@@ -4,6 +4,7 @@
 
 import { useMemo } from 'react';
 import { useApp } from '../../app-context.tsx';
+import { clockOptions } from '../../i18n/format.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { dateAt, type GridView } from './calendar-layout.ts';
 
@@ -27,7 +28,7 @@ const BUILT_IN = new Set(['held', 'booked', 'confirmed', 'showed', 'no-show', 'c
 export function useCalendarWords(): CalendarWords {
   const { t, prefs, format } = useApp();
   return useMemo(() => {
-    const { locale, hourCycle, timeZone } = prefs;
+    const { dateLocale: locale, hourCycle, timeZone } = prefs;
     const day = (options: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat(locale, { ...options, timeZone: 'UTC' });
     const weekday = day({ weekday: 'short' });
     const dayLong = day({ weekday: 'long', month: 'long', day: 'numeric' });
@@ -35,8 +36,8 @@ export function useCalendarWords(): CalendarWords {
     const week = day({ month: 'short', day: 'numeric', year: 'numeric' });
     const oneDay = day({ weekday: 'long', month: 'long', day: 'numeric', year: 'numeric' });
     const hour = new Intl.DateTimeFormat(locale, hourCycle === 'h12' ? { hour: 'numeric', hourCycle, timeZone: 'UTC' } : { hour: '2-digit', minute: '2-digit', hourCycle, timeZone: 'UTC' });
-    const clock = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', hourCycle, timeZone });
-    const wall = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', hourCycle, timeZone: 'UTC' });
+    const clock = new Intl.DateTimeFormat(locale, { ...clockOptions(hourCycle), timeZone });
+    const wall = new Intl.DateTimeFormat(locale, { ...clockOptions(hourCycle), timeZone: 'UTC' });
     const minute = (m: number) => new Date(Date.UTC(2026, 0, 15, 0, m));
     const bare = (at: string) =>
       clock

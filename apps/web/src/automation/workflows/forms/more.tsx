@@ -7,7 +7,7 @@ import { Plus, Trash2 } from 'lucide-react';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
-import { useCurrency } from '../../../ai/routines/parts.tsx';
+import { useCurrency } from '../../../money/common.tsx';
 import { MoneyInput } from '../../../shared/money-input.tsx';
 import { PeoplePicker, PersonPicker } from '../../../shared/people.tsx';
 import { stepChoiceWords } from '../graph.ts';
@@ -218,7 +218,7 @@ export function InteractiveForm({ step, set, readOnly }: FormProps) {
           </Button>
         ) : null}
       </fieldset>
-      <NumberField label={t('automation.panel.more.waitMinutes')} min={1} value={num(step['waitMinutes'])} readOnly={readOnly} onChange={(waitMinutes) => set({ waitMinutes })} hint={t('automation.panel.more.waitMinutesHint')} />
+      <NumberField label={t('automation.panel.more.waitMinutes')} min={1} value={num(step['waitMinutes'])} readOnly={readOnly} onChange={(waitMinutes) => set({ waitMinutes })} />
     </>
   );
 }
@@ -260,7 +260,7 @@ export function FindCreateForm({ step, set, readOnly }: FormProps) {
   return (
     <>
       <Named label={t('automation.panel.more.recordKind')} value={str(step['recordKind']) || 'contact'} items={kinds} readOnly={readOnly} onChange={(recordKind) => set({ recordKind: recordKind ?? 'contact' }, false)} />
-      <TextField label={t('automation.panel.more.findBy')} value={str(by['field'])} merge={false} hint={t('automation.panel.more.findByHint')} readOnly={readOnly} onChange={(field, soon) => set({ by: { ...by, field } }, soon)} />
+      <TextField label={t('automation.panel.more.findBy')} value={str(by['field'])} merge={false} readOnly={readOnly} onChange={(field, soon) => set({ by: { ...by, field } }, soon)} />
       <TextField label={t('automation.panel.more.findValue')} value={str(by['value'])} readOnly={readOnly} onChange={(value, soon) => set({ by: { ...by, value } }, soon)} />
       <Named label={t('automation.panel.more.linkAs')} value={str(obj(step['link'])['labelId'])} items={labels} none={t('automation.panel.more.noLink')} readOnly={readOnly} onChange={(labelId) => set({ link: labelId ? { labelId } : undefined }, false)} />
     </>
@@ -299,7 +299,7 @@ export function AbTestForm({ step, set, readOnly, onRemoveBranch }: FormProps) {
           </Button>
         ) : null}
       </fieldset>
-      <SwitchRow label={t('automation.panel.more.autoEnd')} hint={t('automation.panel.more.autoEndHint')} checked={step['autoEnd'] === true} disabled={readOnly} onChange={(on) => set({ autoEnd: on }, false)} />
+      <SwitchRow label={t('automation.panel.more.autoEnd')} checked={step['autoEnd'] === true} disabled={readOnly} onChange={(on) => set({ autoEnd: on }, false)} />
     </>
   );
 }
@@ -312,11 +312,14 @@ export function LoopForm({ step, definition, set, readOnly }: FormProps) {
     <>
       <Choice label={t('automation.panel.more.loopBy')} value={over ? 'over' : 'times'} options={['times', 'over'] as const} disabled={readOnly} words={(v) => t(`automation.panel.more.loopBy.${v}` as MessageKey)} onChange={(v) => set(v === 'over' ? { over: '', times: undefined } : { over: undefined, times: 3 }, false)} />
       {over ? (
-        <TextField label={t('automation.panel.more.loopOver')} value={str(step['over'])} hint={t('automation.panel.more.loopOverHint', { item: `{{steps.${step.id}.item}}` })} readOnly={readOnly} onChange={(v, soon) => set({ over: v }, soon)} />
+        <>
+          <TextField label={t('automation.panel.more.loopOver')} value={str(step['over'])} readOnly={readOnly} onChange={(v, soon) => set({ over: v }, soon)} />
+          <Field label={t('automation.output.item')}>{(id) => <Input id={id} readOnly value={`{{steps.${step.id}.item}}`} className="font-mono text-mono-small" data-testid="loop-item" />}</Field>
+        </>
       ) : (
         <NumberField label={t('automation.panel.more.loopTimes')} min={1} value={num(step['times'])} readOnly={readOnly} onChange={(times) => set({ times: times === undefined ? undefined : Math.max(1, times) })} />
       )}
-      <Named label={t('automation.panel.more.loopBody')} value={str(step['body'])} items={others.map((s) => ({ id: s.id, name: stepChoiceWords(definition, others, s.id, t) }))} readOnly={readOnly} onChange={(body) => set({ body: body ?? '' }, false)} hint={t('automation.panel.more.loopBodyHint')} />
+      <Named label={t('automation.panel.more.loopBody')} value={str(step['body'])} items={others.map((s) => ({ id: s.id, name: stepChoiceWords(definition, others, s.id, t) }))} readOnly={readOnly} onChange={(body) => set({ body: body ?? '' }, false)} />
     </>
   );
 }
@@ -358,7 +361,7 @@ export function AiCallForm({ step, set, readOnly }: FormProps) {
 export function PhoneMenuForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
   const to = obj(step['transferTo']);
-  return <TextField label={t('automation.panel.more.menuOption')} value={str(to['option'])} merge={false} hint={t('automation.panel.more.menuOptionHint')} readOnly={readOnly} onChange={(option, soon) => set({ transferTo: { option } }, soon)} />;
+  return <TextField label={t('automation.panel.more.menuOption')} value={str(to['option'])} merge={false} readOnly={readOnly} onChange={(option, soon) => set({ transferTo: { option } }, soon)} />;
 }
 
 export function ChargeForm({ step, set, readOnly }: FormProps) {
@@ -410,7 +413,7 @@ export function ChannelAccessForm({ step, set, readOnly }: FormProps) {
   return (
     <>
       <Choice label={t('automation.panel.assign.action')} value={action} options={['grant', 'revoke'] as const} disabled={readOnly} words={(a) => t(`automation.panel.more.channel.${a}` as MessageKey)} onChange={(action) => set({ action }, false)} />
-      <Named label={t('automation.trigger.option.channelId')} value={str(step['channelId'])} items={channels} {...(action === 'grant' ? { hint: t('automation.panel.more.channelHint') } : {})} readOnly={readOnly} onChange={(channelId) => set({ channelId: channelId ?? '' }, false)} />
+      <Named label={t('automation.trigger.option.channelId')} value={str(step['channelId'])} items={channels} readOnly={readOnly} onChange={(channelId) => set({ channelId: channelId ?? '' }, false)} />
     </>
   );
 }
@@ -439,14 +442,13 @@ function Referrer({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' | 'rea
   const campaignId = str(step['campaignId']);
   const affiliates = useToolQuery('affiliates.list', campaignId ? { programId: campaignId, status: 'active' } : null).data?.affiliates ?? [];
   const value = str(step['affiliateId']);
-  if (value.includes('{{')) return <TextField label={t('automation.panel.more.affiliateId')} value={value} hint={t('automation.panel.more.affiliateIdHint')} readOnly={readOnly} onChange={(affiliateId, soon) => set({ affiliateId }, soon)} />;
+  if (value.includes('{{')) return <TextField label={t('automation.panel.more.affiliateId')} value={value} readOnly={readOnly} onChange={(affiliateId, soon) => set({ affiliateId }, soon)} />;
   return (
     <Named
       label={t('automation.panel.more.affiliateId')}
       value={value}
       items={affiliates.map((a) => ({ id: a.id, name: a.firstName ?? a.coupon ?? a.referralUrl }))}
       readOnly={readOnly}
-      hint={t('automation.panel.more.referrerHint')}
       onChange={(affiliateId) => set({ affiliateId }, false)}
     />
   );
@@ -461,7 +463,7 @@ function AffiliateChanges({ step, set, readOnly }: Pick<FormProps, 'step' | 'set
   return (
     <>
       <Choice label={t('automation.panel.more.affiliateStatus')} value={status} options={AFFILIATE_STATES} disabled={readOnly} words={(v) => t(`automation.panel.more.affiliateStatus.${v}` as MessageKey)} onChange={(v) => set({ status: v === 'keep' ? undefined : v }, false)} />
-      <TextField label={t('automation.panel.more.coupon')} value={str(step['coupon'])} hint={t('automation.panel.more.couponHint')} readOnly={readOnly} onChange={text('coupon')} />
+      <TextField label={t('automation.panel.more.coupon')} value={str(step['coupon'])} readOnly={readOnly} onChange={text('coupon')} />
       <TextField label={t('automation.panel.more.payoutEmail')} value={str(step['payoutEmail'])} readOnly={readOnly} onChange={text('payoutEmail')} />
       {status === 'keep' && !str(step['coupon']) && !str(step['payoutEmail']) ? <p className="text-caption text-danger">{t('automation.panel.more.affiliateNothing')}</p> : null}
     </>
@@ -474,7 +476,7 @@ export function AppActionForm({ step, set, readOnly }: FormProps) {
   return (
     <>
       <Named label={t('automation.trigger.option.appId')} value={str(step['appId'])} items={apps} readOnly={readOnly} onChange={(appId) => set({ appId: appId ?? '' }, false)} />
-      <TextField label={t('automation.panel.more.appAction')} value={str(step['action'])} merge={false} readOnly={readOnly} onChange={(action, soon) => set({ action }, soon)} hint={t('automation.panel.more.appActionHint')} />
+      <TextField label={t('automation.panel.more.appAction')} value={str(step['action'])} merge={false} readOnly={readOnly} onChange={(action, soon) => set({ action }, soon)} />
     </>
   );
 }

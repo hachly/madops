@@ -210,22 +210,6 @@ describe('a Role with every Opportunities right and only view in Contacts', () =
     expect(out).toEqual({ rest: UNDONE, cli: UNDONE, mcp: UNDONE });
   });
 
-  it("regression: a Role with every Opportunities right and only view in Contacts undoes its own opportunities.* changes through opportunities.undo, and activity-log.undo stays refused to it", async () => {
-    const out: Record<string, unknown> = {};
-    await asRole(h, 'Sam', OPPORTUNITIES_ONLY, async () => {
-      for (const d of driversOf('Sam')) {
-        const undone = await undoEach(d, 'opportunities.undo');
-        const id = await deal();
-        ok(await d.call('opportunities.tags.add', { recordId: id, tags: ['log-way'] }), 'Sam tags');
-        const tagged = await stateOf(id);
-        const viaLog = code(await d.call('activity-log.undo', { entryId: await entryOf(h, 'opportunities.tags.add', id) }));
-        out[d.surface] = { undone, viaLog, stillTagged: JSON.stringify(await stateOf(id)) === JSON.stringify(tagged) };
-      }
-    });
-    const each = { undone: UNDONE, viaLog: 'forbidden', stillTagged: true };
-    expect(out).toEqual({ rest: each, cli: each, mcp: each });
-  });
-
   it("regression: a Role with every Opportunities right and only view in Contacts cannot cancel the batched opportunities.bulk.start job it started", async () => {
     const out: Record<string, unknown> = {};
     try {

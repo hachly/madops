@@ -38,7 +38,7 @@ export function OrderPanel({ order, onClose }: { order: OrderRow | null; onClose
               <Badge tone={TONE[o.fulfilment] ?? 'neutral'}>{t(`money.status.${o.fulfilment}` as MessageKey)}</Badge>
               {o.imported ? <Badge tone="neutral">{t('money.orderPanel.imported')}</Badge> : null}
             </div>
-            <DetailList title={t('money.orderPanel.customer')}>
+            <DetailList>
               <DetailRow label={t('money.invoice.contact')}>
                 <ContactName id={o.contactId} />
               </DetailRow>
@@ -89,13 +89,14 @@ export function OrderPanel({ order, onClose }: { order: OrderRow | null; onClose
                 <Total label={t('money.orderPanel.total')} value={money(o.total)} strong />
               </dl>
             </section>
-            <section className="flex flex-col gap-2">
-              <h3 className="text-heading text-text">{t('money.orderPanel.payments')}</h3>
-              {o.paymentIds.length === 0 ? <p className="text-body text-text-muted">{t('money.orderPanel.noPayments')}</p> : null}
-              {o.paymentIds.map((id) => (
-                <PaymentLine key={id} id={id} onRefund={() => setRefunding(id)} />
-              ))}
-            </section>
+            {o.paymentIds.length > 0 ? (
+              <section className="flex flex-col gap-2">
+                <h3 className="text-heading text-text">{t('money.orderPanel.payments')}</h3>
+                {o.paymentIds.map((id) => (
+                  <PaymentLine key={id} id={id} onRefund={() => setRefunding(id)} />
+                ))}
+              </section>
+            ) : null}
             {o.status === 'unpaid' && o.paymentIds.length > 0 ? <ByHand order={o} /> : null}
             {o.fulfilment !== 'fulfilled' && o.status !== 'refunded' ? <Fulfil order={o} /> : null}
           </div>
@@ -174,7 +175,6 @@ function ByHand({ order }: { order: OrderRow }) {
   return (
     <section className="flex flex-col gap-2 border-t border-border pt-4" data-testid="order-by-hand">
       <h3 className="text-heading text-text">{t('money.orderPanel.byHand')}</h3>
-      <p className="text-body text-text-secondary">{t('money.orderPanel.byHandDescription')}</p>
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" onClick={() => setAsking('paid')} data-testid="order-mark-paid">
           {t('money.orderPanel.markPaid')}

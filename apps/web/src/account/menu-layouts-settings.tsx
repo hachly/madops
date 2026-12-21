@@ -75,7 +75,7 @@ export function MenuLayoutsSection() {
             )}
             {data.layouts.length === 0 ? (
               <div className="px-4 py-6">
-                <EmptyState icon={PanelLeft} title={t('menuLayouts.empty')} description={t('menuLayouts.emptyHint')} />
+                <EmptyState icon={PanelLeft} title={t('menuLayouts.empty')} />
               </div>
             ) : null}
             {data.layouts.map((l) =>
@@ -120,7 +120,6 @@ export function MenuLayoutsSection() {
         open={applying !== null}
         onClose={() => setApplying(null)}
         title={t('menuLayouts.applyTitle', { name: applying === 'default' ? t('shell.menu.defaultLayout') : (applying?.name ?? '') })}
-        description={t('menuLayouts.applyHint')}
         submit={t('menuLayouts.apply')}
         disabled={moves.length === 0}
         fields={['subAccountIds']}

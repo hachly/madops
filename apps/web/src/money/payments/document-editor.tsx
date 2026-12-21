@@ -38,7 +38,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type DragEvent } from 'react';
-import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
+import { ReadCache, useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
@@ -57,7 +57,8 @@ import { DocumentDialog, DOCUMENT_READS } from './documents.tsx';
 import { useGivenCurrency } from './commerce-data.ts';
 import { CurrencyWait } from './invoice-preview.tsx';
 import { LinesEditor, linesInput, type LineDraft } from './lines-editor.tsx';
-import { EditorWorldContext, FillableNode, KIND_ICONS, RoleChip, LineItemsNode, MergeChips, MergeFieldNode, PageBreakNode, TotalsNode } from './prose-nodes.tsx';
+import { EditorWorldContext, FillableNode, KIND_ICONS, LineItemsNode, MergeChips, MergeFieldNode, PageBreakNode, TotalsNode } from './prose-nodes.tsx';
+import { RoleChip } from './prose-view.tsx';
 import { chipsToMergeFields, FILL_KINDS, fillableOf, fillablesOf, keptParts, mergeFieldsToChips, newFieldId, proseFromBlocks, proseOf, roleColour, rolesOf, starterProse, withRoles, type FillKind, type ProseNode } from './prose.ts';
 import { blocksIn } from '../common.tsx';
 import type { ScheduleLine } from './types.ts';
@@ -262,21 +263,24 @@ function TemplateEditor({ subAccountId, templateId, saved }: { subAccountId: str
     });
     setBusy(false);
     if (!out) return null;
+    api.cache.seed(ReadCache.key('payments.documents.templates.get', { id: out.id }), out);
     setDirty(false);
     if (!templateId && next) afterFirstSave.set(out.id, next);
     if (!templateId) void navigate({ to: '/s/$subAccountId/payments/documents/templates/$templateId', params: { subAccountId, templateId: out.id }, replace: true });
     return out.id;
   };
 
+  const previewRequest = useRef(0);
   const showPreview = async (contactId: string | null) => {
+    const request = ++previewRequest.current;
     const id = dirty || !templateId ? await save('preview') : templateId;
-    if (!templateId) return;
-    if (!id) return;
+    if (!templateId || !id || request !== previewRequest.current) return;
     setPreview({ pdf: null, contactId, open: true });
     try {
       const out = await api.call('payments.documents.templates.preview', { id, ...(contactId ? { contactId } : {}) });
-      setPreview({ pdf: out.pdfBase64, contactId, open: true });
+      if (request === previewRequest.current) setPreview({ pdf: out.pdfBase64, contactId, open: true });
     } catch (caught) {
+      if (request !== previewRequest.current) return;
       setPreview({ pdf: null, contactId, open: false });
       setError(errorOf(caught));
     }
@@ -326,7 +330,7 @@ function TemplateEditor({ subAccountId, templateId, saved }: { subAccountId: str
           />
           {saved ? <Badge tone="neutral">{t('money.docEditor.version', { version: saved.version })}</Badge> : null}
           <span className="text-small text-text-muted" aria-live="polite">
-            {dirty ? t('money.docEditor.unsaved') : t('money.docEditor.allSaved')}
+            {dirty ? t('money.docEditor.unsaved') : null}
           </span>
           <span className="flex-1" />
           <Button variant="ghost" size="sm" onClick={() => void showPreview(null)} disabled={busy} data-testid="template-preview">
@@ -405,7 +409,6 @@ function TemplateEditor({ subAccountId, templateId, saved }: { subAccountId: str
                         <PaletteItem key={kind} icon={KIND_ICONS[kind]} label={t(`money.docEditor.kind.${kind}` as MessageKey)} content={field(kind)} onAdd={insert} colour={roleColour(roles, fieldsFor)} testId={`add-field-${kind}`} />
                       ))}
                     </div>
-                    <p className="text-caption text-text-muted">{t('money.docEditor.fieldsHint')}</p>
                   </section>
                   <section className="flex flex-col gap-2" aria-labelledby="add-blocks">
                     <h3 id="add-blocks" className="text-small-medium text-text-secondary">
@@ -479,7 +482,6 @@ function TemplateEditor({ subAccountId, templateId, saved }: { subAccountId: str
                       currency={place.currency}
                     />
                   )}
-                  <p className="text-caption text-text-muted">{t('money.docEditor.itemsHint')}</p>
                 </section>
               ) : null}
             </div>
@@ -574,9 +576,7 @@ function TemplateEditor({ subAccountId, templateId, saved }: { subAccountId: str
                   {t('money.docEditor.required')}
                   <Switch checked={state.field.required} onCheckedChange={(required) => setField({ required })} data-testid="field-required" />
                 </label>
-              ) : (
-                <p className="text-caption text-text-muted">{t('money.docEditor.dateHint')}</p>
-              )}
+              ) : null}
               {state.field.kind === 'dropdown' ? (
                 <FieldRow label={t('money.docEditor.options')} htmlFor="field-options">
                   <Textarea
@@ -604,7 +604,10 @@ function TemplateEditor({ subAccountId, templateId, saved }: { subAccountId: str
             chain.run();
           }}
         />
-        <Dialog open={preview.open} onOpenChange={(open) => setPreview({ ...preview, open })}>
+        <Dialog open={preview.open} onOpenChange={(open) => {
+          if (!open) previewRequest.current++;
+          setPreview((now) => ({ ...now, open }));
+        }}>
           <DialogContent title={t('money.template.preview')} closeLabel={t('shell.close')} className="sm:max-w-3xl" data-testid="template-preview-dialog">
             <div className="flex flex-wrap items-end gap-2">
               <div className="min-w-0 flex-1 basis-48">
@@ -617,7 +620,6 @@ function TemplateEditor({ subAccountId, templateId, saved }: { subAccountId: str
         {templateId ? <DocumentDialog open={sending} onClose={() => setSending(false)} templateId={templateId} /> : null}
         <Dialog open={leaving} onOpenChange={setLeaving}>
           <DialogContent title={t('money.docEditor.leaveTitle')} closeLabel={t('shell.close')} className="sm:max-w-md" data-testid="leave-dialog">
-            <p className="text-body text-text-secondary">{t('money.docEditor.leaveHint')}</p>
             <div className="flex justify-end gap-2">
               <Button variant="ghost" onClick={leave} data-testid="leave-discard">
                 {t('money.docEditor.leaveDiscard')}
@@ -774,7 +776,6 @@ function RolesPanel({ roles, counts, onPick, onAdd, onRename }: { roles: readonl
       <h3 id="roles-title" className="text-small-medium text-text-secondary">
         {t('money.docEditor.panel.roles')}
       </h3>
-      <p className="text-caption text-text-muted">{t('money.docEditor.rolesHint')}</p>
       <ul className="flex flex-col gap-1.5" data-testid="roles-list">
         {roles.map((r) => (
           <li key={r} className="flex flex-col gap-1 rounded-md border border-border p-2" data-testid="role-row" data-role={r} data-fields={counts.get(r) ?? 0}>
@@ -827,7 +828,7 @@ function RolesPanel({ roles, counts, onPick, onAdd, onRename }: { roles: readonl
           setAdding('');
         }}
       >
-        <Input aria-label={t('money.docEditor.newRole')} placeholder={t('money.docEditor.newRolePlaceholder')} value={adding} maxLength={60} onChange={(e) => setAdding(e.target.value)} data-testid="role-new" />
+        <Input aria-label={t('money.docEditor.newRole')} value={adding} maxLength={60} onChange={(e) => setAdding(e.target.value)} data-testid="role-new" />
         <Button size="sm" type="submit" data-testid="role-add">
           {t('money.docEditor.addRole')}
         </Button>

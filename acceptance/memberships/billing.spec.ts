@@ -110,7 +110,7 @@ export default {
     const { bob, sub } = await bobMonthly(h, expect, false);
     expect.equal(sub.mayCancel, false, 'his portal shows no cancel');
     const message = refused(expect, await call(bob.d, M.PortalSubscriptionsCancel, { id: sub.id }), 'forbidden', 'Bob trying to cancel');
-    mentions(expect, message, ['contact'], 'the portal shows how to ask Acme instead');
+    mentions(expect, message, ['ask', 'cancel'], 'the portal shows how to ask Acme instead');
     const again = (await done(expect, bob.d, M.PortalInvoicesList, {}, 'Bob opening his billing again')).subscriptions.find((s) => s.id === sub.id);
     expect.equal([again?.status, again?.cancelAtPeriodEnd], [sub.status, false], 'nothing changes');
   },

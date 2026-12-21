@@ -73,7 +73,6 @@ export function EmailBody({ messageId, text, folded = false }: { messageId: stri
       ) : null}
       {!images && hasRemoteImages(html) ? (
         <div className="flex flex-wrap items-center gap-2 text-caption">
-          <span>{t('conversations.email.imagesHeld')}</span>
           <Button size="sm" variant="secondary" onClick={() => setImages(true)} data-testid="email-load-images">
             <Icon icon={Image} size="sm" />
             {t('conversations.email.loadImages')}

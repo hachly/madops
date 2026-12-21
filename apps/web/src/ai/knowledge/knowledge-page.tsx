@@ -96,7 +96,7 @@ function KnowledgeBasePage({ subAccountId, id }: { subAccountId: string; id: str
         </SheetContent>
       </Sheet>
       <Sheet open={tableOf !== null} onOpenChange={(next) => (next ? null : setTableOf(null))}>
-        <SheetContent title={tableOf?.name ?? ''} description={t('ai.kb.table.editHint')} closeLabel={t('shell.close')} className="max-sm:w-full sm:w-180" data-testid="table-editor">
+        <SheetContent title={tableOf?.name ?? ''} closeLabel={t('shell.close')} className="max-sm:w-full sm:w-180" data-testid="table-editor">
           {tableOf?.tableId ? <TableEditor tableId={tableOf.tableId} onDone={() => setTableOf(null)} /> : null}
         </SheetContent>
       </Sheet>
@@ -114,7 +114,7 @@ function SourceRow({ base, source, onPages, onTable }: { base: KnowledgeBase; so
       <div className="flex flex-wrap items-center gap-2">
         <Icon icon={KIND_ICON[source.kind]} size="sm" className="text-text-muted" />
         <span className="min-w-0 flex-1 truncate text-body text-text">{source.kind === 'qa' ? (source.question ?? source.name) : source.name}</span>
-        <Badge tone={STATUS_TONE[source.status]}>{t(`ai.kb.status.${source.status}` as MessageKey)}</Badge>
+        {source.status === 'ready' ? null : <Badge tone={STATUS_TONE[source.status]}>{t(`ai.kb.status.${source.status}` as MessageKey)}</Badge>}
         <Button
           size="icon-sm"
           variant="ghost"
@@ -126,7 +126,6 @@ function SourceRow({ base, source, onPages, onTable }: { base: KnowledgeBase; so
         </Button>
       </div>
       <div className="flex flex-wrap items-center gap-x-3 gap-y-1 ps-6 text-small text-text-muted">
-        <span>{t(`ai.kb.kind.${source.kind}` as MessageKey)}</span>
         {source.kind === 'qa' && source.answer ? <span className="line-clamp-1 min-w-0 flex-1">{source.answer}</span> : null}
         <Mono className="text-mono-meta">{format.dateTime(new Date(source.updatedAt))}</Mono>
         {source.statusDetail ? <span className={source.status === 'failed' ? 'text-danger' : ''}>{source.statusDetail}</span> : null}
@@ -284,7 +283,7 @@ function AddSource({ base }: { base: KnowledgeBase }) {
         ) : null}
         {kind === 'site' ? (
           <>
-            <Field label={t('ai.kb.site.url')} htmlFor="kb-add-url" hint={t('ai.kb.site.urlHint')} error={error?.fieldMessage('url') ?? null}>
+            <Field label={t('ai.kb.site.url')} htmlFor="kb-add-url" error={error?.fieldMessage('url') ?? null}>
               <Input id="kb-add-url" inputMode="url" placeholder={t('ai.kb.site.urlPlaceholder')} className="font-mono text-mono" value={url} onChange={(e) => setUrl(e.target.value)} />
             </Field>
             <div className="flex flex-wrap gap-3">

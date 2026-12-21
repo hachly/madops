@@ -19,7 +19,7 @@ type Context = ReturnType<BrowserPage['context']>;
 type Route = Parameters<Parameters<Context['route']>[1]>[0];
 type Frame = ReturnType<BrowserPage['mainFrame']>;
 
-const EDITOR_DOMAIN = 'editor.mados.localhost';
+const EDITOR_DOMAIN = 'editor.madops.localhost';
 const ATTACK = 'https://attacker.example';
 const METADATA_ADDRESS = '169.254.169.254';
 const PRIVATE_ADDRESS = '10.0.0.7';
@@ -440,7 +440,7 @@ async function routeContext(h: Harness, context: Context, seen: Seen, config: Pr
   await context.addInitScript({
     content: `try { if (location.host !== ${JSON.stringify(appHost ?? '')} && (!location.hostname.endsWith(${JSON.stringify(`.${EDITOR_DOMAIN}`)}) || location.pathname === '/part.html')) { var probeLog = []; Object.defineProperty(window, '__probeHeard', { value: probeLog }); addEventListener('message', function (e) { var d; try { d = JSON.stringify(e.data); } catch (x) { d = String(e.data); } probeLog.push({ origin: e.origin, fromParent: e.source === parent, fromTop: e.source === top, data: String(d).slice(0, 300) }); }, true); } } catch (e) {}`,
   });
-  await context.route(/^https:\/\/[^/]+\.(editor|preview|web)\.mados\.localhost\//, (route) => quietly(() => forward(h, route)));
+  await context.route(/^https:\/\/[^/]+\.(editor|preview|web)\.madops\.localhost\//, (route) => quietly(() => forward(h, route)));
   if (appHost !== null) {
     await context.route(`https://${appHost}/api/**`, (route) =>
       quietly(async () => {
@@ -694,7 +694,7 @@ async function gather(h: Harness, expect: Expect, run: Run, leak = false): Promi
     if (frame === page.mainFrame()) seen.navigations.push({ frame: 'top', url: frame.url() });
     else if (frame.parentFrame() === page.mainFrame()) seen.navigations.push({ frame: 'editor', url: frame.url() });
   });
-  const address = `https://${appHost}${browser.path('Acme', `sites/${site.id}/editor`)}?page=${pageId}`;
+  const address = `https://${appHost}${browser.path('Acme', `sites/${site.id}/editor`)}?page=${pageId}&legacy=1`;
   let editorLoaded = false;
   let previewRan = false;
   const partFrames = { maxHeight: 0, seen: new Set<string>() };

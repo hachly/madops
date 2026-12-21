@@ -35,7 +35,7 @@ export function CardLinkDialog({ open, contactId, subscriptionId, onClose }: { o
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : close())}>
-      <DialogContent title={subscriptionId ? t('money.subscriptionPanel.updateCard') : t('money.contactPay.addCard')} description={subscriptionId ? t('money.subscriptionPanel.updateCardDescription') : t('money.contactPay.addCardDescription')} closeLabel={t('shell.close')} data-testid="card-link-dialog">
+      <DialogContent title={subscriptionId ? t('money.subscriptionPanel.updateCard') : t('money.contactPay.addCard')} {...(subscriptionId ? { description: t('money.subscriptionPanel.updateCardDescription') } : {})} closeLabel={t('shell.close')} data-testid="card-link-dialog">
         <div className="flex flex-col gap-3">
           {url ? (
             <div className="flex items-center gap-2 rounded-md border border-border p-3">

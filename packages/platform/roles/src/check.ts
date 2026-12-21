@@ -316,11 +316,13 @@ export function createPermissionCheck(options: PermissionCheckOptions): Permissi
     return { ...decision, spends: { grantId: grant.id, capMicros: grant.spendingLeftMicros, ...ceiling, ...(forApproval === undefined ? {} : { forApproval }) } };
   }
 
-  async function forUser(request: PermissionRequest): Promise<PermissionDecision> {
+  type Access = Awaited<ReturnType<typeof userAccess>>;
+
+  async function forUser(request: PermissionRequest, prepared?: Access): Promise<PermissionDecision> {
     const { tenant } = request;
     if (tenant.principal.onBehalfOf !== undefined) return refuse('A User acts only for themselves.');
     if (await outOfTheirReach(request, tenant.principal.id)) return outOfReach('Not found.');
-    const access = await userAccess(request, tenant.principal.id);
+    const access = prepared ?? await userAccess(request, tenant.principal.id);
     if (!access.ok) return access.decision;
     return userDecision(request, access.value);
   }
@@ -760,7 +762,19 @@ export function createPermissionCheck(options: PermissionCheckOptions): Permissi
           : request.switchesIn !== undefined
             ? { tenant: { ...request.tenant, subAccountId: request.switchesIn.subAccountId }, module: request.switchesIn.module }
             : null;
-      const off = where !== null && kind !== 'system' && kind !== 'provider' && request.tool.callerOwn !== true ? ((await sources.switches?.off(where.tenant)) ?? []) : [];
+      const switches = where !== null && kind !== 'system' && kind !== 'provider' && request.tool.callerOwn !== true ? sources.switches?.off(where.tenant) : undefined;
+      let off: readonly string[];
+      let prepared: PromiseSettledResult<Access> | undefined;
+      if (switches && request.db && kind === 'user' && request.tenant.principal.onBehalfOf === undefined && request.forAnother !== true &&
+          request.tool.actionClass === 'read' && request.tool.forAgencies !== true && !request.sensitive) {
+        // Switches use a separate pool. Finish both reads before returning the tenant client.
+        const [modules, access] = await Promise.allSettled([switches, userAccess(request, request.tenant.principal.id)]);
+        if (modules.status === 'rejected') throw modules.reason;
+        off = modules.value;
+        prepared = access;
+      } else {
+        off = (await switches) ?? [];
+      }
       if (where !== null && off.includes(where.module)) {
         const { module } = where;
         return refuse(`${module.charAt(0).toUpperCase()}${module.slice(1).replace(/-/g, ' ')} is switched off in this Sub-account. Its Account can switch it back on.`);
@@ -770,16 +784,17 @@ export function createPermissionCheck(options: PermissionCheckOptions): Permissi
         const accountKind = request.db ? await accountKindIn(request.db) : read?.ok ? read.value : null;
         if (accountKind === 'single-business') return refuse(SINGLE_BUSINESS_REFUSAL);
       }
-      const decision = await decide(request, kind);
+      if (prepared?.status === 'rejected') throw prepared.reason;
+      const decision = await decide(request, kind, prepared?.value);
       if (decision.outcome !== 'allow' || off.length === 0) return decision;
       return { ...decision, visibility: { ...(decision.visibility ?? SEES_NOTHING), modulesOff: off } };
     }
   }
 
-  function decide(request: PermissionRequest, kind: PermissionRequest['tenant']['principal']['kind']): Promise<PermissionDecision> | PermissionDecision {
+  function decide(request: PermissionRequest, kind: PermissionRequest['tenant']['principal']['kind'], prepared?: Access): Promise<PermissionDecision> | PermissionDecision {
     switch (kind) {
       case 'user':
-        return forUser(request);
+        return forUser(request, prepared);
       case 'connected-assistant':
       case 'in-app-assistant':
       case 'routine':

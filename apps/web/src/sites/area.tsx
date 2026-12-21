@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { ChartColumn, Code2, Sparkles } from 'lucide-react';
+import { ChartColumn, Code2 } from 'lucide-react';
 import { lazyPart } from '../areas/lazy.ts';
 import type { Area, AreaCommand } from '../areas/types.ts';
 import type { MessageKey } from '../i18n/translator.ts';
@@ -17,12 +17,11 @@ const typeCommands: AreaCommand[] = LIST_TYPES.map((type) => ({
   icon: TYPE_ICONS[type],
 }));
 
-const studioCommand: AreaCommand = { id: 'sites-studio', path: 'sites/studio', label: 'sites.studio.tab', keywords: 'sites.command.studio.keywords', icon: Sparkles };
 
 export const area: Area = {
   settings: [
-    { id: 'external-tracking', group: 'integrations', icon: Code2, needsApi: true, tool: 'sites.tracking.get', component: lazyPart(async () => (await import('./settings/tracking-section.tsx')).ExternalTrackingSection) },
+    { id: 'external-tracking', group: 'integrations', icon: Code2, needsApi: true, tool: 'sites.tracking.settings.get', component: lazyPart(async () => (await import('./settings/tracking-section.tsx')).ExternalTrackingSection) },
     { id: 'site-analytics', group: 'business', icon: ChartColumn, needsApi: true, tool: 'sites.analytics.settings.get', component: lazyPart(async () => (await import('./settings/analytics-section.tsx')).SiteAnalyticsSection) },
   ],
-  commands: [studioCommand, ...typeCommands],
+  commands: typeCommands,
 };

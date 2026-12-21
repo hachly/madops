@@ -655,6 +655,8 @@ export function chatWidgetTools(deps: Deps): AnyTool[] {
     input: z.object({
       id: Id,
       name: z.string().trim().min(1).max(120).optional(),
+      addHost: z.string().max(253).optional(),
+      addProjectId: Id.optional(),
       allowedHosts: z.array(z.string().max(300)).max(50).optional(),
       projectIds: z.array(Id).max(50).optional(),
       preChat: PreChat.optional(),
@@ -682,6 +684,10 @@ export function chatWidgetTools(deps: Deps): AnyTool[] {
       const row = await loadWidget(db, place, input.id, true);
       if (!row || row.state.deletedAt !== null) throw notFound();
       const was = row.state;
+      const hosts = input.addHost !== undefined && was.allowedHosts.length ? hostsOf([...was.allowedHosts, input.addHost]) : undefined;
+      const projects = input.addProjectId ? await checkProjects(db, place, [...was.projectIds, input.addProjectId]) : undefined;
+      if (hosts && hosts.length > 50) refuse([{ path: 'addHost', message: 'A Chat widget allows up to 50 hosts.' }]);
+      if (projects && projects.length > 50) refuse([{ path: 'addProjectId', message: 'A Chat widget allows up to 50 Sites.' }]);
       const agentId = input.agentId !== undefined ? input.agentId : was.agentId;
       let agentMode = input.agentMode ?? was.agentMode;
       if (agentId === null) agentMode = 'off';
@@ -703,6 +709,8 @@ export function chatWidgetTools(deps: Deps): AnyTool[] {
         ...(input.name !== undefined ? { name: input.name } : {}),
         ...(input.allowedHosts !== undefined ? { allowedHosts: hostsOf(input.allowedHosts) } : {}),
         ...(input.projectIds !== undefined ? { projectIds: await checkProjects(db, place, input.projectIds) } : {}),
+        ...(hosts ? { allowedHosts: hosts } : {}),
+        ...(projects ? { projectIds: projects } : {}),
         ...(input.preChat !== undefined ? { preChat: [...new Set(input.preChat)] } : {}),
         ...(input.greeting !== undefined ? { greeting: input.greeting.trim() || null } : {}),
         ...(input.officeHours !== undefined ? { officeHours: input.officeHours } : {}),

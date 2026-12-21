@@ -126,7 +126,7 @@
     {
       "id": "account.client.update",
       "title": "Edit a Sub-account's details",
-      "behaviour": "Account staff with edit in Clients change a Sub-account's name, address, logo, time zone and Brand, and can lock any of these so the Sub-account's own Admins cannot change them, and its phone, website, email and contact name, which are never locked. Sub-account Admins change unlocked ones in their Settings, which show who set each value. Moving a Sub-account to another Brand changes what its Users and Members see from their next page. Changes are logged with before and after values and can be undone.",
+      "behaviour": "Account staff with edit in Clients change a Sub-account's name, address, logo, time zone and Brand, and can lock any of these so the Sub-account's own Admins cannot change them, and its phone, website, email and contact name, which are never locked. Sub-account Admins change unlocked ones in their Settings. Moving a Sub-account to another Brand changes what its Users and Members see from their next page. Changes are logged with before and after values and can be undone.",
       "tools": ["clients.update", "clients.settings.lock"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "dependsOn": ["account.client.create"],
@@ -1335,7 +1335,7 @@
           "id": "ac10", "kind": "happy", "as": "Owner of Harbor", "via": "web",
           "given": "Birch's phone numbers are rebilled at one and a half times",
           "when": "they change the markup to two and a half times on the web and leave the box",
-          "then": "the page sends one change with the new markup, the line's client price follows it, and the line says it follows Birch's own setting",
+          "then": "the page sends one change with the new markup, and the line's client price follows it",
           "test": "acceptance/account/client-rebilling.spec.ts#account.rebilling.set.ac10"
         },
         {
@@ -2002,7 +2002,7 @@
     {
       "id": "account.signup",
       "title": "Sign up for an Account",
-      "behaviour": "On our neutral host a business signs up on one page with a name, its business name, its currency, an email, the Plan and, for a paid Plan's trial, a card from our payment provider's fields (none on the 0 USD Plan). A card given is set up first, then the Account is made through account.create's path with them as Owner, its Plan starts with the card on file, and they are signed in once with no password, a typed email by its emailed link; usage is paid through the Wallet. An email in use makes nothing and is emailed an offer to sign in. Sign-ups and cards are limited per address and per email.",
+      "behaviour": "On our neutral host a business signs up step by step: it proves its email (Google, Microsoft or Apple, or a code we email), keeps the Plan its link names or picks one, adds a card for a paid Plan's trial (none on the 0 USD Plan), then names the Account. It is made through account.create's path with them as Owner, its Plan starts with the card on file, and they land signed in; in one call a typed email signs in by its emailed link. Usage is paid through the Wallet. An email in use makes nothing and is emailed an offer to sign in. Sign-ups, codes and cards are limited per address and per email.",
       "tools": ["accounts.signup.create"],
       "surfaces": ["web", "rest"],
       "dependsOn": ["account.create"],
@@ -2069,6 +2069,61 @@
           "when": "they buy an 11th phone number",
           "then": "refused naming the new-Account limit of 10 numbers for 30 days",
           "test": "acceptance/account/account-signup.spec.ts#account.signup.ac8"
+        }
+      ]
+    },
+    {
+      "id": "account.cloud",
+      "title": "Review Cloud Accounts and setup",
+      "behaviour": "Staff Operators see Account names, Owner emails, billing, Wallet totals, setup and recent User activity. Each read appears in the staff Activity log.",
+      "tools": [
+        "cloud.accounts.list",
+        "cloud.accounts.get",
+        "cloud.stuck.list"
+      ],
+      "surfaces": [
+        "rest",
+        "cli"
+      ],
+      "acceptance": [
+        {
+          "id": "ac1",
+          "kind": "happy",
+          "as": "Operator in our staff realm",
+          "principal": "operator",
+          "given": "Harbor and Juniper",
+          "when": "they list Accounts and open Harbor one Sub-account at a time",
+          "then": "the two Account kinds are distinct and each of Harbor's Sub-accounts appears once",
+          "test": "acceptance/account/cloud.spec.ts#account.cloud.ac1"
+        },
+        {
+          "id": "ac2",
+          "kind": "edge",
+          "as": "Operator in our staff realm",
+          "principal": "operator",
+          "given": "Acme has no Calendar",
+          "when": "they look for a missing Calendar before and after one is created",
+          "then": "the checklist and the overview agree and Acme leaves the results",
+          "test": "acceptance/account/cloud.spec.ts#account.cloud.ac2"
+        },
+        {
+          "id": "ac3",
+          "kind": "permission",
+          "as": "Owner of Harbor",
+          "given": "Harbor has an Owner",
+          "when": "they ask for the overview and the list of missing steps",
+          "then": "all three reads are refused",
+          "test": "acceptance/account/cloud.spec.ts#account.cloud.ac3"
+        },
+        {
+          "id": "ac4",
+          "kind": "failure",
+          "as": "Operator in our staff realm",
+          "principal": "operator",
+          "given": "a page of Accounts filtered by kind",
+          "when": "they reuse its cursor for single businesses",
+          "then": "the cursor is refused",
+          "test": "acceptance/account/cloud.spec.ts#account.cloud.ac4"
         }
       ]
     }

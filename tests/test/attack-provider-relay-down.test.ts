@@ -5,6 +5,7 @@
 import { randomUUID } from 'node:crypto';
 import { RELAY_EVENT_PATH, signRelay } from '@mados/relay';
 import { newId } from '@mados/shared';
+import { operationToken } from '@mados/tools';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { acceptanceTemplate } from '../src/acceptance/index.ts';
 import { twilioSignature } from '../src/fakes-channels.ts';
@@ -433,7 +434,8 @@ describe('an outbound call when the relay misbehaves', () => {
     const again = await start(eve.phone, operationId);
     const asks = h.fakes.relay.calls.slice(at).filter((c) => c.seam === 'phone.carrier' && c.method === 'call');
     expect({ again: again.ok ? 'ok' : said(again), placed: placed(eve.phone).length, ran: asks.filter((c) => c.ran).length }, relayed(at, /^phone\.carrier$/).join(', ')).toEqual({ again: 'ok', placed: 1, ran: 1 });
-    expect(new Set(asks.map((c) => c.id))).toEqual(new Set([`phone.carrier:call:operation:${operationId}:${ACME_MAIN}:${eve.phone}`]));
+    const token = operationToken(await h.tenant(USER, 'Acme'), operationId);
+    expect(new Set(asks.map((c) => c.id))).toEqual(new Set([`phone.carrier:call:operation:${token}:${ACME_MAIN}:${eve.phone}`]));
     for (const c of placed(eve.phone)) await h.fakes.voice.hangup(c.id).catch(() => undefined);
   }, 300_000);
 

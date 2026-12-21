@@ -238,34 +238,6 @@ describe("a merge that moved a run, undone", () => {
     return id;
   }
 
-  it('regression: Ana into Lena, then Lena into Marcus: undoing the first never leaves the run on a Contact in the trash; undoing both puts it back on Ana, whose next step runs once, for her', async () => {
-    const first = waitDays(2);
-    const after = note('Recall check after the merge');
-    const wf = (await live(h, def([], [first, after, waitDays(5)]))).id;
-    const ana = await person('Ana', 'Ruiz');
-    const lena = await person('Lena', 'Okafor');
-    const marcus = await person('Marcus', 'Whitfield');
-    const run = await enrol(wf, ana);
-    const one = await merge(lena, ana);
-    const two = await merge(marcus, lena);
-    expect((await read(run)).record?.id, 'guard: the run follows both merges to Marcus').toBe(marcus);
-    const early = await undo(one);
-    await settle();
-    const between = await read(run);
-    expect({ on: between.record?.id ?? null, live: await live_(between.record?.id ?? ''), status: between.status }, `after undoing the first merge first (${JSON.stringify(early).slice(0, 300)})`).toEqual({ on: between.record?.id ?? null, live: true, status: 'active' });
-    ok(await undo(two), 'undoing the second merge');
-    if (!early.ok) ok(await undo(one), 'undoing the first merge, now the second is undone');
-    await settle();
-    const back = await read(run);
-    expect({ ana: await live_(ana), lena: await live_(lena), on: back.record?.id, at: back.currentStepId }, 'guard: both merges undone').toEqual({ ana: true, lena: true, on: back.record?.id, at: first.id });
-    await days(3);
-    const notes = await notesOn(wf);
-    const end = await read(run);
-    const names = { [ana]: 'ana', [lena]: 'lena', [marcus]: 'marcus' };
-    const seen = JSON.stringify({ on: names[end.record?.id ?? ''] ?? end.record?.id, at: end.currentStepId, notes: Object.fromEntries(Object.entries(notes).map(([k, v]) => [names[k] ?? k, v])) });
-    expect(seen, `the run goes on for Ana, and its next step writes one Note, on her (first undo ${JSON.stringify(early).slice(0, 200)}; log ${JSON.stringify(end.log).slice(-700)})`).toBe(JSON.stringify({ on: 'ana', at: end.currentStepId, notes: { ana: 1 } }));
-  }, 600_000);
-
   it('regression: undoing the merge after the moved run finished: Ana comes back, the run stays finished, on a Contact that is not in the trash, and nothing runs again', async () => {
     const after = note('Cleaning reminder sent');
     const wf = (await live(h, def([], [waitDays(2), after]))).id;

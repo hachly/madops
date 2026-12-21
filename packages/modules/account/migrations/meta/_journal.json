@@ -519,6 +519,13 @@
       "when": 1797840030000,
       "tag": "0074_operator_paid_accounts",
       "breakpoints": false
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1797902200000,
+      "tag": "0075_cloud_overview",
+      "breakpoints": false
     }
   ]
 }

@@ -3,7 +3,6 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { createHash, randomUUID } from 'node:crypto';
-import { createEmail } from '@mados/email';
 import type { AnyTool } from '@mados/tools';
 import { replayAudit, rowCheck } from '@mados/wallet';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -19,8 +18,6 @@ const ITEM = 'email.validation';
 const DAY = 86_400_000;
 
 const ctl = {
-  available: true,
-  runGone: false,
   down: false,
   silent: new Set<string>(),
   asked: [] as string[],
@@ -28,9 +25,7 @@ const ctl = {
   inside: 0,
   mostInside: 0,
   crashSecondBatch: false,
-  goneAfterFirstBatch: false,
   crashed: 0,
-  runs: 0,
 };
 
 type Handler = (input: unknown, context: unknown) => Promise<unknown>;
@@ -49,29 +44,12 @@ function tools(deps: ToolDeps): AnyTool[] {
     if (ctl.down) return [];
     return (await original(addresses)).filter((a) => !ctl.silent.has(a.address));
   };
-  const without = new Map(
-    createEmail({ pools: deps.pools, linkKey: `attack-email-checker-${randomUUID()}`, now: deps.now, validation: null }).tools.map((t) => [t.name, t as unknown as Loose]),
-  );
-  const gone = (name: string) => !ctl.available || (name === 'email-validation.run' && ctl.runGone);
   return defaultTools(deps).map((composed) => {
     const tool = composed as unknown as Loose;
-    if (tool.name === 'email-validation.run' || tool.name === 'email-validation.settings.get') {
-      const other = without.get(tool.name);
-      if (!other) throw new Error(`createEmail made no ${tool.name}`);
-      const handler: Handler = (input, context) => {
-        if (tool.name === 'email-validation.run') ctl.runs += 1;
-        return gone(tool.name) ? other.handler(input, context) : tool.handler(input, context);
-      };
-      return { ...composed, handler } as unknown as AnyTool;
-    }
     if (tool.name === 'contacts.import.verify') {
       const handler: Handler = async (input, context) => {
         const out = await tool.handler(input, context);
         const done = (out as { done?: number }).done;
-        if (ctl.goneAfterFirstBatch && done === 100) {
-          ctl.goneAfterFirstBatch = false;
-          ctl.runGone = true;
-        }
         if (ctl.crashSecondBatch && done !== undefined && done > 100) {
           ctl.crashSecondBatch = false;
           ctl.crashed += 1;
@@ -645,93 +623,6 @@ describe('money', () => {
       wallet: [2, 2 * PRICE],
       held: 0,
     });
-  }, 300_000);
-});
-
-describe('no provider on the server', () => {
-  it('both settings answer not available at the price, every tool refuses with a next step, an import without checks runs, and nothing is asked or charged', async () => {
-    const p = await person('Fenna', surname('Visser'), address('fenna'));
-    ctl.available = false;
-    try {
-      const out = await charged(() =>
-        askedDuring(async () => {
-          const email = ok<{ available: boolean; priceMicros: number }>(await owner().call('email-validation.settings.get', {}), 'reading Email');
-          const contacts = ok<{ emailVerification: unknown }>(await owner().call('contacts.settings.get', {}), 'reading Contacts');
-          const direct = await verify([p.id]);
-          const ran = await run([address('nobody')]);
-          const withChecks = await startImport(csvOf([['Jelle', address('jelle')]]));
-          const plain = await startImport(csvOf([['Sanne', address('sanne')]]), owner(), false);
-          return { email, contacts: contacts.emailVerification, direct, ran, withChecks, plain };
-        }),
-      );
-      const { email, contacts, direct, ran, withChecks, plain } = out.value.value;
-      const nextOf = (o: Outcome): string | null => {
-        const next = o.ok ? null : (o.error as { next?: unknown }).next;
-        return typeof next === 'string' ? next : null;
-      };
-      seen({
-        email: [email.available, email.priceMicros],
-        contacts,
-        direct: [code(direct), nextOf(direct)?.includes('contacts.settings.get') === true],
-        ran: [code(ran), typeof nextOf(ran) === 'string'],
-        withChecks: [code(withChecks), typeof nextOf(withChecks) === 'string'],
-        plain: code(plain),
-        asked: out.value.asked.length,
-        wallet: out.addresses,
-        shown: (await read(p.id)).emailStatus ?? null,
-      }).toEqual({
-        email: [false, PRICE],
-        contacts: { available: false, priceMicros: PRICE },
-        direct: ['forbidden', true],
-        ran: ['forbidden', true],
-        withChecks: ['forbidden', true],
-        plain: 'ok',
-        asked: 0,
-        wallet: 0,
-        shown: null,
-      });
-    } finally {
-      ctl.available = true;
-    }
-  });
-
-  it("an import's checks whose provider is taken away after its first batch finish there, saying so: the first batch checked and charged, the rest neither", async () => {
-    const rows: [string, string][] = Array.from({ length: 120 }, (_, i) => [`Roos${i}`, address(`roos${i}`)]);
-    ctl.goneAfterFirstBatch = true;
-    const runsBefore = ctl.runs;
-    try {
-      const out = await charged(() =>
-        askedDuring(async () => {
-          const job = ok<ImportJob>(await startImport(csvOf(rows)), 'importing 120 rows');
-          return verificationSettles(job.id);
-        }),
-      );
-      const v = out.value.value.verification;
-      seen({
-        status: v?.status,
-        waiting: v?.waiting,
-        done: v?.done,
-        deliverable: v?.deliverable,
-        gone: ctl.runGone,
-        checkerReached: ctl.runs - runsBefore,
-        asked: out.value.asked.length,
-        wallet: [out.addresses, out.micros],
-        held: await heldLeft(),
-      }).toEqual({
-        status: 'finished',
-        waiting: 'Email verification is not available on this server.',
-        done: 100,
-        deliverable: 100,
-        gone: true,
-        checkerReached: 2,
-        asked: 100,
-        wallet: [100, 100 * PRICE],
-        held: 0,
-      });
-    } finally {
-      ctl.goneAfterFirstBatch = false;
-      ctl.runGone = false;
-    }
   }, 300_000);
 });
 

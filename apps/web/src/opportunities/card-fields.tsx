@@ -73,7 +73,7 @@ export function CardFieldsDialog({ open, chosen, fields, onClose }: { open: bool
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
-      <DialogContent title={t('opportunities.cardFields.title')} description={t('opportunities.cardFields.description')} closeLabel={t('shell.close')} data-testid="card-fields-dialog">
+      <DialogContent title={t('opportunities.cardFields.title')} closeLabel={t('shell.close')} data-testid="card-fields-dialog">
         <ul className="flex flex-col gap-1" aria-label={t('opportunities.cardFields.title')}>
           {offered.map((ref) => {
             const key = ref.field.key;

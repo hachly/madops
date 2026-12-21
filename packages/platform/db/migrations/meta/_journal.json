@@ -519,6 +519,27 @@
       "when": 1796501600000,
       "tag": "0073_a_move_leaves_removed_staff_removed",
       "breakpoints": false
+    },
+    {
+      "idx": 74,
+      "version": "7",
+      "when": 1798600800500,
+      "tag": "0074_field_total",
+      "breakpoints": false
+    },
+    {
+      "idx": 75,
+      "version": "7",
+      "when": 1798600801500,
+      "tag": "0075_cloud_operator",
+      "breakpoints": false
+    },
+    {
+      "idx": 76,
+      "version": "7",
+      "when": 1798600801600,
+      "tag": "0076_staff_mcp",
+      "breakpoints": false
     }
   ]
 }

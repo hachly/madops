@@ -116,8 +116,7 @@ export default {
         await page.goto(browser.path('Acme', 'settings/send-windows'));
         const card = page.locator('[data-testid="send-window"][data-purpose="marketing"]');
         await card.waitFor({ state: 'visible', timeout: 20_000 });
-        mentions(expect, await card.innerText(), ['agency'], 'the window shows it was set by the agency');
-        expect.equal([await card.getByTestId('send-window-opens').isDisabled(), await card.getByTestId('send-window-closes').isDisabled()], [true, true], 'and its times cannot be changed there');
+        expect.equal([await card.getByTestId('send-window-opens').isDisabled(), await card.getByTestId('send-window-closes').isDisabled()], [true, true], 'its times cannot be changed there');
       },
       OWNER,
       null,

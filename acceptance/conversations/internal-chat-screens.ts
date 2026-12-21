@@ -58,7 +58,7 @@ async function emptyList(h: Harness, expect: Expect): Promise<void> {
     expect.ok(await visible(list), 'with its list of chats');
     await poll(async () => ((await list.innerText()).trim() !== '' ? true : null), 'the list read', 10_000);
     const words = (await list.innerText()).trim();
-    expect.equal(words, 'No chats yet. Start one with a teammate.', `the empty list speaks of chats with teammates: '${words}'`);
+    expect.equal(words, 'No chats yet', `the empty list says there are no chats: '${words}'`);
   } finally {
     await closing(page);
   }

@@ -8,8 +8,8 @@ import { CalendarCheck } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { clockOptions } from '../../i18n/format.ts';
 import { visitorForLink, type VisitorClient } from '../../api/visitor.ts';
-import { hourCycleOf } from '../../i18n/format.ts';
 
 interface DetailsView {
   business: string;
@@ -57,7 +57,7 @@ function BookingDetails({ id, token }: { id: string; token: string }) {
     if (business) document.title = business;
   }, [business]);
 
-  const when = view ? new Intl.DateTimeFormat(prefs.locale, { timeZone: view.timeZone, weekday: 'long', day: 'numeric', month: 'long', hour: 'numeric', minute: '2-digit', hourCycle: hourCycleOf(view.country) ?? prefs.hourCycle, timeZoneName: 'short' }).format(new Date(view.start)) : '';
+  const when = view ? new Intl.DateTimeFormat(prefs.dateLocale, { timeZone: view.timeZone, weekday: 'long', day: 'numeric', month: 'long', ...clockOptions(prefs.hourCycle), timeZoneName: 'short' }).format(new Date(view.start)) : '';
 
   const save = async () => {
     if (!client) return;

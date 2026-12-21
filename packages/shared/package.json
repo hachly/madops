@@ -4,6 +4,7 @@
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
+  "sideEffects": ["./src/zod-jitless.ts"],
   "exports": {
     ".": "./src/index.ts",
     "./brand-look": "./src/brand-look.ts",
@@ -15,6 +16,7 @@
     "./money-text": "./src/money-text.ts",
     "./phone": "./src/phone.ts",
     "./sip-carriers": "./src/sip-carriers.ts",
+    "./native": "./src/native.ts",
     "./network": "./src/network.ts",
     "./turnstile-widget": "./src/turnstile-widget.ts",
     "./templates": "./src/templates.ts",

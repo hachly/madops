@@ -98,8 +98,7 @@ describe("a closed Account's Owner, signing in fresh", () => {
       await notice.waitFor({ state: 'visible', timeout: WAIT });
       const text = await notice.innerText();
       expect(text).toContain('closed');
-      expect(text).toContain(purge.toLocaleString('en-GB', { month: 'short', timeZone: 'Europe/London' }));
-      expect(text).toContain(String(purge.getUTCFullYear()));
+      expect(text).toContain(purge.toLocaleDateString('en-GB', { timeZone: 'Europe/London' }));
       expect(await page.getByTestId('close-reopen').count(), 'Reopen in the notice').toBe(1);
       expect(await page.getByTestId('close-export').count(), 'the export card').toBe(1);
       expect(await words(page, 4_000)).not.toContain('for agency staff');

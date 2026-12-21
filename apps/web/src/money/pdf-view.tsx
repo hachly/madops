@@ -7,6 +7,7 @@ import type * as PdfJs from 'pdfjs-dist';
 import workerUrl from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import { useEffect, useRef, useState } from 'react';
 import { useApp } from '../app-context.tsx';
+import { recoverImport } from '../shell/stale-build.tsx';
 
 let pdfjs: Promise<typeof PdfJs> | null = null;
 function loadPdfjs(): Promise<typeof PdfJs> {
@@ -39,6 +40,7 @@ export function PdfView({ base64, label }: { base64: string; label: string }) {
         target.replaceChildren();
         for (let n = 1; n <= doc.numPages; n++) {
           const page = await doc.getPage(n);
+          if (stopped) return;
           const viewport = page.getViewport({ scale: 1.5 });
           const canvas = document.createElement('canvas');
           canvas.width = Math.floor(viewport.width);
@@ -51,8 +53,10 @@ export function PdfView({ base64, label }: { base64: string; label: string }) {
           if (stopped) return;
         }
         setState('ready');
-      } catch {
-        if (!stopped) setState('error');
+      } catch (error) {
+        if (stopped) return;
+        recoverImport(error);
+        setState('error');
       }
     })();
     return () => {

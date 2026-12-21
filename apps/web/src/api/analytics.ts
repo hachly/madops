@@ -5,6 +5,7 @@
 export interface EventProps {
   'sign-up.viewed': { plan: string; cycle: 'monthly' | 'yearly' };
   'sign-up.social-chosen': { provider: 'google' | 'microsoft' | 'apple' };
+  'sign-up.step': { step: 'identity' | 'code' | 'in-use' | 'plan' | 'card' | 'name'; plan: string };
   'sign-up.card-entered': { plan: string };
   'sign-up.account-created': { plan: string; cycle: 'monthly' | 'yearly'; trial: boolean };
   'sign-up.failed': { plan: string; step: 'card' | 'price' | 'check' | 'form' | 'in-use' };

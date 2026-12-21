@@ -88,7 +88,7 @@ function StartPortalSignIn({ slug, linkPage, link, onSignedIn }: { slug: string;
           <Skeleton className="w-1/2" />
         </div>
       ) : (
-        <Notice tone={problem === 'failed' ? 'danger' : 'info'} title={t('member.signIn.failed')} description={problem === 'failed' ? t('signIn.failedDescription') : t('member.signIn.noRequest')} data-testid="member-sign-in-problem" />
+        <Notice tone={problem === 'failed' ? 'danger' : 'info'} title={problem === 'failed' ? t('signIn.failedDescription') : t('member.signIn.noRequest')} data-testid="member-sign-in-problem" />
       )}
     </Frame>
   );
@@ -156,7 +156,7 @@ function PortalSignIn({ slug, authRequest, linkPage, link }: { slug: string; aut
 
   return (
     <Frame>
-      {problem ? <Notice tone="danger" title={t('member.signIn.failed')} description={problem} data-testid="member-sign-in-problem" /> : null}
+      {problem ? <Notice tone="danger" title={problem} data-testid="member-sign-in-problem" /> : null}
       {sent ? (
         <Notice
           tone="success"
@@ -235,8 +235,8 @@ function DevMemberSignIn({ onSignedIn }: { onSignedIn: (session: MemberSession) 
   };
   return (
     <Frame>
-      <Notice title={t('member.signIn.devTitle')} description={t('member.signIn.devDescription')} />
-      {problem ? <Notice tone="danger" title={t('member.signIn.failed')} description={problem} /> : null}
+      <Notice title={t('member.signIn.devTitle')} />
+      {problem ? <Notice tone="danger" title={problem} /> : null}
       <Card>
         <form className="flex flex-col gap-3 p-4" onSubmit={(e) => void go(e)}>
           <div className="flex flex-col gap-1.5">

@@ -2641,7 +2641,7 @@
     {
       "id": "sites.form.submit",
       "title": "Take a form submission",
-      "behaviour": "A submission is checked again on our server, saved, and matched to a Contact by email or phone, creating one if needed. Mapped fields update the Contact or custom values; nothing else changes. Each submission records its page, source and campaign details, fires the form-submitted event, and can notify chosen Users. Bots are filtered without puzzles. A repeated submit is saved once. A form can check the phone with an SMS code. Details are prefilled only on the device that submitted before.",
+      "behaviour": "A submission is checked again on our server, saved, and matched to a Contact by email or phone, creating one if needed. Mapped fields update the Contact or custom values; nothing else changes. Each submission records its page, source and campaign details, fires the form-submitted event, and tells the Users the form names, by default whoever built it. Bots are filtered without puzzles. A repeated submit is saved once. A form can check the phone with an SMS code. Details are prefilled only on the device that submitted before.",
       "tools": ["sites.forms.submit", "sites.submissions.get"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "dependsOn": ["sites.form.create", "sites.page.publish", "contacts.upsert"],
@@ -3099,7 +3099,7 @@
     {
       "id": "sites.form.checks",
       "title": "Show errors and recommendations before publishing a form",
-      "behaviour": "The builder checks forms, surveys and quizzes while they are edited and before publishing. Errors, such as a quiz with no scoring, a payment field with no Payment account, or two fields mapped to one Contact field, block publishing until fixed. Recommendations, such as a phone field with no SMS consent field, can be dismissed. Each item links to its fix.",
+      "behaviour": "The builder checks forms, surveys and quizzes while they are edited and before publishing. Errors, such as a quiz with no scoring, a payment field with no Payment account, or two fields mapped to one Contact field, block publishing until fixed. Recommendations, such as a phone field with no SMS consent field, or a form whose answers make no Contact that can be reached and tell nobody, can be dismissed. Each item links to its fix.",
       "tools": ["sites.forms.check"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "dependsOn": ["sites.form.create"],
@@ -3610,7 +3610,7 @@
         {
           "id": "ac1", "kind": "happy", "as": "a visitor on 'Acme home'", "principal": "visitor",
           "given": "'Support' asks for name and phone, with a consent box for marketing texts",
-          "when": "they type their name and phone, tick the box and start the chat",
+          "when": "they write their question, type their name and phone, tick the box and start the chat",
           "then": "the consent ledger holds consent for that phone for marketing texts, with the box's exact words and the page, as a web form",
           "test": "acceptance/sites/chat.spec.ts#sites.chat-widget.consent.ac1"
         },

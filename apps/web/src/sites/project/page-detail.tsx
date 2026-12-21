@@ -30,8 +30,6 @@ export function PageDetail({ project, page, subAccountId }: { project: Project; 
   const act = useAct();
   const preview = usePreview();
   const index = project.pages.findIndex((p) => p.id === page.id);
-  const steps = project.type === 'funnel';
-  const next = page.next ? project.pages.find((p) => p.id === page.next) : undefined;
   const liveUrl = project.live ? new URL(page.path, project.live.url).toString() : null;
 
   const move = (after: string | null) =>
@@ -100,7 +98,6 @@ export function PageDetail({ project, page, subAccountId }: { project: Project; 
           </Menu>
         </div>
       </div>
-      {steps ? <p className="text-body text-text-muted">{next ? t('sites.page.nextStep', { name: next.name }) : t('sites.page.lastStep')}</p> : null}
       <PageSettings key={page.id} project={project} page={page} />
       <SchemaCard project={project} page={page} />
       <SplitTestCard project={project} page={page} />
@@ -108,7 +105,7 @@ export function PageDetail({ project, page, subAccountId }: { project: Project; 
   );
 }
 
-export function PageSettings({ project, page, onSaved }: { project: Project; page: SitePage; onSaved?: () => void }) {
+export function PageSettings({ project, page, onSaved }: { project: Project; page: SitePage; onSaved?: (saved: Project) => void }) {
   const { t } = useApp();
   const act = useAct();
   const [name, setName] = useState(page.name);
@@ -150,7 +147,7 @@ export function PageSettings({ project, page, onSaved }: { project: Project; pag
     });
     if (data) {
       setWarnings(data.warnings.filter((w) => w.pageId === page.id));
-      onSaved?.();
+      onSaved?.(data.project);
     }
     setBusy(false);
   };

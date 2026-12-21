@@ -74,8 +74,8 @@ export function FolderNameForm({ value, onChange, onSave, onCancel, testId }: { 
 export function FolderItem({ folder, onOpen, onRename, onDelete, deleteLabel, testId, children }: {
   folder: FolderNode;
   onOpen: () => void;
-  onRename: () => void;
-  onDelete: () => void;
+  onRename: (() => void) | null;
+  onDelete: (() => void) | null;
   deleteLabel: string;
   testId: string;
   children?: ReactNode;
@@ -88,21 +88,27 @@ export function FolderItem({ folder, onOpen, onRename, onDelete, deleteLabel, te
         {folder.name}
       </button>
       {children}
-      <Menu>
-        <MenuTrigger asChild>
-          <Button size="icon-sm" variant="ghost" aria-label={t('records.folders.menu', { name: folder.name })} data-testid={`${testId}-menu`}>
-            <Icon icon={Ellipsis} size="sm" />
-          </Button>
-        </MenuTrigger>
-        <MenuContent align="end">
-          <MenuItem onSelect={onRename} data-testid={`${testId}-rename`}>
-            {t('records.folders.rename')}
-          </MenuItem>
-          <MenuItem onSelect={onDelete} data-testid={`${testId}-delete`}>
-            {deleteLabel}
-          </MenuItem>
-        </MenuContent>
-      </Menu>
+      {onRename || onDelete ? (
+        <Menu>
+          <MenuTrigger asChild>
+            <Button size="icon-sm" variant="ghost" aria-label={t('records.folders.menu', { name: folder.name })} data-testid={`${testId}-menu`}>
+              <Icon icon={Ellipsis} size="sm" />
+            </Button>
+          </MenuTrigger>
+          <MenuContent align="end">
+            {onRename ? (
+              <MenuItem onSelect={onRename} data-testid={`${testId}-rename`}>
+                {t('records.folders.rename')}
+              </MenuItem>
+            ) : null}
+            {onDelete ? (
+              <MenuItem onSelect={onDelete} data-testid={`${testId}-delete`}>
+                {deleteLabel}
+              </MenuItem>
+            ) : null}
+          </MenuContent>
+        </Menu>
+      ) : null}
     </>
   );
 }

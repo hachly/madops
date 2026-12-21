@@ -36,7 +36,7 @@ export function ClientPlanBilling() {
   }, [awaitingRestartPayment, refresh]);
   return (
     <section className="flex max-w-184 flex-col gap-4">
-      <SectionHeader title={t('settings.section.billing')} description={t('agency.plan.businessBilling')} />
+      <SectionHeader title={t('settings.section.billing')} />
       <Loaded query={current}>{({ subscription }) => {
         if (!subscription) return <EmptyState icon={CreditCard} title={t('agency.plan.none')} data-testid="client-plan-billing" />;
         const end = subscription.cancelAt ?? subscription.currentPeriodEnd;
@@ -52,7 +52,7 @@ export function ClientPlanBilling() {
         const pendingCheckout = subscription.status === 'awaiting-payment';
         const actionLabel = cancelling ? t('agency.plan.keepSubscription') : pendingCheckout ? t('agency.plan.openCheckout') : t('agency.plan.restartSubscription');
         const cancelDescription = pendingCheckout ? t('agency.plan.cancelUnpaid') : endsNow ? t('agency.plan.cancelNow') : t('agency.plan.cancelAfter', { date });
-        const restartDescription = cancelling ? t('agency.plan.keepDescription') : t('agency.plan.restartDescription');
+        const restartDescription = cancelling ? undefined : t('agency.plan.restartDescription');
         const restartId = subscription.restartSubscriptionId;
         const paymentUrl = pendingCheckout && restartId && checkout?.id === subscription.id ? checkout.url : null;
         const run = async (action = confirmation) => {
@@ -111,7 +111,7 @@ export function ClientPlanBilling() {
               ) : null}
               <Dialog open={confirmCancel || confirmRestart} onOpenChange={open => { if (!open && !busy) setConfirmation(null); }}>
                 <DialogContent title={confirmCancel ? t('agency.plan.cancelNamed', { name: subscription.planName }) : actionLabel} closeLabel={t('shell.close')}
-                  description={confirmCancel ? cancelDescription : restartDescription}>
+                  {...(confirmCancel ? { description: cancelDescription } : restartDescription === undefined ? {} : { description: restartDescription })}>
                   <div className="flex flex-wrap justify-end gap-2">
                     <Button variant="secondary" disabled={busy} onClick={() => setConfirmation(null)}>{t('records.cancel')}</Button>
                     <Button variant={confirmCancel ? 'danger' : 'primary'} disabled={busy} onClick={() => void run()}

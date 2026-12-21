@@ -4,13 +4,10 @@
 
 import { Readable } from 'node:stream';
 import type { LookupResult, SendOptions, SendProvider, SendRequest, SendResult } from '@mados/engine';
-import MailComposer from 'nodemailer/lib/mail-composer';
-import SMTPConnection from 'nodemailer/lib/smtp-connection';
+import type SMTPConnection from 'nodemailer/lib/smtp-connection';
 import type { Pool } from 'pg';
 import { sentLookup } from '../ses/ses.ts';
 import type { SmtpSettings } from './env.ts';
-
-export const SMTP_PROVIDER = 'smtp';
 
 export const SMTP_TIMEOUT_MS = 30_000;
 
@@ -98,18 +95,19 @@ export function createSmtp(options: SmtpOptions): Smtp {
     }
   };
 
-  const went = new Map<string, { providerId: string; at: number }>();
-  const remember = (ref: string, providerId: string) => {
+  const receipts = new Map<string, { result: LookupResult; at: number }>();
+  const remember = (ref: string, result: LookupResult) => {
     const at = now();
-    for (const [key, kept] of went) {
+    for (const [key, kept] of receipts) {
       if (at - kept.at <= REMEMBERED_MS) break;
-      went.delete(key);
+      receipts.delete(key);
     }
-    went.delete(ref);
-    went.set(ref, { providerId, at });
+    receipts.delete(ref);
+    receipts.set(ref, { result, at });
   };
 
-  function connect(timeoutMs: number): SMTPConnection {
+  async function connect(timeoutMs: number): Promise<SMTPConnection> {
+    const { default: SMTPConnection } = await import('nodemailer/lib/smtp-connection');
     const connection = new SMTPConnection({
       host: settings.host,
       port: settings.port,
@@ -126,7 +124,7 @@ export function createSmtp(options: SmtpOptions): Smtp {
     return connection;
   }
 
-  function compose(request: SendRequest, messageId: string): Promise<Buffer> {
+  async function compose(request: SendRequest, messageId: string): Promise<Buffer> {
     const chosen = (request.from ?? '').trim().toLowerCase();
     const named = request.replyTo === undefined || TRACKED_REPLY.test(request.replyTo) ? undefined : request.replyTo;
     const replyTo = named ?? (chosen === '' || chosen === settings.from || /^no-?reply@/.test(chosen) ? undefined : chosen);
@@ -134,6 +132,7 @@ export function createSmtp(options: SmtpOptions): Smtp {
       .filter(([name]) => /^[A-Za-z0-9-]+$/.test(name) && !OWN_HEADERS.has(name.toLowerCase()))
       .map(([key, value]) => ({ key, value }));
     const html = request.html;
+    const { default: MailComposer } = await import('nodemailer/lib/mail-composer');
     const mail = new MailComposer({
       from: request.fromName ? { name: request.fromName, address: settings.from } : settings.from,
       to: request.to,
@@ -167,7 +166,7 @@ export function createSmtp(options: SmtpOptions): Smtp {
       return { status: 'unavailable', retryAfterSeconds: 60, reason: `The SMTP server could not be reached securely: ${reason}` };
     }
     if (reply !== null && reply >= 400) {
-      went.delete(ref);
+      receipts.delete(ref);
       if (reply < 500) return { status: 'unavailable', retryAfterSeconds: 60, reason: `The SMTP server could not take it for now: ${reason}` };
       return { status: 'refused', reason: `The SMTP server refused it: ${reason}`, code: String(reply) };
     }
@@ -190,7 +189,7 @@ export function createSmtp(options: SmtpOptions): Smtp {
       }
       const recipients = [request.to, ...(request.cc ?? []), ...(request.bcc ?? [])];
       const limitMs = Math.max(1_000, sendOptions.timeoutMs - 500);
-      const connection = connect(limitMs);
+      const connection = await connect(limitMs);
       let timer: NodeJS.Timeout | undefined;
       const timedOut = new Promise<never>((_resolve, reject) => {
         timer = setTimeout(() => reject(new TimedOut(`no answer within ${limitMs} ms`)), limitMs);
@@ -215,7 +214,6 @@ export function createSmtp(options: SmtpOptions): Smtp {
               () => {
                 if (content.over) return true;
                 content.streamed = true;
-                remember(request.ref, messageId);
                 this.push(raw);
                 this.push(null);
                 return true;
@@ -230,7 +228,7 @@ export function createSmtp(options: SmtpOptions): Smtp {
         });
         await within(step(connection, (done) => connection.send({ from: settings.from, to: recipients }, body, done)));
         sent = true;
-        remember(request.ref, messageId);
+        remember(request.ref, { providerId: messageId });
         result = { status: 'sent', providerId: messageId };
       } catch (error) {
         result = outcome(error, request.ref, asked, content.streamed);
@@ -244,17 +242,19 @@ export function createSmtp(options: SmtpOptions): Smtp {
       if (!(await content.kept)) return { status: 'unavailable', retryAfterSeconds: 60, reason: 'Not sent: it could not be recorded before its content went.' };
       if (!content.streamed) await mark(request.ref, null);
       else if (result.status === 'sent') await mark(request.ref, 'taken');
-      else if (result.status === 'uncertain') await mark(request.ref, 'uncertain');
-      else await mark(request.ref, null);
+      else if (result.status === 'uncertain') {
+        remember(request.ref, { unknown: true });
+        await mark(request.ref, 'uncertain');
+      } else await mark(request.ref, null);
       return result;
     },
     async lookup(ref: string): Promise<LookupResult> {
-      const known = went.get(ref);
-      if (known !== undefined) return { providerId: known.providerId };
+      const known = receipts.get(ref);
+      if (known !== undefined) return known.result;
       try {
-        const { rows } = await system.query<{ message_id: string }>('SELECT message_id FROM public.email_smtp_sends WHERE ref = $1', [ref]);
+        const { rows } = await system.query<{ message_id: string; state: Kept }>('SELECT message_id, state FROM public.email_smtp_sends WHERE ref = $1', [ref]);
         const row = rows[0];
-        if (row !== undefined) return { providerId: row.message_id };
+        if (row !== undefined) return row.state === 'taken' ? { providerId: row.message_id } : { unknown: true };
       } catch {
         return null;
       }

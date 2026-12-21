@@ -1,6 +1,6 @@
 # Privacy policy
 
-Effective 28 November 2026. Updated 1 December 2026.
+Effective 28 November 2026. Updated 21 December 2026.
 
 madOps™ (formerly madOS) is run by Hachly Limited.
 
@@ -152,6 +152,8 @@ Carriers and our telecom providers require this. We pass it to them to register 
 
 Your IP address is used only to work out that location and an identifier for your visit that changes every month. We do not store it, and these counts are left out of our request logs. We never record names, email addresses, phone numbers or anything you type. If your browser sends a Do Not Track or Global Privacy Control signal, nothing is counted. Pages that a business's own customers see, such as booking pages, invoices and Client portals, are never counted.
 
+**Setup and support.** To help each Account get set up, our support team and our AI support assistant see, for every Account and its Sub-accounts: which setup steps are done (such as a phone number, a verified sending domain or a connected calendar), counts of activity and errors (such as messages that failed to send), the Plan, trial and Wallet status, partner referral figures, and the Owners' names and email addresses. They use this to offer help by email or in the app. They never see Contacts, messages, calls, files or anything else an Account keeps in madOps unless the Account approves access (see our [data processing agreement](data-processing-agreement.md)). Our AI support assistant runs on an AI model provider.
+
 **When you contact us or visit our website:**
 
 - what you tell us, such as support requests and sales enquiries;
@@ -171,6 +173,7 @@ UK and EU data protection law requires a legal basis for each use. Ours are:
 | Register sending businesses and numbers with carriers | Contract, and the carriers' legal duties |
 | Keep the service secure, detect fraud, spam and abuse, and enforce our terms | Legitimate interests: protecting our customers, the people they message and our service |
 | Answer support requests and sales enquiries | Contract, or legitimate interests where there is no contract yet |
+| Help each Account get set up and use the service, and offer help when it is stuck (see "Setup and support" in section 3) | Legitimate interests: helping our customers get what they pay for |
 | Send service messages (security alerts, billing notices, changes to terms) | Contract and legitimate interests |
 | Send product news and offers | Legitimate interests for business contacts who are customers, with an unsubscribe link in every email. Consent where the law requires it. |
 | Improve the service using counts and trends that do not identify anyone, including our own product analytics (section 3) | Legitimate interests |
@@ -208,7 +211,7 @@ These providers help us run madOps. For data a business keeps in madOps, they ar
 | Stripe | Takes payment for Plans and Wallet top-ups, and checks payments for fraud | United States and other countries where Stripe operates |
 | AI model providers | Run AI features through our model gateway. Today that is only Google (Gemini on Vertex AI). Optional web search grounding is off by default; when a business turns it on for an agent, Google logs the derived search queries and supplied context for up to three days for debugging, without associating them with a customer or end user ([Google's retention details](https://cloud.google.com/vertex-ai/generative-ai/docs/vertex-ai-zero-data-retention)). We will add any new model or web search provider to this list, with notice, before it receives data. | As for each provider |
 
-Some services are not on this list because we run them ourselves inside our Google Cloud project: sign-in (Zitadel), search (Meilisearch), live updates (Centrifugo), real-time voice routing for AI calls (LiveKit) and product analytics (Umami).
+Some services are not on this list because we run them ourselves inside our Google Cloud project: sign-in (Zitadel), real-time voice routing for AI calls (LiveKit) and product analytics (Umami).
 
 **Our website and our own email.** These providers handle only data we control, never the data a business keeps in madOps. Vercel hosts our website, madops.ai, and stores waitlist sign-ups (United States). Resend emails us each waitlist sign-up (United States). Cloudflare Email Routing and Google Workspace handle our own business email, including the addresses on this page (global / United States).
 

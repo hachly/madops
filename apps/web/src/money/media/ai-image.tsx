@@ -66,7 +66,7 @@ export function AiImageDialog({ open, folder, onClose }: { open: boolean; folder
         >
           <div className="flex flex-col gap-2">
             <FieldRow label={t('money.media.ai.prompt')} htmlFor="media-ai-prompt">
-              <AiBox id="media-ai-prompt" value={prompt} placeholder={t('money.media.ai.placeholder')} onValueChange={setPrompt} disabled={busy} inputTestId="media-ai-prompt" testId="media-ai" />
+              <AiBox id="media-ai-prompt" value={prompt} onValueChange={setPrompt} disabled={busy} inputTestId="media-ai-prompt" testId="media-ai" />
             </FieldRow>
             <Button
               className="w-full"
@@ -95,7 +95,6 @@ export function AiImageDialog({ open, folder, onClose }: { open: boolean; folder
                 <Icon icon={Plus} size="sm" />
               </Button>
             </div>
-            <p className="text-small text-text-muted">{folder ? t('money.media.ai.into', { folder: folder.name }) : t('money.media.ai.intoTop')}</p>
           </div>
           {error ? <Notice tone="danger" title={t('money.media.ai.refused')} description={error.message} /> : null}
           <div className="flex items-center justify-end gap-2 border-t border-border pt-4">

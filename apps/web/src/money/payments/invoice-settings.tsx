@@ -46,9 +46,8 @@ function useCardSave() {
   return { save, error, busy, readOnly: refused !== null, field: (path: string) => error?.fieldMessage(path) ?? null };
 }
 
-function Card({ title, description, testId, dirty, ready = true, busy, readOnly, error, onSubmit, children }: {
+function Card({ title, testId, dirty, ready = true, busy, readOnly, error, onSubmit, children }: {
   title: string;
-  description: string;
   testId: string;
   dirty: boolean;
   ready?: boolean;
@@ -69,7 +68,6 @@ function Card({ title, description, testId, dirty, ready = true, busy, readOnly,
     >
       <SettingsCard
         title={title}
-        description={description}
         data-testid={testId}
         footer={
           <Button variant="primary" type="submit" disabled={readOnly || busy || !dirty || !ready} data-testid={`${testId}-save`}>
@@ -107,11 +105,11 @@ function BusinessCard({ business }: { business: Invoicing['business'] }) {
   const set = (key: keyof typeof v) => (e: { target: { value: string } }) => setV({ ...v, [key]: e.target.value });
   const input: InvoicingInput = { business: { name: orNull(v.name), logoUrl: orNull(v.logoUrl), address: orNull(v.address), phone: orNull(v.phone), website: orNull(v.website) } };
   return (
-    <Card title={t('money.invoiceSettings.business')} description={t('money.invoiceSettings.businessAbout')} testId="invoice-settings-business" dirty={dirty} busy={card.busy} readOnly={card.readOnly} error={card.error} onSubmit={() => void card.save({ invoicing: input })}>
+    <Card title={t('money.invoiceSettings.business')} testId="invoice-settings-business" dirty={dirty} busy={card.busy} readOnly={card.readOnly} error={card.error} onSubmit={() => void card.save({ invoicing: input })}>
       <SettingsField label={t('money.invoiceSettings.businessName')} htmlFor="is-business-name" hint={t('money.invoiceSettings.businessNameHint')} error={card.field('invoicing.business.name')}>
         <Input id="is-business-name" value={v.name} disabled={card.readOnly} onChange={set('name')} />
       </SettingsField>
-      <SettingsField label={t('money.invoiceSettings.logoUrl')} htmlFor="is-logo" hint={t('money.invoiceSettings.logoHint')} error={card.field('invoicing.business.logoUrl')}>
+      <SettingsField label={t('money.invoiceSettings.logoUrl')} htmlFor="is-logo" error={card.field('invoicing.business.logoUrl')}>
         <PictureInput id="is-logo" value={v.logoUrl} disabled={card.readOnly} onChange={(logoUrl) => setV({ ...v, logoUrl })} testId="invoice-logo" />
       </SettingsField>
       <SettingsField label={t('money.invoiceSettings.address')} htmlFor="is-address" error={card.field('invoicing.business.address')}>
@@ -136,7 +134,6 @@ function SenderCard({ sender }: { sender: Invoicing['sender'] }) {
   return (
     <Card
       title={t('money.invoiceSettings.sender')}
-      description={t('money.invoiceSettings.senderAbout')}
       testId="invoice-settings-sender"
       dirty={dirty}
       busy={card.busy}
@@ -178,7 +175,6 @@ function DefaultsCard({ invoices, estimates }: { invoices: Invoicing['invoices']
   return (
     <Card
       title={t('money.invoiceSettings.defaults')}
-      description={t('money.invoiceSettings.defaultsAbout')}
       testId="invoice-settings-defaults"
       dirty={dirty}
       ready={dueDays !== undefined && expiryDays !== undefined}
@@ -204,7 +200,7 @@ function DefaultsCard({ invoices, estimates }: { invoices: Invoicing['invoices']
       <SettingsField half label={t('money.invoiceSettings.dueDays')} htmlFor="is-due-days" error={card.field('invoicing.invoices.dueDays') ?? (dueDays === undefined ? t('money.invoiceSettings.wholeDays') : null)}>
         <Input id="is-due-days" inputMode="numeric" value={v.dueDays} disabled={card.readOnly} onChange={set('dueDays')} />
       </SettingsField>
-      <SettingsField label={t('money.invoiceSettings.terms')} htmlFor="is-invoice-terms" hint={t('money.invoiceSettings.termsHint')} error={card.field('invoicing.invoices.terms')}>
+      <SettingsField label={t('money.invoiceSettings.terms')} htmlFor="is-invoice-terms" error={card.field('invoicing.invoices.terms')}>
         <Textarea id="is-invoice-terms" rows={4} value={v.invoiceTerms} disabled={card.readOnly} onChange={set('invoiceTerms')} />
       </SettingsField>
       <h4 className="text-body-strong text-text sm:col-span-2">{t('money.invoiceSettings.estimates')}</h4>
@@ -214,7 +210,7 @@ function DefaultsCard({ invoices, estimates }: { invoices: Invoicing['invoices']
       <SettingsField half label={t('money.invoiceSettings.prefix')} htmlFor="is-estimate-prefix" error={card.field('invoicing.estimates.prefix')}>
         <Input id="is-estimate-prefix" value={v.estimatePrefix} placeholder={t('money.invoiceSettings.estimatePrefixExample')} disabled={card.readOnly} onChange={set('estimatePrefix')} />
       </SettingsField>
-      <SettingsField half label={t('money.invoiceSettings.expiryDays')} htmlFor="is-expiry-days" hint={t('money.invoiceSettings.expiryHint')} error={card.field('invoicing.estimates.expiryDays') ?? (expiryDays === undefined ? t('money.invoiceSettings.wholeDays') : null)}>
+      <SettingsField half label={t('money.invoiceSettings.expiryDays')} htmlFor="is-expiry-days" error={card.field('invoicing.estimates.expiryDays') ?? (expiryDays === undefined ? t('money.invoiceSettings.wholeDays') : null)}>
         <Input id="is-expiry-days" inputMode="numeric" value={v.expiryDays} disabled={card.readOnly} onChange={set('expiryDays')} />
       </SettingsField>
       <SettingsField label={t('money.invoiceSettings.terms')} htmlFor="is-estimate-terms" error={card.field('invoicing.estimates.terms')}>
@@ -244,7 +240,6 @@ function PaymentCard({ invoicing, currency }: { invoicing: Invoicing; currency: 
   return (
     <Card
       title={t('money.invoiceSettings.payments')}
-      description={t('money.invoiceSettings.paymentsAbout')}
       testId="invoice-settings-payments"
       dirty={dirty}
       ready={ready}
@@ -258,19 +253,19 @@ function PaymentCard({ invoicing, currency }: { invoicing: Invoicing; currency: 
         })
       }
     >
-      <SettingsToggle htmlFor="is-partial" label={t('money.invoiceSettings.partial')} hint={t('money.invoiceSettings.partialHint')} control={<Switch id="is-partial" checked={allowed} disabled={card.readOnly} onCheckedChange={setAllowed} data-testid="is-partial" />} />
+      <SettingsToggle htmlFor="is-partial" label={t('money.invoiceSettings.partial')} control={<Switch id="is-partial" checked={allowed} disabled={card.readOnly} onCheckedChange={setAllowed} data-testid="is-partial" />} />
       {allowed ? (
         <SettingsField half label={t('money.invoiceSettings.partialMinimum')} htmlFor="is-partial-min" hint={t('money.invoiceSettings.partialMinimumHint')} error={card.field('invoicing.partialPayments.minimumBps') ?? (minimum.trim() !== '' && minimumBps === null ? t('money.invoiceSettings.percentInvalid') : null)}>
           <Input id="is-partial-min" inputMode="decimal" value={minimum} disabled={card.readOnly} onChange={(e) => setMinimum(e.target.value)} />
         </SettingsField>
       ) : null}
-      <SettingsToggle htmlFor="is-late-fee" label={t('money.invoiceSettings.lateFee')} hint={t('money.invoiceSettings.lateFeeHint')} control={<Switch id="is-late-fee" checked={fee !== null} disabled={card.readOnly} onCheckedChange={(on) => setFee(on ? newLateFee() : null)} data-testid="is-late-fee" />} />
+      <SettingsToggle htmlFor="is-late-fee" label={t('money.invoiceSettings.lateFee')} control={<Switch id="is-late-fee" checked={fee !== null} disabled={card.readOnly} onCheckedChange={(on) => setFee(on ? newLateFee() : null)} data-testid="is-late-fee" />} />
       {fee ? (
         <div className="sm:col-span-2">
           <LateFeeField value={fee} onChange={setFee} currency={feeCurrency} disabled={card.readOnly} error={card.field('lateFee')} />
         </div>
       ) : null}
-      <SettingsToggle htmlFor="is-tips" label={t('money.invoiceSettings.tips')} hint={t('money.invoiceSettings.tipsHint')} control={<Switch id="is-tips" checked={tips !== null} disabled={card.readOnly} onCheckedChange={(on) => setTips(on ? newTips() : null)} data-testid="is-tips" />} />
+      <SettingsToggle htmlFor="is-tips" label={t('money.invoiceSettings.tips')} control={<Switch id="is-tips" checked={tips !== null} disabled={card.readOnly} onCheckedChange={(on) => setTips(on ? newTips() : null)} data-testid="is-tips" />} />
       {tips ? (
         <div className="sm:col-span-2">
           <TipsField value={tips} onChange={setTips} currency={tipsCurrency} disabled={card.readOnly} error={card.field('invoicing.tips')} />
@@ -291,7 +286,6 @@ function ReceiptsCard({ receipts }: { receipts: Invoicing['receipts'] }) {
   return (
     <Card
       title={t('money.invoiceSettings.receipts')}
-      description={t('money.invoiceSettings.receiptsAbout')}
       testId="invoice-settings-receipts"
       dirty={dirty}
       ready={start !== undefined && start !== 0}

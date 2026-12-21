@@ -35,7 +35,7 @@ export function QrCodes({ creating, onCloseCreate }: { creating: boolean; onClos
     <>
       {list.error && !list.data ? <ReadNotice title={t('sites.list.readError')} error={list.error} /> : null}
       {list.loading ? <Skeleton className="h-row w-full" /> : null}
-      {list.data && list.data.links.length === 0 ? <EmptyState icon={QrCode} title={t('sites.qr.empty')} description={t('sites.qr.emptyDescription')} /> : null}
+      {list.data && list.data.links.length === 0 ? <EmptyState icon={QrCode} title={t('sites.qr.empty')} /> : null}
       {list.data && list.data.links.length > 0 ? (
         <div className="overflow-x-auto">
           <Table aria-label={t('sites.types.qr-code')}>

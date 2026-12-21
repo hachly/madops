@@ -18,17 +18,14 @@ export interface GoogleLink {
   googleAppName: string | null;
 }
 
-function Way({ icon, title, description, action, testId }: { icon: LucideIcon; title: string; description: string; action: ReactNode; testId: string }) {
+function Way({ icon, description, action, testId }: { icon: LucideIcon; description: string; action: ReactNode; testId: string }) {
   return (
     <div className="flex flex-col gap-3 rounded-md border border-border bg-surface p-3" data-testid={testId}>
       <div className="flex items-start gap-3">
         <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-chip text-text-secondary">
           <Icon icon={icon} size="sm" />
         </span>
-        <span className="flex min-w-0 flex-col gap-0.5">
-          <span className="text-body-medium text-text">{title}</span>
-          <span className="text-small text-text-secondary">{description}</span>
-        </span>
+        <span className="min-w-0 text-small text-text-secondary">{description}</span>
       </div>
       <div className="mt-auto flex">{action}</div>
     </div>
@@ -199,7 +196,7 @@ export function GmailDialog({ open, onOpenChange, link, signIn, askGoogle }: { o
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
-      <DialogContent title={t('messaging.email.gmail.title')} description={t(view === 'password' ? 'messaging.email.gmail.passwordDescription' : 'messaging.email.gmail.description')} closeLabel={t('shell.close')} data-testid="gmail-dialog">
+      <DialogContent title={t('messaging.email.gmail.title')} description={view === 'password' && !offered ? t('messaging.email.gmail.passwordDescription') : undefined} closeLabel={t('shell.close')} data-testid="gmail-dialog">
         {view === 'password' ? (
           <AppPasswordForm onBack={offered ? () => setView('choose') : null} onDone={() => onOpenChange(false)} onCancel={close} />
         ) : (
@@ -207,7 +204,6 @@ export function GmailDialog({ open, onOpenChange, link, signIn, askGoogle }: { o
             <div className="grid gap-3 sm:grid-cols-2">
               <Way
                 icon={LogIn}
-                title={t('messaging.email.gmail.googleTitle')}
                 description={t('messaging.email.gmail.googleHint', { product })}
                 testId="gmail-way-google"
                 action={
@@ -218,7 +214,6 @@ export function GmailDialog({ open, onOpenChange, link, signIn, askGoogle }: { o
               />
               <Way
                 icon={KeyRound}
-                title={t('messaging.email.gmail.passwordTitle')}
                 description={t('messaging.email.gmail.passwordHint')}
                 testId="gmail-way-password"
                 action={

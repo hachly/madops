@@ -352,7 +352,7 @@ describe('Reporting › Staff report', () => {
           const { headings } = await shownTable(page);
           const notice = (await page.getByTestId('staff-report-left-out').innerText({ timeout: 10_000 })).trim();
           await page.screenshot({ path: join(shotDir(), `no-phone-${theme}.png`), fullPage: true }).catch(() => undefined);
-          expect({ headings, notice }).toEqual({ headings: ['Team member', ...rest_.map((c) => c.heading)], notice: "Left out, as your Role can't view them: Calls, Answered, Talk time." });
+          expect({ headings, notice }).toEqual({ headings: ['Team member', ...rest_.map((c) => c.heading)], notice: 'Hidden by your Role: Calls, Answered, Talk time' });
         } finally {
           await page.context().close().catch(() => undefined);
         }

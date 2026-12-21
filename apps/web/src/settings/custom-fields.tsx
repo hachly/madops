@@ -127,7 +127,6 @@ export function CustomFieldsSection({ kind, kinds }: { kind: string; kinds?: Rea
     <SettingsSection data-testid="settings-custom-fields">
       <SectionHeader
         title={t('settings.section.custom-fields')}
-        description={t('settings.section.custom-fields.description')}
         actions={
           <>
             {selected.size ? (
@@ -221,7 +220,7 @@ export function CustomFieldsSection({ kind, kinds }: { kind: string; kinds?: Rea
                 </TableBody>
               </Table>
             ) : query.data ? (
-              <EmptyState icon={TextCursorInput} title={words ? t('settings.fields.noMatches') : t('settings.fields.none')} description={words ? undefined : t('settings.fields.noneDescription')} />
+              <EmptyState icon={TextCursorInput} title={words ? t('settings.fields.noMatches') : t('settings.fields.none')} />
             ) : null}
           </SettingsList>
         </TabsContent>

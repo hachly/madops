@@ -47,26 +47,28 @@ export function StudioScreen() {
   return <Studio key={subAccountId} subAccountId={subAccountId} />;
 }
 
-function Studio({ subAccountId }: { subAccountId: string }) {
+export function Studio({ subAccountId, embedded = false }: { subAccountId: string; embedded?: boolean }) {
   const { t } = useApp();
   const navigate = useNavigate();
   const search: StudioSearch = useSearch({ strict: false });
-  const type: StudioType = search.type ?? 'website';
+  const [type, setType] = useState<StudioType>(STUDIO_TYPES.some((kind) => kind === search.type) && search.type ? search.type : 'website');
   const [how, setHow] = useState<'describe' | 'template'>('describe');
   const [prompt, setPrompt] = useState(peekCarried);
   useEffect(() => clearCarried(), []);
   const [waiting, setWaiting] = useState<string | null>(null);
-  const setType = (next: StudioType) => void navigate({ to: '/s/$subAccountId/sites/studio', params: { subAccountId }, search: { type: next }, replace: true });
+
 
   const open = useCallback(
-    (projectId: string, made: StudioType) =>
-      navigate({ to: opensInEditor(made) ? '/s/$subAccountId/sites/$projectId/editor' : '/s/$subAccountId/sites/$projectId', params: { subAccountId, projectId } }),
+    (projectId: string, made: StudioType, run?: string) =>
+      opensInEditor(made)
+        ? navigate({ to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId }, search: run ? { run } : {} })
+        : navigate({ to: '/s/$subAccountId/sites/$projectId', params: { subAccountId, projectId } }),
     [navigate, subAccountId],
   );
 
   return (
     <div className="flex min-h-full flex-col" data-testid="ai-studio" data-type={type}>
-      <PageHeader title={t('sites.studio.title')} description={t('sites.studio.description')} />
+      {embedded ? null : <PageHeader title={t('sites.studio.title')} />}
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 px-4 pt-4 pb-10 md:px-6">
         <TypeChips type={type} onChange={setType} />
         <Tabs value={how} onValueChange={(next) => setHow(next === 'template' ? 'template' : 'describe')}>
@@ -87,7 +89,7 @@ function Studio({ subAccountId }: { subAccountId: string }) {
             <Templates type={type} open={open} onDescribe={() => setHow('describe')} />
           </TabsContent>
         </Tabs>
-        <GenerationsStrip heading={t('sites.studio.recent')} className="" onOpen={(projectId, made) => void open(projectId, made)} />
+        {embedded ? null : <GenerationsStrip heading={t('sites.studio.recent')} className="" onOpen={(projectId, made) => void open(projectId, made)} />}
       </div>
     </div>
   );
@@ -152,7 +154,7 @@ function Describe({
 }: {
   type: StudioType;
   subAccountId: string;
-  open: (projectId: string, made: StudioType) => Promise<void>;
+  open: (projectId: string, made: StudioType, run?: string) => Promise<void>;
   prompt: string;
   setPrompt: (words: string) => void;
   waiting: string | null;
@@ -221,7 +223,7 @@ function Describe({
       const { data } = await api.change('sites.projects.generate', { type: made, prompt: words, ...(calendarId ? { calendarId } : {}), confirm: true, background: true });
       api.cache.invalidate(...PROJECT_READS, 'sites.generations.list');
       const projectId = data.project?.id ?? data.generation?.projectId ?? null;
-      if (projectId) return void (await open(projectId, made));
+      if (projectId) return void (await open(projectId, made, data.generation?.id));
       if (data.generation) setWaiting(data.generation.id);
     } catch (caught) {
       setError(errorOf(caught));
@@ -271,16 +273,12 @@ function Describe({
           </Select>
         </FieldRow>
       ) : null}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <p className="min-w-0 flex-1 text-small text-text-muted" data-testid="studio-cost">
-          {formType
-            ? t('sites.studio.formNote', { type: t(typeKey(formType)).toLowerCase() })
-            : cost
-              ? t('sites.studio.cost', { cost: format.micros(cost.amountMicros, cost.currency) })
-              : words !== ''
-                ? t('sites.studio.costing')
-                : t('sites.studio.costLater')}
-        </p>
+      <div className="flex flex-wrap items-center justify-end gap-3">
+        {!formType && (cost || words !== '') ? (
+          <p className="min-w-0 flex-1 text-small text-text-muted" data-testid="studio-cost">
+            {cost ? t('sites.studio.cost', { cost: format.micros(cost.amountMicros, cost.currency) }) : t('sites.studio.costing')}
+          </p>
+        ) : null}
         <Button variant="primary" type="submit" disabled={!ready} data-testid="studio-start">
           <Icon icon={Sparkles} size="sm" />
           {t('sites.studio.start')}
@@ -305,12 +303,11 @@ function Planning({ type }: { type: DraftType }) {
       <p className="text-small text-text-muted" data-testid="studio-planning-time">
         {t('sites.studio.planningFor', { seconds })}
       </p>
-      <p className="text-small text-text-muted">{t('sites.studio.opensSoon')}</p>
     </div>
   );
 }
 
-function DraftStarting({ id, open, onDiscarded }: { id: string; open: (projectId: string, made: StudioType) => Promise<void>; onDiscarded: () => void }) {
+function DraftStarting({ id, open, onDiscarded }: { id: string; open: (projectId: string, made: StudioType, run?: string) => Promise<void>; onDiscarded: () => void }) {
   const { t } = useApp();
   const query = useToolQuery('sites.generations.get', { id });
   const g = query.data;
@@ -318,7 +315,7 @@ function DraftStarting({ id, open, onDiscarded }: { id: string; open: (projectId
   const projectId = g && g.status !== 'failed' && g.status !== 'discarded' ? g.projectId : null;
   const made = g?.type;
   useEffect(() => {
-    if (projectId !== null && made !== undefined) void open(projectId, made);
+    if (projectId !== null && made !== undefined) void open(projectId, made, id);
   }, [projectId, made, open]);
   const discarded = g?.status === 'discarded';
   useEffect(() => {
@@ -328,7 +325,7 @@ function DraftStarting({ id, open, onDiscarded }: { id: string; open: (projectId
     <div className="flex flex-col gap-3 rounded-lg border border-border bg-surface p-4" data-testid="studio-planning" data-status={g?.status ?? 'running'}>
       <p className="text-body-medium text-text">{g && g.status === 'running' ? `${g.doing}…` : t('sites.generation.planning')}</p>
       {g ? <Bar g={g} /> : <Skeleton className="h-progress w-full" />}
-      {g?.status === 'failed' ? <Stopped g={g} /> : <p className="text-small text-text-muted">{t('sites.studio.opensSoon')}</p>}
+      {g?.status === 'failed' ? <Stopped g={g} /> : null}
     </div>
   );
 }
@@ -361,7 +358,6 @@ function Templates({ type, open, onDescribe }: { type: StudioType; open: (projec
         type={type}
         onChoose={(card) => void pick(card)}
         testPrefix="studio-template"
-        empty={{ title: t('sites.studio.templatesComing'), description: t('sites.studio.templatesComingDescription', { type: t(typeKey(type)).toLowerCase() }) }}
         emptyAction={
           <Button variant="secondary" onClick={onDescribe} data-testid="studio-templates-describe">
             <Icon icon={Sparkles} size="sm" />

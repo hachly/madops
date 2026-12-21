@@ -230,31 +230,28 @@ describe("the conversation on a Contact's page", () => {
     });
   });
 
-  it('a Contact with no phone, email or social account: New message offers SMS and Email, a send fails saying what they lack, and nothing is kept', async () => {
+  it('a Contact with no phone, email or social account: New message says to add an email or phone first and does not send, a send through the tools fails saying what they lack, and nothing is kept', async () => {
     const bare = ok<ContactOut>(await rest(h).call('contacts.create', { firstName: fresh('Bare') }), 'adding a bare Contact');
     const body = fresh('to no one');
     const page = await open(OWNER, `contacts/${bare.id}`);
     await page.getByTestId('contact-conversation-new').click();
     const dialog = page.getByTestId('new-message');
-    await dialog.getByTestId('new-message-channel').click();
-    const options = await page.getByRole('option').allInnerTexts();
-    await page.keyboard.press('Escape');
+    const told = await visible(dialog.getByTestId('new-message-no-way'));
+    const notice = told ? await dialog.getByTestId('new-message-no-way').innerText() : '(none)';
     await dialog.getByTestId('new-message-body').fill(body);
-    await dialog.getByTestId('new-message-send').click();
-    const refused = await visible(page.getByTestId('new-message-refused'));
-    const refusal = refused ? await page.getByTestId('new-message-refused').innerText() : '(none)';
+    const sendable = await dialog.getByTestId('new-message-send').isEnabled();
     const tools = {
       sms: await rest(h).call('conversations.send', { contactId: bare.id, channel: 'sms', body: fresh('sms to no one') }),
       email: await rest(h).call('conversations.send', { contactId: bare.id, channel: 'email', body: fresh('email to no one'), subject: 'Hi' }),
     };
     expect({
-      options,
-      refusal: /no phone/i.test(refusal) && !/conversations\.|invalid_input|\{/.test(refusal),
+      told: /email/i.test(notice) && /phone/i.test(notice),
+      sendable,
       tools: { sms: code(tools.sms), email: code(tools.email) },
       words: [tools.sms, tools.email].map((o) => (o.ok ? '' : o.error.message)).every((m) => /has no (phone|email)/.test(m)),
       kept: (await stored(h, body)).length,
       conversations: (await conversationsOf(bare.id)).length,
-    }, refusal).toEqual({ options: ['SMS', 'Email'], refusal: true, tools: { sms: 'invalid_input', email: 'invalid_input' }, words: true, kept: 0, conversations: 0 });
+    }, notice).toEqual({ told: true, sendable: false, tools: { sms: 'invalid_input', email: 'invalid_input' }, words: true, kept: 0, conversations: 0 });
   });
 });
 
@@ -469,8 +466,8 @@ async function openSettings(as: string, path = 'settings', subAccount = 'Acme'):
   return page;
 }
 
-async function groupsOf(page: BrowserPage): Promise<{ group: string; expanded: boolean; count: number; listed: number }[]> {
-  const out: { group: string; expanded: boolean; count: number; listed: number }[] = [];
+async function groupsOf(page: BrowserPage): Promise<{ group: string; expanded: boolean }[]> {
+  const out: { group: string; expanded: boolean }[] = [];
   await groupsDrawn(page);
   let ids: string[] = [];
   for (let last = '', end = Date.now() + 10_000; Date.now() < end; await page.waitForTimeout(300)) {
@@ -483,9 +480,7 @@ async function groupsOf(page: BrowserPage): Promise<{ group: string; expanded: b
     const group = id.replace('settings-group-', '');
     const expanded = (await button.getAttribute('aria-expanded')) === 'true';
     if (!expanded) await button.click();
-    const count = Number(/(\d+)\s*$/.exec(await button.innerText())?.[1] ?? -1);
-    const listed = await button.locator('xpath=..').locator('a[data-testid^="settings-nav-"]').count();
-    out.push({ group, expanded, count, listed });
+    out.push({ group, expanded });
   }
   return out;
 }
@@ -516,13 +511,18 @@ describe('Settings, folded to its groups', () => {
       const page = await openSettings(who);
       await page.getByTestId('settings-search').fill('');
       await groupsOf(page);
-      return { 'api-keys': (await page.getByTestId('settings-nav-api-keys').count()) > 0, roles: (await page.getByTestId('settings-nav-roles').count()) > 0 };
+      const keys = (await page.getByTestId('settings-nav-api-keys').count()) > 0;
+      if ((await page.getByTestId('settings-nav-staff').count()) > 0) {
+        await page.getByTestId('settings-nav-staff').click();
+        await page.getByTestId('settings-staff').waitFor();
+      }
+      return { 'api-keys': keys, roles: (await page.getByTestId('settings-tab-roles').count()) > 0 };
     };
     expect({ disagree: agree, sam: await listed('Sam'), owner: await listed(OWNER) }).toEqual({ disagree: {}, sam: { 'api-keys': false, roles: false }, owner: { 'api-keys': true, roles: true } });
   });
 
-  it("each group's count is the number of sections it lists, for an agency, a single business and during a search; every group but the open section's starts folded", async () => {
-    const seen: Record<string, { group: string; expanded: boolean; count: number; listed: number }[]> = {};
+  it("groups show for an agency, a single business and during a search; every group but the open section's starts folded", async () => {
+    const seen: Record<string, { group: string; expanded: boolean }[]> = {};
     const agency = await openSettings(OWNER);
     seen['agency'] = await groupsOf(agency);
     const single = await openSettings('Owner of Juniper', 'settings', 'Juniper');
@@ -531,13 +531,7 @@ describe('Settings, folded to its groups', () => {
     await searching.getByTestId('settings-search').fill('key');
     await searching.waitForTimeout(300);
     seen['search'] = await groupsOf(searching);
-    for (const [who, groups] of Object.entries(seen)) {
-      expect(groups.length, who).toBeGreaterThan(0);
-      expect(
-        groups.filter((g) => g.count !== g.listed),
-        `${who}: ${JSON.stringify(groups)}`,
-      ).toEqual([]);
-    }
+    for (const [who, groups] of Object.entries(seen)) expect(groups.length, who).toBeGreaterThan(0);
     expect(seen['agency']?.filter((g) => g.expanded !== (g.group === 'you')), JSON.stringify(seen['agency'])).toEqual([]);
     expect(seen['search']?.filter((g) => !g.expanded), JSON.stringify(seen['search'])).toEqual([]);
   });

@@ -4,6 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { operationToken } from '@mados/tools';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type Harness, type Outcome } from '../src/index.ts';
 import { entryOf } from './attack-records.ts';
@@ -52,7 +53,8 @@ async function startLosingCommit(h: Harness, input: Record<string, unknown>, ope
   const first = await rest(h).call('calls.start', input, { operationId });
   const carried = placedSince(h, mark)[0];
   if (!carried) throw new Error('the carrier placed no call');
-  const { rows } = await h.pools.admin.query<{ id: string }>("SELECT id::text FROM phone.objects WHERE kind = 'call' AND key = $1", [`operation:${operationId}`]);
+  const token = operationToken(await h.tenant(OWNER, 'Acme'), operationId);
+  const { rows } = await h.pools.admin.query<{ id: string }>("SELECT id::text FROM phone.objects WHERE kind = 'call' AND key = $1", [`operation:${token}`]);
   const id = rows[0]?.id;
   if (id === undefined) throw new Error('no call was kept under the operation before the carrier was asked');
   return { first, id, carried };

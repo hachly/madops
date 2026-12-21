@@ -114,10 +114,10 @@ function CentreFrame({ slug, name, query = '', titled, children }: { slug: strin
   );
 }
 
-function NotHere({ title, description }: { title: string; description: string }) {
+function NotHere({ title }: { title: string }) {
   return (
     <main className="flex min-h-dvh items-center justify-center bg-bg px-4" data-testid="help-centre-not-found">
-      <EmptyState icon={SearchX} title={title} description={description} />
+      <EmptyState icon={SearchX} title={title} />
     </main>
   );
 }
@@ -191,7 +191,7 @@ export function HelpCentreScreen() {
     setBusy(false);
   };
 
-  if (read.error?.code === 'not_found') return <NotHere title={t('helpdesk.centre.notFound')} description={t('helpdesk.centre.notFoundDescription')} />;
+  if (read.error?.code === 'not_found') return <NotHere title={t('helpdesk.centre.notFound')} />;
   const named = shown !== null && shown.categories.some((group) => group.name !== null);
   return (
     <CentreFrame slug={slug} name={home?.name ?? null} query={query} titled>
@@ -199,14 +199,11 @@ export function HelpCentreScreen() {
       {home === null && read.error === null ? <Loading /> : null}
       {home !== null && query !== '' ? (
         <section className="flex flex-col gap-3" data-testid="help-centre-results">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="text-title-sm text-text">{t('helpdesk.centre.results', { q: query })}</h2>
-            <Link to="/help/$slug" params={{ slug }} search={{}} className="text-small text-text-accent underline">
-              {t('helpdesk.centre.all')}
-            </Link>
-          </div>
+          <Link to="/help/$slug" params={{ slug }} search={{}} className="self-end text-small text-text-accent underline">
+            {t('helpdesk.centre.all')}
+          </Link>
           {(home.results ?? []).length === 0 ? (
-            <EmptyState icon={SearchX} title={t('helpdesk.centre.noResults', { q: query })} description={t('helpdesk.centre.noResultsDescription')} />
+            <EmptyState icon={SearchX} title={t('helpdesk.centre.noResults', { q: query })} />
           ) : (
             <ArticleList slug={slug} articles={home.results ?? []} />
           )}
@@ -214,7 +211,7 @@ export function HelpCentreScreen() {
       ) : null}
       {shown !== null && query === '' ? (
         shown.categories.length === 0 ? (
-          <EmptyState icon={BookOpen} title={t('helpdesk.centre.empty')} description={t('helpdesk.centre.emptyDescription')} />
+          <EmptyState icon={BookOpen} title={t('helpdesk.centre.empty')} />
         ) : (
           <>
             {shown.categories.map((group) => (
@@ -243,7 +240,7 @@ export function HelpArticleScreen() {
     const [found, home] = await Promise.all([client.call('help-centre.articles.get', { centre: slug, article }), client.call('help-centre.home', { centre: slug, limit: 1 })]);
     return { article: found, name: home.name };
   });
-  if (read.error?.code === 'not_found') return <NotHere title={t('helpdesk.article.notFound')} description={t('helpdesk.centre.articleNotFoundDescription')} />;
+  if (read.error?.code === 'not_found') return <NotHere title={t('helpdesk.article.notFound')} />;
   const shown = read.data;
   return (
     <CentreFrame slug={slug} name={shown?.name ?? null} titled={false}>

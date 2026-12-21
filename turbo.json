@@ -28,7 +28,7 @@
     "test": {
       "dependsOn": ["transit"],
       "outputs": [".check/vitest.json"],
-      "env": ["CHECK_TEST_PLAN", "E2E_RELAY"],
+      "env": ["CHECK_TEST_PLAN", "E2E_RELAY", "MADOS_NATIVE"],
       "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/packages/*/*/migrations/**"],
       "passThroughEnv": ["DATABASE_URL", "DATABASE_APP_URL", "DATABASE_MIGRATOR_URL", "MADOS_ON_TEST_MACHINE", "E2E_WORKERS", "MADOS_ACCEPTANCE_DEADLINE"]
     }

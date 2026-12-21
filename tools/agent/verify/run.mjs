@@ -7,13 +7,16 @@ import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { repoRoot, toPosix } from '../lib.mjs';
+import { serverOption } from '../rust-server.mjs';
 import { machines } from '../place.mjs';
 import { Verify } from './lib.mjs';
 import { envError, readState, slug } from './state.mjs';
 
 const USAGE = 'Usage: pnpm verify <script.mjs|script.ts> (start the app first with pnpm verify:up), or pnpm verify --remote <script>';
 const remote = process.argv.includes('--remote') && process.env['MADOS_ON_TEST_MACHINE'] !== '1';
-const scriptArg = process.argv.slice(2).filter((a) => a !== '--remote')[0];
+const { server, rest, problem } = serverOption(process.argv.slice(2));
+if (problem) envError(problem);
+const scriptArg = rest.filter((a) => a !== '--remote')[0];
 if (!scriptArg || scriptArg.startsWith('-')) {
   console.log(USAGE);
   process.exit(2);
@@ -28,7 +31,7 @@ if (!existsSync(scriptPath)) {
 const root = repoRoot(from);
 if (remote) {
   const { runAnywhere } = await machines('client');
-  const result = await runAnywhere({ root, kind: 'verify', args: [toPosix(path.relative(root, scriptPath))] });
+  const result = await runAnywhere({ root, kind: 'verify', args: [toPosix(path.relative(root, scriptPath)), '--server', server] });
   if (typeof result === 'number') process.exit(result);
   envError(`the test machine cannot be reached (${result.unreachable}). Run pnpm verify:up and pnpm verify here instead`);
 }

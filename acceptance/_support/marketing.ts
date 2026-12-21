@@ -230,7 +230,7 @@ export async function eventsAbout(h: Harness, id: string, type: string): Promise
 
 export async function notifiedAbout(h: Harness, expect: Expect, who: string, id: string, subAccount = 'Acme'): Promise<number> {
   const list = await done(expect, rest(h, who, subAccount), R.NotificationList, {}, `reading ${who}'s Notifications`);
-  return list.notifications.filter((n) => n.recordId === id).length;
+  return list.notifications.filter((n) => n.recordId === id).reduce((sum, n) => sum + n.count, 0);
 }
 
 export function words(outcome: Outcome): string {

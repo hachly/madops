@@ -132,7 +132,7 @@ const DUPLICATES: Kind = {
   label: 'setting (contacts.duplicates)',
   kind: 'setting',
   tool: 'contacts.settings.update',
-  name: 'Duplicate Contacts',
+  name: 'Duplicate rules',
   key: 'contacts.duplicates',
   v1: { value: 'not-allowed' },
   v2: { value: 'not-allowed' },

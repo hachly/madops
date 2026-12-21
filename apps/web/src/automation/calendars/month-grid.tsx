@@ -38,7 +38,10 @@ export function MonthGrid({ days, month, bookings, blocks = [], onOpenBlock, cal
     const map = new Map<string, { booking: ListedBooking; minutes: number }[]>();
     for (const booking of bookings) {
       const at = wallClock(booking.start, zone);
-      map.set(at.date, [...(map.get(at.date) ?? []), { booking, minutes: at.minutes }]);
+      const entries = map.get(at.date);
+      const row = { booking, minutes: at.minutes };
+      if (entries) entries.push(row);
+      else map.set(at.date, [row]);
     }
     for (const list of map.values()) list.sort((a, b) => a.minutes - b.minutes);
     return map;
@@ -48,7 +51,12 @@ export function MonthGrid({ days, month, bookings, blocks = [], onOpenBlock, cal
     for (const block of blocks) {
       const from = wallClock(block.start, zone);
       const to = wallClock(block.end, zone);
-      for (const d of days) if (d >= from.date && (d < to.date || (d === to.date && (to.minutes > 0 || d === from.date)))) map.set(d, [...(map.get(d) ?? []), block]);
+      for (const d of days) {
+        if (d < from.date || d > to.date || (d === to.date && to.minutes === 0 && d !== from.date)) continue;
+        const entries = map.get(d);
+        if (entries) entries.push(block);
+        else map.set(d, [block]);
+      }
     }
     return map;
   }, [blocks, days, zone]);

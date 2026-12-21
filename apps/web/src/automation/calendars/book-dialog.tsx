@@ -427,7 +427,6 @@ export function BookDialog({ open, calendars: given, initialCalendarId = null, i
                   : t('calendars.dialog.rentalRate', { hour: format.micros(rental.perHour.amountMicros, rental.perHour.currency) })}
               </p>
             ) : null}
-            {mode === 'custom' ? <p className="text-small text-text-muted">{t('calendars.dialog.customHint')}</p> : null}
             {mode === 'slots' ? (
               <>
                 {slots.error ? <Notice tone="danger" title={t('calendars.slots.error')} description={slots.error.message} /> : null}
@@ -551,7 +550,7 @@ export function BookDialog({ open, calendars: given, initialCalendarId = null, i
           </FieldRow>
 
           <FieldRow label={t('calendars.dialog.note')} htmlFor="book-note">
-            <Textarea id="book-note" value={note} onChange={(e) => setNote(e.target.value)} placeholder={t('calendars.dialog.noteHint')} data-testid="book-note" />
+            <Textarea id="book-note" value={note} onChange={(e) => setNote(e.target.value)} data-testid="book-note" />
           </FieldRow>
 
           <div className="flex justify-end gap-2 pt-1">

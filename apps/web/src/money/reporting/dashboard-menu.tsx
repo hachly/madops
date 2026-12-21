@@ -140,9 +140,8 @@ export function DashboardMenu({ dashboard, isDefault, onDeleted }: { dashboard: 
   );
 }
 
-export function Frame({ title, description, testId, error, onClose, onSave, saveLabel, disabled, children }: {
+export function Frame({ title, testId, error, onClose, onSave, saveLabel, disabled, children }: {
   title: string;
-  description?: string;
   testId: string;
   error: ToolCallError | null;
   onClose: () => void;
@@ -154,7 +153,7 @@ export function Frame({ title, description, testId, error, onClose, onSave, save
   const { t } = useApp();
   return (
     <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={title} {...(description ? { description } : {})} closeLabel={t('shell.close')} data-testid={testId}>
+      <DialogContent title={title} closeLabel={t('shell.close')} data-testid={testId}>
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -227,7 +226,6 @@ function ShareDialog({ dashboard, onClose }: { dashboard: Dashboard; onClose: ()
   return (
     <Frame
       title={t('money.report.share')}
-      description={t('money.report.shareDescription')}
       testId="dashboard-share-dialog"
       error={error}
       onClose={onClose}
@@ -292,7 +290,6 @@ function CopyAtAccount({ dashboard, from, onClose }: { dashboard: Dashboard; fro
   return (
     <Frame
       title={t('money.report.copyTo')}
-      description={t('money.report.copyDescription')}
       testId="dashboard-copy-dialog"
       error={error}
       onClose={onClose}
@@ -327,7 +324,6 @@ function TemplateDialog({ dashboard, onClose }: { dashboard: Dashboard; onClose:
     <SaveAsTemplateDialog
       open
       onClose={onClose}
-      type="dashboard"
       defaultName={dashboard.name}
       tool="dashboard-templates.create"
       input={(name) => ({ dashboardId: dashboard.id, name })}
@@ -350,7 +346,7 @@ function ThemeDialog({ dashboard, onClose }: { dashboard: Dashboard; onClose: ()
       done: () => (reset ? t('money.report.themeReset') : t('money.report.themeSaved')),
     });
   return (
-    <Frame title={t('money.report.theme')} description={t('money.report.themeDescription')} testId="dashboard-theme-dialog" error={error} onClose={onClose} onSave={() => save(false)}>
+    <Frame title={t('money.report.theme')} testId="dashboard-theme-dialog" error={error} onClose={onClose} onSave={() => save(false)}>
       <FieldRow label={t('money.report.accent')} htmlFor="theme-accent">
         <Input id="theme-accent" type="color" className="h-control w-20 p-1" value={accent} onChange={(e) => setAccent(e.target.value)} data-testid="theme-accent" />
       </FieldRow>
@@ -368,9 +364,7 @@ function ThemeDialog({ dashboard, onClose }: { dashboard: Dashboard; onClose: ()
           </SelectContent>
         </Select>
       </FieldRow>
-      {theme.fromBrand ? (
-        <p className="text-small text-text-muted">{t('money.report.themeFromBrand')}</p>
-      ) : (
+      {theme.fromBrand ? null : (
         <Button variant="ghost" size="sm" className="self-start" onClick={() => save(true)} data-testid="theme-reset">
           {t('money.report.themeUseBrand')}
         </Button>
@@ -392,7 +386,6 @@ function EmbedsDialog({ dashboard, onClose }: { dashboard: Dashboard; onClose: (
   return (
     <Frame
       title={t('money.report.embeds')}
-      description={t('money.report.embedsDescription')}
       testId="dashboard-embeds-dialog"
       error={error}
       onClose={onClose}
@@ -408,7 +401,6 @@ function EmbedsDialog({ dashboard, onClose }: { dashboard: Dashboard; onClose: (
       <div className="flex flex-col gap-1">
         <Label htmlFor="embeds-hosts">{t('money.report.embedHosts')}</Label>
         <Textarea id="embeds-hosts" rows={3} className="font-mono" placeholder={t('money.report.embedHostsPlaceholder')} value={hosts} onChange={(e) => setHosts(e.target.value)} data-testid="embeds-hosts" />
-        <span className="text-caption text-text-muted">{t('money.report.embedHostsHint')}</span>
       </div>
     </Frame>
   );

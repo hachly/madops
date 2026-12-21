@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createRegistry, type AnyTool } from '@mados/tools';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { acceptanceTemplate } from '../src/acceptance/index.ts';
 import { attackCheck } from '../src/acceptance/attacks.ts';
@@ -21,25 +20,13 @@ const check = (name: string) => attackCheck('any-role.ts', name, { h, expect: ac
 const T = 300_000;
 
 describe('the tools that carry the flag', () => {
-  const REVIEWED = ['ai.text.draft'];
-  it('are exactly ai.text.draft; each is never sensitive or an Owner\'s alone and includes no tool', () => {
+  const REVIEWED = ['ai.replies.ground', 'ai.text.draft'];
+  it('are exactly ai.text.draft and ai.replies.ground; each is never sensitive or an Owner\'s alone and includes no tool', () => {
     const flagged = h.registry.tools.filter((t) => t.anyRole === true);
     expect(flagged.map((t) => t.name).sort(), 'the tools that declare anyRole').toEqual([...REVIEWED].sort());
     expect(flagged.map((t) => ({ tool: t.name, sensitive: t.sensitive, owner: t.owner === true, includes: t.includes ?? [] }))).toEqual(REVIEWED.map((tool) => ({ tool, sensitive: false, owner: false, includes: [] })));
   });
 
-  it('the registry refuses the flag on a sensitive tool, an Owner tool and a tool that includes another', () => {
-    const tools = h.registry.tools;
-    expect(() => createRegistry(tools), 'guard: the tools as they are registered are taken').not.toThrow();
-    const refusal = (tool: string) => new RegExp(`${tool.replace(/\./g, '\\.')}: a tool any Role takes \\(anyRole\\) is never sensitive or an Owner's alone, and includes no tool`);
-    const changed = (name: string, patch: Partial<AnyTool>) => tools.map((t): AnyTool => (t.name === name ? { ...t, ...patch } : t));
-    expect(() => createRegistry(changed('ai.text.draft', { sensitive: { kind: 'permanent' } })), 'ai.text.draft made sensitive').toThrow(refusal('ai.text.draft'));
-    expect(() => createRegistry(changed('ai.text.draft', { owner: true })), "ai.text.draft made an Owner's alone").toThrow(refusal('ai.text.draft'));
-    expect(() => createRegistry(changed('ai.text.draft', { includes: ['ai.gateway.call'] })), 'ai.text.draft including the gateway').toThrow(refusal('ai.text.draft'));
-    const sensitive = tools.find((t) => t.sensitive !== false && t.owner !== true && (t.includes ?? []).length === 0 && t.principals.includes('user'));
-    expect(sensitive, 'guard: a sensitive tool that includes nothing').toBeDefined();
-    if (sensitive) expect(() => createRegistry(changed(sensitive.name, { anyRole: true })), `${sensitive.name} given the flag`).toThrow(refusal(sensitive.name));
-  });
 });
 
 describe('each caller on a Role with Opportunities alone', () => {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, EmptyState, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Skeleton, Switch } from '@mados/ui';
+import { Button, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Skeleton, Switch } from '@mados/ui';
 import { CalendarSync, ChevronDown, Plus, TriangleAlert, Video } from 'lucide-react';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
@@ -90,6 +90,8 @@ export function CalendarConnections({ header }: { header: (actions: ReactNode) =
   const disclosure = useGoogleDisclosure();
   const start = (provider: string, kind: 'calendar' | 'video') => disclosure.ask(googleFeatureOf(provider), () => startNow(provider, kind));
   const scheduling = startable.find(p => p.includesGoogleMeet);
+  const meetOf = (c: Connection) => (c.provider === 'google' && c.kind === 'calendar' ? live.find((m) => m.provider === 'google-meet' && m.userId === c.userId) ?? null : null);
+  const shown = live.filter((c) => !(c.provider === 'google-meet' && live.some((g) => g.provider === 'google' && g.kind === 'calendar' && g.userId === c.userId)));
   const connectButton =
     startable.length === 0 ? null : (
       <Menu>
@@ -117,7 +119,7 @@ export function CalendarConnections({ header }: { header: (actions: ReactNode) =
       {connecting ? <ConnectingNotice connecting={connecting} onDismiss={dismiss} /> : null}
       {disclosure.dialog}
       {connections.data && startable.length === 0 && (connections.data.providers ?? []).length === 0 ? (
-        <Notice tone="info" title={t('calendars.sync.noProviders')} description={t('calendars.sync.noProvidersDescription')} data-testid="calendar-no-providers" />
+        <Notice tone="info" title={t('calendars.sync.noProviders')} data-testid="calendar-no-providers" />
       ) : null}
       {clashes.data && clashes.data.clashes.length > 0 ? (
         <section className="flex flex-col gap-3" aria-labelledby="clashes-title">
@@ -131,14 +133,11 @@ export function CalendarConnections({ header }: { header: (actions: ReactNode) =
       ) : null}
       {connections.error ? <ReadError error={connections.error} onRetry={() => void connections.refresh()} /> : null}
       {!connections.data && !connections.error ? <Skeleton className="h-24 w-full" /> : null}
-      {connections.data && live.length === 0 ? (
-        <SettingsCard>
-          <EmptyState icon={CalendarSync} title={t('calendars.sync.empty')} description={t('calendars.sync.emptyDescription')} data-testid="calendar-sync-empty" />
-        </SettingsCard>
-      ) : null}
-      {live.map((c) => (
-        <ConnectionCard key={c.id} connection={c} canSignIn={startable.some((p) => p.name === c.provider && p.kind === c.kind)} onSignIn={() => start(c.provider, c.kind)} />
-      ))}
+      {shown.map((c) => {
+        const meet = meetOf(c);
+        const again = meet && scheduling ? scheduling : startable.find((p) => p.name === c.provider && p.kind === c.kind);
+        return <ConnectionCard key={c.id} connection={c} meet={meet} canSignIn={again !== undefined} onSignIn={() => (again ? start(again.name, again.kind) : undefined)} />;
+      })}
       </div>
     </>
   );
@@ -180,7 +179,7 @@ function ConnectingNotice({ connecting, onDismiss }: { connecting: Connecting; o
   );
 }
 
-function ConnectionCard({ connection, canSignIn, onSignIn }: { connection: Connection; canSignIn: boolean; onSignIn: () => void }) {
+function ConnectionCard({ connection, meet, canSignIn, onSignIn }: { connection: Connection; meet: Connection | null; canSignIn: boolean; onSignIn: () => void }) {
   const { t, format } = useApp();
   const { change } = useSettingsChange();
   const update = (calendarId: string, next: { blocks?: boolean; receivesBookings?: boolean }) =>
@@ -198,37 +197,35 @@ function ConnectionCard({ connection, canSignIn, onSignIn }: { connection: Conne
       done: () => t('calendars.sync.saved'),
       refresh: SYNC_READS,
     });
-  const disconnect = () => void change({ tool: 'calendars.connections.disconnect', input: { id: connection.id }, manage: false, done: () => t('calendars.sync.disconnected', { provider: providerName(t, connection.provider) }), refresh: SYNC_READS });
+  const broken = connection.status === 'broken' || meet?.status === 'broken';
+  const disconnect = async () => {
+    for (const one of [connection, ...(meet ? [meet] : [])]) {
+      const done = await change({ tool: 'calendars.connections.disconnect', input: { id: one.id }, manage: false, done: () => t('calendars.sync.disconnected', { provider: providerName(t, one.provider) }), refresh: SYNC_READS });
+      if (!done.ok) return;
+    }
+  };
+  const synced = connection.lastSyncedAt ? t('calendars.sync.lastSynced', { when: format.dateTime(new Date(connection.lastSyncedAt)) }) : t('calendars.sync.neverSynced');
   return (
     <SettingsCard
       data-testid="calendar-connection"
       data-provider={connection.provider}
       title={providerLabel(t, connection.provider, connection.kind)}
-      description={connection.lastSyncedAt ? t('calendars.sync.lastSynced', { when: format.dateTime(new Date(connection.lastSyncedAt)) }) : t('calendars.sync.neverSynced')}
+      description={meet ? `${synced} · ${t('calendars.sync.withMeet')}` : synced}
       aside={
         <>
-          <Badge tone={connection.status === 'connected' ? 'success' : 'danger'}>{t(`calendars.sync.status.${connection.status}` as MessageKey)}</Badge>
-          <Button size="sm" variant="ghost" onClick={disconnect} data-testid="calendar-disconnect">
-            {t('calendars.sync.disconnect')}
+          {broken && canSignIn ? (
+            <Button size="sm" variant="primary" onClick={onSignIn} data-testid="calendar-sign-in-again">
+              {t('connections.reconnect')}
+            </Button>
+          ) : null}
+          <Button size="sm" variant="ghost" onClick={() => void disconnect()} data-testid="calendar-disconnect">
+            {broken ? t('connections.remove') : t('calendars.sync.disconnect')}
           </Button>
         </>
       }
     >
       <div className="flex flex-col gap-3 px-6 py-3">
-        {connection.status === 'broken' ? (
-          <Notice
-            tone="warning"
-            title={t('calendars.sync.broken')}
-            description={t('calendars.sync.brokenDescription')}
-            action={
-              canSignIn ? (
-                <Button size="sm" onClick={onSignIn} data-testid="calendar-sign-in-again">
-                  {t('calendars.sync.signInAgain')}
-                </Button>
-              ) : undefined
-            }
-          />
-        ) : null}
+        {broken ? <Notice tone="warning" title={t('calendars.sync.broken')} description={connection.kind === 'video' && !meet ? t('calendars.sync.brokenVideoDescription') : t('calendars.sync.brokenDescription')} /> : null}
         {connection.withoutLink.length > 0 ? <Notice tone="warning" title={t('calendars.sync.withoutLink', { count: connection.withoutLink.length })} description={connection.withoutLink.map((b) => `${b.calendar} ${format.dateTime(new Date(b.start))}`).join(', ')} /> : null}
         {connection.calendars.length > 0 ? (
           <ul className="flex flex-col divide-y divide-border">

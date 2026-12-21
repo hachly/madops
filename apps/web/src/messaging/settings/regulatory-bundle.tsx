@@ -44,10 +44,10 @@ export function useHomeCountry(): string | null {
 type Detail = ToolOutput<'regulatory-bundles.requirements'>['fields'][number];
 
 const KNOWN_DETAILS: Readonly<Record<string, { help?: true; type?: 'email' | 'phone'; choices?: Readonly<Record<string, string>> }>> = {
-  business_registration_identifier: { help: true, choices: { 'UK:CRN': 'ukCrn', 'US:EIN': 'usEin', 'CA:CBN': 'caCbn', 'AU:ACN': 'auAcn', OTHER: 'other' } },
-  business_registration_number: { help: true },
+  business_registration_identifier: { choices: { 'UK:CRN': 'ukCrn', 'US:EIN': 'usEin', 'CA:CBN': 'caCbn', 'AU:ACN': 'auAcn', OTHER: 'other' } },
+  business_registration_number: {},
   business_website: { help: true },
-  first_name: { help: true },
+  first_name: {},
   last_name: {},
   phone_number: { help: true, type: 'phone' },
   email: { help: true, type: 'email' },
@@ -270,7 +270,7 @@ export function BundleDialog({ country: fixed, numberType: fixedType, bundle, on
   );
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent title={t(bundle ? 'messaging.bundle.fixTitle' : 'messaging.bundle.title')} description={t('messaging.bundle.hint')} closeLabel={t('shell.close')}>
+      <DialogContent title={t(bundle ? 'messaging.bundle.fixTitle' : 'messaging.bundle.title')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3" data-testid="bundle-form">
           {bundle || fixed ? (
             <p className="text-small text-text-secondary">{t('messaging.bundle.for', { country: name(country), type: t(`messaging.numbers.type.${numberType}` as MessageKey) })}</p>
@@ -518,7 +518,6 @@ function BundleDetails({ bundle: b, readOnly, onFix }: { bundle: Bundle; readOnl
           {b.carrierRef === null ? <span className="text-text-muted">{t('messaging.bundle.noCarrierRef')}</span> : <Mono className="text-mono-meta wrap-anywhere">{b.carrierRef}</Mono>}
         </DetailRow>
       </DetailList>
-      {b.carrierRef === null ? null : <p className="text-small text-text-muted">{t('messaging.bundle.carrierRefHint')}</p>}
     </div>
   );
 }
@@ -534,7 +533,6 @@ export function Bundles({ readOnly }: { readOnly: boolean }) {
   return (
     <SettingsCard
       title={t('messaging.bundle.list')}
-      description={t('messaging.bundle.listHint')}
       data-testid="phone-bundles"
       aside={
         <Button size="sm" disabled={readOnly} onClick={() => setEditing('new')} data-testid="bundle-add">

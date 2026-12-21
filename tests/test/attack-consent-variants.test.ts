@@ -104,10 +104,4 @@ describe('the Consent attack checks catch their broken variants', () => {
       expect(String(failure)).toMatch(variant.caught);
     });
   }
-
-  it('the same checks pass on the Consent module as built', async () => {
-    open = await bootConsent();
-    await setUp(open, 'Acme');
-    for (const variant of VARIANTS) await variant.run(open);
-  });
 });

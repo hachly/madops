@@ -667,7 +667,7 @@ describe('the import dialog', () => {
             run: checked.run,
           },
           'one ready and one rejected; row 2 goes to both, the page with its own version, row 3 says why; Mood named; Schedule 1 post',
-        ).toEqual({ summary: true, ignored: 'These columns mean nothing here and were left out: Mood', statuses: ['ready', 'rejected'], two: true, three: true, run: 'Schedule 1 post' });
+        ).toEqual({ summary: true, ignored: 'Columns left out: Mood', statuses: ['ready', 'rejected'], two: true, three: true, run: 'Schedule 1 post' });
         const before = ok<{ posts: Post[] }>(await sam().call('social.posts.list', { accountId: social.id, limit: 100 }), "listing the page's posts");
         expect(before.posts.filter((p) => p.text === ready), 'checking scheduled nothing').toEqual([]);
 

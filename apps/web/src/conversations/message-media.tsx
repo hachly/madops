@@ -162,7 +162,6 @@ function SharedPreview({ kind, file }: { kind: MediaShareKind; file?: Attachment
           <>
             <Icon icon={ImageOff} className="mb-1 opacity-70" />
             <span className="text-small-medium">{t('conversations.shared.unavailable')}</span>
-            <span className="text-caption">{t('conversations.shared.noCopy')}</span>
           </>
         )}
       </div>

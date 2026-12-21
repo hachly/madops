@@ -10,7 +10,7 @@ import type { ToolCallError } from '../../../api/tools.ts';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
 import { todayIn } from '../../../money/common.tsx';
-import { useFigureText, useFigureWords, WithHint, type FigureKey } from '../campaigns-parts.tsx';
+import { useFigureText, useFigureWords, type FigureKey } from '../campaigns-parts.tsx';
 import type { AdFigures } from '../common.tsx';
 import { humanize } from './editor-model.ts';
 
@@ -128,7 +128,7 @@ export function RefusalNotice({ error, shown: fields }: { error: ToolCallError |
   return rest ? <Notice tone="danger" title={rest} data-testid="ads-editor-refusal" /> : null;
 }
 
-export function ChoiceCard({ selected, title, description, onSelect, disabled = false, testId }: { selected: boolean; title: string; description: string; onSelect: () => void; disabled?: boolean; testId?: string }) {
+export function ChoiceCard({ selected, title, description, onSelect, disabled = false, testId }: { selected: boolean; title: string; description?: string; onSelect: () => void; disabled?: boolean; testId?: string }) {
   return (
     <button
       type="button"
@@ -144,7 +144,7 @@ export function ChoiceCard({ selected, title, description, onSelect, disabled = 
     >
       <span className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="text-body-medium text-text">{title}</span>
-        <span className="text-small text-text-secondary">{description}</span>
+        {description ? <span className="text-small text-text-secondary">{description}</span> : null}
       </span>
       <span className={cn('mt-0.5 inline-flex size-checkbox shrink-0 items-center justify-center rounded-full border', selected ? 'border-accent' : 'border-border-control')}>
         {selected ? <span className="size-2 rounded-full bg-accent" /> : null}
@@ -208,9 +208,7 @@ export function FigureStrip({ kind, id, currency, timeZone }: { kind: 'campaign'
         <dl className="grid grid-cols-3 gap-x-4 gap-y-3 sm:grid-cols-5">
           {cells.map(([key, value]) => (
             <div key={key} className="flex min-w-0 flex-col">
-              <dt className="text-small text-text-muted">
-                <WithHint label={words.label(key)} hint={words.hint(key)} />
-              </dt>
+              <dt className="text-small text-text-muted">{words.label(key)}</dt>
               <dd className="truncate text-body-medium text-text tabular-nums">{value}</dd>
             </div>
           ))}

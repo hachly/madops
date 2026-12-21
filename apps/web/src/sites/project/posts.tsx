@@ -47,13 +47,8 @@ const ALL = 'all';
 const FILTERS = [ALL, 'draft', 'scheduled', 'published', 'trash'] as const;
 const tone = (s: PostItem['status']) => (s === 'published' ? 'success' : s === 'scheduled' ? 'accent' : 'neutral');
 
-function PartHeader({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <h2 className="text-title-sm text-text">{title}</h2>
-      <p className="text-body text-text-muted">{description}</p>
-    </div>
-  );
+function PartHeader({ title }: { title: string }) {
+  return <h2 className="text-title-sm text-text">{title}</h2>;
 }
 
 export function PostsPart({ project, postId, onOpen }: { project: Project; postId: string | null; onOpen: (id: string | null) => void }) {
@@ -71,7 +66,7 @@ function PostList({ project, onOpen }: { project: Project; onOpen: (id: string) 
   return (
     <section className="flex flex-col gap-4" data-testid="part-posts-view">
       <div className="flex flex-wrap items-end justify-between gap-2">
-        <PartHeader title={t('sites.posts.title')} description={t('sites.posts.description')} />
+        <PartHeader title={t('sites.posts.title')} />
         <div className="flex flex-wrap gap-2">
           <Select value={status} onValueChange={(v) => setStatus(FILTERS.find((f) => f === v) ?? ALL)}>
             <SelectTrigger className="w-36" aria-label={t('sites.list.status')} data-testid="posts-status">
@@ -109,7 +104,7 @@ function PostList({ project, onOpen }: { project: Project; onOpen: (id: string) 
       ) : null}
       {list.error ? <ReadNotice title={t('sites.list.readError')} error={list.error} /> : null}
       {list.loading ? <Skeleton className="h-row w-full" /> : null}
-      {list.data && list.data.posts.length === 0 ? <EmptyState icon={Newspaper} title={status === 'trash' ? t('sites.posts.trashEmpty') : t('sites.posts.none')} /> : null}
+      {list.data && list.data.posts.length === 0 && status === 'trash' ? <EmptyState icon={Newspaper} title={t('sites.posts.trashEmpty')} /> : null}
       {list.data && list.data.posts.length > 0 ? (
         <div className="overflow-x-auto">
           <Table aria-label={t('sites.posts.title')}>
@@ -299,7 +294,7 @@ function DraftPostsDialog({ open, project, onClose, onMade }: { open: boolean; p
   const fieldError = (path: string) => error?.fieldMessage(path) ?? null;
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('sites.posts.ai')} description={t('sites.posts.aiDescription')} closeLabel={t('shell.close')} data-testid="posts-ai-dialog">
+      <DialogContent title={t('sites.posts.ai')} closeLabel={t('shell.close')} data-testid="posts-ai-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -332,7 +327,7 @@ function DraftPostsDialog({ open, project, onClose, onMade }: { open: boolean; p
               </SelectContent>
             </Select>
           </FieldRow>
-          {cost ? <Notice tone="info" title={t('sites.posts.aiCost', { cost: format.micros(cost.amountMicros, cost.currency) })} description={t('sites.posts.aiCostDescription')} data-testid="posts-ai-cost" /> : null}
+          {cost ? <Notice tone="info" title={t('sites.posts.aiCost', { cost: format.micros(cost.amountMicros, cost.currency) })} data-testid="posts-ai-cost" /> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
@@ -396,7 +391,7 @@ function ImportPostsDialog({ open, project, onClose, onMade }: { open: boolean; 
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('sites.posts.import')} description={t('sites.posts.importDescription')} closeLabel={t('shell.close')} data-testid="posts-import-dialog">
+      <DialogContent title={t('sites.posts.import')} closeLabel={t('shell.close')} data-testid="posts-import-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -587,11 +582,6 @@ function PostForm({ post, back, onClose }: { post: Post; back: ReactNode; onClos
           </Badge>
           {post.status === 'scheduled' && post.scheduledFor ? <Mono className="text-mono-meta text-text-muted">{format.dateTime(new Date(post.scheduledFor))}</Mono> : null}
           {post.status !== 'draft' && post.changed && !dirty ? <span className="text-caption text-text-muted">{t('sites.posts.unpublishedChanges')}</span> : null}
-          {dirty ? (
-            <Badge tone="warning" data-testid="post-unsaved">
-              {t('sites.posts.unsaved')}
-            </Badge>
-          ) : null}
           <div className="ms-auto flex items-center gap-2">
             {post.url ? (
               <Button asChild variant="ghost" size="sm">
@@ -637,7 +627,7 @@ function PostForm({ post, back, onClose }: { post: Post; back: ReactNode; onClos
           <PostBody draft={fields.body} onChange={set('body')} />
         </div>
         <div className="flex w-full shrink-0 flex-col gap-4 xl:w-80">
-          <Card title={t('sites.posts.goLive')}>
+          <Card>
             <div className="flex flex-col gap-2 p-3">
               {post.checks.length > 0 ? <Notice tone="warning" title={t('sites.page.warnings')} description={post.checks.map((c) => c.message).join(' ')} data-testid="post-checks" /> : null}
               <FieldRow label={t('sites.posts.at')} htmlFor="post-at" error={fieldError('at')}>

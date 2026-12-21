@@ -140,7 +140,7 @@ export interface StepChoice {
   group: StepGroup;
   icon: LucideIcon;
   label: MessageKey;
-  make: () => NewStep;
+  make: (me?: string) => NewStep;
   then?: (firstId: string) => NewStep;
   unlisted?: true;
   fits?: (step: Step) => boolean;
@@ -173,7 +173,7 @@ export const STEP_CHOICES = [
   { id: 'add-followers', kind: 'assign', group: 'contact', icon: Users, label: 'automation.picker.action.add-followers', make: () => ({ kind: 'assign', action: 'add-followers', userIds: [] }) },
   { id: 'remove-followers', kind: 'assign', group: 'contact', icon: UserMinus, label: 'automation.picker.action.remove-followers', make: () => ({ kind: 'assign', action: 'remove-followers', userIds: [] }) },
   { id: 'note', kind: 'note', group: 'contact', icon: NotebookPen, label: 'automation.step.note', make: () => ({ kind: 'note', body: '' }) },
-  { id: 'task', kind: 'task', group: 'contact', icon: ListPlus, label: 'automation.step.task', make: () => ({ kind: 'task', title: '', assignee: 'owner' }) },
+  { id: 'task', kind: 'task', group: 'contact', icon: ListPlus, label: 'automation.step.task', make: (me) => ({ kind: 'task', title: '', assignee: me ? { userId: me } : 'owner' }) },
   { id: 'delete', kind: 'delete', group: 'contact', icon: Trash2, label: 'automation.step.delete', make: () => ({ kind: 'delete' }) },
   {
     id: 'dnd',
@@ -498,8 +498,8 @@ function choiceOf(step: Step): StepChoice | undefined {
   return [...fitting].sort((a, b) => weight(b) - weight(a))[0] ?? same[0];
 }
 
-export function stepsOf(choice: StepChoice, taken: ReadonlySet<string>): Step[] {
-  const first: Step = { ...choice.make(), id: newKey(choice.id, taken) };
+export function stepsOf(choice: StepChoice, taken: ReadonlySet<string>, me?: string): Step[] {
+  const first: Step = { ...choice.make(me), id: newKey(choice.id, taken) };
   if (!choice.then) return [first];
   const second: Step = { ...choice.then(first.id), id: newKey(choice.id, new Set([...taken, first.id])) };
   return [first, second];

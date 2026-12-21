@@ -30,7 +30,7 @@ it('gives a new or returning customer directions before operator sign-in on the 
     await page.keyboard.press('Tab');
     expect(await signup.and(page.locator(':focus')).count()).toBe(1);
     await page.keyboard.press('Enter');
-    await page.getByTestId('sign-up-summary').waitFor();
+    await page.getByTestId('sign-up-identity').waitFor();
     expect(new URL(page.url()).pathname).toBe('/sign-up');
   } finally { await page.context().close(); }
 });

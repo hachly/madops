@@ -45,9 +45,9 @@ export function PipelineReport({ pipeline }: { pipeline: Pipeline }) {
         </Select>
       </div>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <Stat label={t('opportunities.report.winRate')} value={data ? percent(data.winRate) : ''} hint={t('opportunities.report.winRateHint')} loading={!data} />
+        <Stat label={t('opportunities.report.winRate')} value={data ? percent(data.winRate) : ''} loading={!data} />
         <Stat label={t('opportunities.report.averageWon')} value={data ? (data.averageWon ? format.micros(data.averageWon.amountMicros, data.averageWon.currency) : '—') : ''} loading={!data} />
-        <Stat label={t('opportunities.report.daysToWin')} value={data ? (data.averageDaysToWin === null ? '—' : format.number(data.averageDaysToWin)) : ''} hint={t('opportunities.report.daysToWinHint')} loading={!data} />
+        <Stat label={t('opportunities.report.daysToWin')} value={data ? (data.averageDaysToWin === null ? '—' : format.number(data.averageDaysToWin)) : ''} loading={!data} />
         <Stat label={t('opportunities.report.added')} value={data ? format.number(data.total) : ''} hint={data ? t('opportunities.report.addedHint', { won: format.number(data.statuses.won), lost: format.number(data.statuses.lost) }) : ''} loading={!data} />
       </div>
       <Card title={t('opportunities.report.byStage')} data-testid="report-stages">

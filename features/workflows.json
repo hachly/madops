@@ -3371,7 +3371,7 @@
     {
       "id": "workflows.action.task",
       "title": "Create a Task from a workflow",
-      "behaviour": "A task step creates a Task linked to the enrolled Record, with a title and description that can hold merge fields, an assignee (the Record's owner, a chosen User or the next User in turn) and a due date set from now. A later step can wait until the Task is completed.",
+      "behaviour": "A task step creates a Task linked to the enrolled Record, with a title and description that can hold merge fields, an assignee (the Record's owner, a chosen User or the next User in turn) and a due date set from now. A new step gives the Task to the User building the workflow; with the Record's owner, a chosen User gets it when the Record has no owner, and without one the step is skipped and Needs attention names the workflow and step once until it is published again. A later step can wait until the Task is completed.",
       "tools": ["workflows.update", "tasks.create"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "dependsOn": ["workflows.enrol", "tasks.create"],

@@ -77,7 +77,7 @@ export function AdTrends({ reads }: { reads: AdReads }) {
   return (
     <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
       {CHARTS.map((chart) => (
-        <TrendCard key={chart.metric} title={t(chart.title)} metric={chart.metric} query={reads.get(chart.metric)} testId={chart.testId} />
+        <TrendCard key={chart.metric} title={t(chart.title)} query={reads.get(chart.metric)} testId={chart.testId} />
       ))}
     </div>
   );
@@ -85,7 +85,7 @@ export function AdTrends({ reads }: { reads: AdReads }) {
 
 const isEmpty = (result: MetricResult) => !result.total.value && result.total.byCurrency.every((m) => !m.amountMicros) && result.series.every((p) => !p.value);
 
-function TrendCard({ title, metric, query, testId }: { title: string; metric: string; query: Query<MetricResult> | undefined; testId: string }) {
+function TrendCard({ title, query, testId }: { title: string; query: Query<MetricResult> | undefined; testId: string }) {
   const { t } = useApp();
   const figure = useMetricText();
   const result = query?.data;
@@ -105,7 +105,7 @@ function TrendCard({ title, metric, query, testId }: { title: string; metric: st
       />
     );
   else if (result === undefined) body = <Skeleton className="h-52 w-full" />;
-  else if (isEmpty(result)) body = <EmptyFigure metric={metric} />;
+  else if (isEmpty(result)) body = <EmptyFigure />;
   else
     body = (
       <div className="flex h-full flex-col">

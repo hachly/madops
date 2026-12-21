@@ -49,14 +49,13 @@ async function save(page: BrowserPage): Promise<boolean> {
   return page.getByTestId('ads-editor-unsaved').waitFor({ state: 'detached', timeout: WAIT }).then(() => true, () => false);
 }
 
-async function stripOf(strip: ReturnType<BrowserPage['getByTestId']>): Promise<{ label: string; hint: string; value: string }[]> {
+async function stripOf(strip: ReturnType<BrowserPage['getByTestId']>): Promise<{ label: string; value: string }[]> {
   await strip.locator('dt').first().waitFor({ state: 'visible', timeout: WAIT });
-  const cells: { label: string; hint: string; value: string }[] = [];
+  const cells: { label: string; value: string }[] = [];
   for (const cell of await strip.locator('dt').all()) {
-    const hint = (await cell.locator('button').first().getAttribute('aria-label')) ?? '';
     const label = ((await cell.textContent()) ?? '').trim();
     const value = ((await cell.locator('xpath=following-sibling::dd[1]').textContent().catch(() => null)) ?? '').trim();
-    cells.push({ label, hint, value });
+    cells.push({ label, value });
   }
   return cells;
 }
@@ -120,11 +119,11 @@ const bound = {
     const listed = await stripOf(list.getByTestId('ads-campaign-figures').first());
     const page = await editorOf(h, SAM, campaign.id);
     const strip = await stripOf(page.getByTestId('ads-editor-figures-campaign'));
-    const hintOf = new Map(listed.map((c) => [c.label, c.hint]));
-    const unlike = strip.filter((c) => !hintOf.has(c.label) || hintOf.get(c.label) !== c.hint || c.hint === '');
-    expect.equal(unlike.map((c) => c.label), [], `each figure is named as the 'Campaigns' list names it, with the same hint (editor ${JSON.stringify(strip.map((c) => [c.label, c.hint]))}, list ${JSON.stringify(listed.map((c) => [c.label, c.hint]))})`);
+    const names = new Set(listed.map((c) => c.label));
+    const unlike = strip.filter((c) => !names.has(c.label));
+    expect.equal(unlike.map((c) => c.label), [], `each figure is named as the 'Campaigns' list names it (editor ${JSON.stringify(strip.map((c) => c.label))}, list ${JSON.stringify(listed.map((c) => c.label))})`);
     const cpm = strip.find((c) => c.label === 'CPM');
-    expect.ok(cpm !== undefined && cpm.hint !== '', `CPM is among them, with a hint (${JSON.stringify(cpm ?? null)})`);
+    expect.ok(cpm !== undefined, `CPM is among them (${JSON.stringify(strip)})`);
     expect.equal(shownNumber(cpm?.value ?? ''), 20, `and shows a CPM of 20 ("${cpm?.value ?? ''}")`);
   },
 

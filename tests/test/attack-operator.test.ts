@@ -175,6 +175,42 @@ describe('an import', () => {
 });
 
 describe('the database, attacked as the app role', () => {
+  it('each Cloud projection checks the sealed caller independently of tool permissions', async () => {
+    const client = await h.pools.app.connect();
+    const owner = h.world.user('Owner of Harbor').id;
+    const operator = await operatorWith('read');
+    const staff = h.world.install;
+    if (!staff) throw new Error('No staff realm');
+    const calls = [
+      'cloud_accounts(NULL,NULL,NULL,1)', 'cloud_sub_accounts(NULL,NULL,1)', 'cloud_activity(NULL,true,7)',
+      'cloud_partners(now(),now(),NULL,NULL,1)', 'cloud_billing(NULL)', 'cloud_wallet(NULL)',
+      'cloud_calendars(NULL)', 'cloud_contacts(NULL)', 'cloud_conversations(NULL,7)', 'cloud_email(NULL,7)',
+      'cloud_marketing(NULL)', 'cloud_phone(NULL)', 'cloud_workflows(NULL)',
+    ];
+    try {
+      for (const tenant of [
+        [w.harbor, null, 'user', owner, null],
+        [w.harbor, null, 'connected-assistant', newId(), owner],
+        [w.harbor, null, 'operator', operator.id, null],
+        [w.harbor, w.acme, 'operator', operator.id, null],
+      ]) {
+        await client.query('BEGIN');
+        await client.query('SELECT tenancy.enter($1,$2,$3,$4,$5)', tenant);
+        for (const call of calls) {
+          await client.query('SAVEPOINT projection');
+          await expect(client.query(`SELECT 1 FROM ${call}`), call).rejects.toMatchObject({ code: '42501' });
+          await client.query('ROLLBACK TO projection');
+        }
+        await client.query('ROLLBACK');
+      }
+      await client.query('BEGIN');
+      await expect(client.query("SELECT tenancy.enter($1,NULL,'operator',$2,$3)", [staff.accountId, operator.id, owner])).rejects.toMatchObject({ code: '42501' });
+    } finally {
+      await client.query('ROLLBACK');
+      client.release();
+    }
+  });
+
   it('refuses hand-set Operator settings, and an Operator widening its own scope', async () => {
     const client = await h.pools.app.connect();
     try {

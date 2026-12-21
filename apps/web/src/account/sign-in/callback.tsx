@@ -6,6 +6,7 @@ import { Notice, Skeleton } from '@mados/ui';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { useEffect, useRef, useState } from 'react';
 import { useSession } from '../../api/api-context.tsx';
+import { ToolCallError, transportError } from '../../api/tools.ts';
 import { writeMemberSession } from '../../api/member-session.ts';
 import { finishSignIn, pendingPortal, SignInError } from '../../api/oidc.ts';
 import { useApp } from '../../app-context.tsx';
@@ -30,13 +31,14 @@ export function SignInCallback() {
           return;
         }
         setSession(session);
-        if (session.operator === true) void navigate({ to: '/operator', replace: true });
+        if (session.operator === true && next?.startsWith('/operator') === true) void navigate({ href: next, replace: true });
+        else if (session.operator === true) void navigate({ to: '/operator', replace: true });
         else if (next !== null) window.location.assign(next);
         else void navigate({ to: '/', replace: true });
       })
       .catch((error: unknown) => {
         if (error instanceof SignInError) setProblem(error.reason === 'stale' ? t('signIn.callbackStale') : error.reason === 'no-user' ? t('signIn.callbackNoUser') : (error.detail ?? t('signIn.failedDescription')));
-        else setProblem(error instanceof Error ? error.message : t('signIn.failedDescription'));
+        else setProblem((error instanceof ToolCallError ? error : transportError(true, error)).message);
       });
   }, [navigate, setSession, t]);
 
@@ -51,13 +53,13 @@ export function SignInCallback() {
         </div>
       ) : (
         <>
-          <Notice tone="danger" title={t('signIn.failed')} description={problem} data-testid="sign-in-problem" />
+          <Notice tone="danger" title={problem} data-testid="sign-in-problem" />
           {portal === null ? (
-            <Link to="/sign-in" className="text-body-medium text-text-accent underline">
+            <Link to="/sign-in" className="self-start text-body-medium text-text-accent hover:underline">
               {t('signIn.startAgain')}
             </Link>
           ) : (
-            <Link to="/portal/$slug" params={{ slug: portal }} className="text-body-medium text-text-accent underline">
+            <Link to="/portal/$slug" params={{ slug: portal }} className="self-start text-body-medium text-text-accent hover:underline">
               {t('signIn.startAgain')}
             </Link>
           )}

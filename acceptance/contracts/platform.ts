@@ -192,6 +192,7 @@ export const Preferences = z.object({
   dateFormat: z.enum(['month-day-year', 'day-month-year', 'year-month-day']),
   numberFormat: Locale,
   clock: z.enum(['12h', '24h']),
+  onboardingVideoSeen: z.boolean(),
 });
 
 export const PreferencesSet = contract({
@@ -203,6 +204,7 @@ export const PreferencesSet = contract({
     dateFormat: Preferences.shape.dateFormat.optional(),
     numberFormat: Locale.optional(),
     clock: Preferences.shape.clock.optional(),
+    onboardingVideoSeen: z.boolean().optional(),
   }),
   output: Preferences,
   errors: { forbidden: "another User's preferences", invalid_input: 'fields[].path "language": not supported (the message lists the supported languages)' },
@@ -655,8 +657,12 @@ export const NOTIFICATION_KINDS = ['message.new', 'record.assigned', 'record.cha
 
 export const Notification = z.object({
   id: Id,
+  ids: z.array(Id),
+  count: z.number().int(),
   kind: z.string(),
+  subAccountId: Id.nullable(),
   recordId: Id.nullable(),
+  url: z.string().nullable(),
   at: Instant,
   title: z.string(),
   body: z.string(),

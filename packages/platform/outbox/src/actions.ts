@@ -199,8 +199,15 @@ export interface AppendOptions {
   continues?: string;
 }
 
+const changes = new WeakMap<ClientBase, number>();
+
+export function changeVersion(client: ClientBase): number {
+  return changes.get(client) ?? 0;
+}
+
 async function insertEvents(tx: ClientBase, ctx: TenantContext, entryId: string, rows: OutboxRow[], action: string, tenantEntered: boolean): Promise<void> {
   if (rows.length === 0) return;
+  if (rows.some((row) => row.kind === 'change')) changes.set(tx, changeVersion(tx) + 1);
   const tenant = tenantEntered ? ctx.accountId : await transactionTenant(tx);
   if (tenant !== null) {
     if (tenant !== ctx.accountId) throw new ActionError(`${action}: the context's Account is not the transaction's tenant`);

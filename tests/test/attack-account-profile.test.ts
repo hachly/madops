@@ -324,9 +324,17 @@ describe('what an update changes', () => {
     }
   });
 
+  it('an address with no street lines yet is kept, as much of it as is known', async () => {
+    try {
+      const out = await update({ address: { lines: [], city: 'San Francisco', country: 'US' } });
+      expect(code(out), why(out)).toBe('ok');
+    } finally {
+      await reset();
+    }
+  });
+
   it('an address must have its lines, city and country in the right shape', async () => {
     for (const address of [
-      { lines: [], city: 'San Francisco', country: 'US' },
       { lines: ['1 Market Street'], country: 'US' },
       { lines: ['1 Market Street'], city: 'San Francisco' },
       { lines: ['1 Market Street'], city: 'San Francisco', country: 'us' },

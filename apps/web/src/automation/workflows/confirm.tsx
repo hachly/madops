@@ -12,7 +12,7 @@ import type { Definition } from './types.ts';
 
 export interface Question {
   title: string;
-  description: string;
+  description?: string;
   confirm: string;
 }
 
@@ -70,7 +70,7 @@ export function useConfirm(): { ask: Ask; dialog: ReactNode } {
   };
   const dialog = (
     <Dialog open={question !== null} onOpenChange={(open) => (open ? null : close(false))}>
-      <DialogContent title={question?.title ?? ''} description={question?.description ?? ''} closeLabel={t('shell.close')} data-testid="workflow-confirm">
+      <DialogContent title={question?.title ?? ''} {...(question?.description ? { description: question.description } : {})} closeLabel={t('shell.close')} data-testid="workflow-confirm">
         <div className="flex justify-end gap-2 pt-2">
           <Button variant="ghost" onClick={() => close(false)} data-testid="workflow-confirm-keep">
             {t('automation.confirm.keep')}

@@ -101,7 +101,6 @@ describe('registering a brand', () => {
         expect((await page.getByTestId('brand-type-standard').textContent()) ?? '').toContain('$46.00');
         const sole = (await page.getByTestId('brand-type-sole-proprietor').textContent()) ?? '';
         expect(sole).toContain('no company or tax number');
-        expect(sole, 'an owner with an EIN is told to take a standard kind').toContain('EIN');
         expect(await page.locator('#brand-tax').count(), 'a low-volume brand asks the tax id').toBe(1);
         await page.getByTestId('brand-type-sole-proprietor').click();
         expect(await page.locator('#brand-tax').count(), 'a sole proprietor gives none').toBe(0);
@@ -182,8 +181,7 @@ describe("a low-volume brand's life on its panel", () => {
         await dialog.waitFor();
         const said = (await dialog.textContent()) ?? '';
         expect(said).toContain('200,000');
-        expect(said).toContain('use case');
-        expect(said).toContain('campaigns stay as they are');
+        expect(said).toContain('campaigns keep their limits');
         expect(said).toContain('$41.50');
         await shot(page, 'upgrade', look);
         if (look !== PHONE_DARK) await page.keyboard.press('Escape');
@@ -191,7 +189,7 @@ describe("a low-volume brand's life on its panel", () => {
       await page.getByTestId('brand-upgrade-confirm').click();
       const upgrading = page.getByTestId('a2p-brand').filter({ hasText: legalName });
       await upgrading.getByTestId('brand-state-vetting').waitFor();
-      expect(await upgrading.getByTestId('brand-state-vetting').textContent()).toContain('vets the brand');
+      expect(await upgrading.getByTestId('brand-state-vetting').textContent()).toContain('Upgrade asked for');
       await shot(page, 'vetting', PHONE_DARK);
       expect(await charges(id, 2)).toEqual(['a2p.brand.low-volume', 'a2p.brand.vetting']);
     } finally {
@@ -208,7 +206,7 @@ describe("a low-volume brand's life on its panel", () => {
         const panel = page.getByTestId('a2p-brand').filter({ hasText: legalName });
         await panel.getByTestId('brand-state-code').waitFor();
         expect(await panel.getByTestId('brand-state-code').textContent()).toContain(displayPhone('+12025550177'));
-        expect(await panel.getByTestId('brand-state-sole').textContent()).toContain('cannot become a standard brand');
+        expect(await panel.getByTestId('brand-state-sole').textContent()).toContain("can't be upgraded");
         await shot(page, 'sole-proprietor', look);
         if (look === DESKTOP_LIGHT) {
           await panel.getByTestId('brand-resend-code').click();

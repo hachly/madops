@@ -207,14 +207,12 @@ describe('selfhost/compose.yaml, as Docker Compose reads it', () => {
 
   it('stops, naming it, without each value it requires', () => {
     expect([...REQUIRED].sort()).toEqual([
-      'LIVE_API_KEY',
       'LIVE_TOKEN_SECRET',
       'MADOS_DB_APP_PASSWORD',
       'MADOS_DB_MIGRATOR_PASSWORD',
       'MADOS_KEY_SEED',
       'MADOS_NEUTRAL_DOMAIN',
       'MADOS_SECRETS_KEYS',
-      'MEILI_MASTER_KEY',
       'POSTGRES_PASSWORD',
       'ZITADEL_ADMIN_PASSWORD',
       'ZITADEL_DB_PASSWORD',

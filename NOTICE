@@ -26,7 +26,144 @@ Anyone may self-host every feature in this repository for free.
   brand/:
       Names and logos. Not licensed under the AGPL or MIT.
 
-Third-party components keep their own licences.
+Third-party components keep their own licences. Files in this repository that
+contain third-party code or data:
+
+  crates/base/shared/src/phone_parse.rs, phone_metadata.rs:
+      libphonenumber-js, Copyright (c) 2016 @catamphetamine, MIT, see
+      LICENSE-MIT. Metadata from libphonenumber, Copyright (C) 2009 The
+      Libphonenumber Authors, Apache-2.0, see LICENSE-APACHE.
+
+  crates/base/src/user_agent.rs, crates/sites/src/visitors/agents.rs:
+      isbot, The Unlicense.
+      Bowser, Copyright 2015, Dustin Diaz (the "Original Author")
+      All rights reserved. MIT, see LICENSE-MIT, with this condition:
+
+      Distributions of all or part of the Software intended to be used
+      by the recipients as they would use the unmodified Software,
+      containing modifications that substantially alter, remove, or
+      disable functionality of the Software, outside of the documented
+      configuration mechanisms provided by the Software, shall be
+      modified such that the Original Author's bug reporting email
+      addresses and urls are either replaced with the contact information
+      of the parties responsible for the changes, or removed entirely.
+
+  crates/base/shared/src/network.rs:
+      ipaddr.js, Copyright (C) 2011-2017 whitequark, MIT, see LICENSE-MIT.
+
+  crates/base/shared/src/css.rs:
+      @csstools/css-tokenizer, Copyright 2022 Romain Menke, Antonio Laguna,
+      MIT, see LICENSE-MIT.
+
+  crates/base/shared/src/money_data.rs, locale_data.rs, country_data.rs,
+  zones_data.rs:
+      Unicode CLDR data, Copyright (c) 1991-2025 Unicode, Inc., Unicode
+      License v3, see LICENSE-UNICODE.
+
+  crates/base/shared/src/segment_data.rs, crates/base/src/languages/data.rs:
+      ICU data, Copyright (c) 2016-2025 Unicode, Inc., Unicode License v3,
+      see LICENSE-UNICODE.
+
+  crates/base/shared/src/html_text.rs:
+      htmlparser2, Copyright 2010, 2011, Chris Winberry. All rights reserved.
+      html-to-text, Portions Copyright (c) 2012-2019 werk85,
+      Portions Copyright (c) 2020-2026 KillyMXI. MIT, see LICENSE-MIT.
+
+  crates/base/front/src/imap/folders.rs:
+      imapflow, Copyright (c) 2020-2024 Postal Systems OÜ, MIT, see LICENSE-MIT.
+
+  crates/base/kit/src/robots.rs:
+      robots-parser, Copyright (c) 2014 Sam Clarke, MIT, see LICENSE-MIT.
+
+  crates/base/shared/src/html_entities_data.rs, crates/base/seams/src/feeds.rs:
+      entities and domutils, BSD-2-Clause.
+
+      Copyright (c) Felix Böhm All rights reserved.
+
+      Redistribution and use in source and binary forms, with or without
+      modification, are permitted provided that the following conditions are met:
+
+      Redistributions of source code must retain the above copyright notice, this
+      list of conditions and the following disclaimer.
+
+      Redistributions in binary form must reproduce the above copyright notice,
+      this list of conditions and the following disclaimer in the documentation
+      and/or other materials provided with the distribution.
+
+      THIS IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS" AND ANY
+      EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED
+      WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE
+      DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE LIABLE
+      FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR CONSEQUENTIAL
+      DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR
+      SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER
+      CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT
+      LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY
+      OUT OF THE USE OF THIS, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+The following licences also apply to the server binary.
+
+  tiny-skia and tiny-skia-path, BSD-3-Clause.
+
+      Copyright (c) 2011 Google Inc. All rights reserved.
+      Copyright (c) 2020 Yevhenii Reizner All rights reserved.
+
+      Redistribution and use in source and binary forms, with or without
+      modification, are permitted provided that the following conditions are
+      met:
+
+        * Redistributions of source code must retain the above copyright
+          notice, this list of conditions and the following disclaimer.
+
+        * Redistributions in binary form must reproduce the above copyright
+          notice, this list of conditions and the following disclaimer in
+          the documentation and/or other materials provided with the
+          distribution.
+
+        * Neither the name of the copyright holder nor the names of its
+          contributors may be used to endorse or promote products derived
+          from this software without specific prior written permission.
+
+      THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+      "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+      LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+      A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+      OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+      SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+      LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+      DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+      THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+  arrayref, BSD-2-Clause.
+
+      Copyright (c) 2015 David Roundy <roundyd@physics.oregonstate.edu>
+      All rights reserved.
+
+      Redistribution and use in source and binary forms, with or without
+      modification, are permitted provided that the following conditions are
+      met:
+
+      1. Redistributions of source code must retain the above copyright
+         notice, this list of conditions and the following disclaimer.
+
+      2. Redistributions in binary form must reproduce the above copyright
+         notice, this list of conditions and the following disclaimer in the
+         documentation and/or other materials provided with the
+         distribution.
+
+      THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+      "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+      LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+      A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+      HOLDER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+      SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+      LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+      DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+      THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+      (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+      OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 
 NAMES AND LOGOS

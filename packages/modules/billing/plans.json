@@ -1,5 +1,5 @@
 {
-  "about": "The Plans an install offers unless its MADOS_BILLING_PLANS setting holds others in this shape. Amounts are millionths of the currency. Nothing is charged per User or per Sub-account; texts, email, AI, voice and other metered services are usage, paid through the Wallet. A Plan's limits (Contacts, active workflows, Sites and Calendars in each Sub-account), its branding (none, own domains, or everything: several Brands, CSS, wording and system emails), rebilling and ownCarrier (a Sub-account connecting its own Twilio or Telnyx account instead of ours) are absent when it has no limit and everything is on. A Plan's margins are its own margins over our cost on Wallet usage, in basis points: on usage (texts, calls, a number's month) and on managed AI; a Plan without them pays the prices as published. A Plan's founding cohorts are its own founding places, numbered from 1 and never shared with another Plan: each cohort's places, up to and including its throughPlace, pay its priceMicros a month whenever their Account is on that Plan (until its Plan ends or it moves to Free; a place never paid for goes back to be given again first), and a place past the last cohort pays the Plan's priceMicros. Each paid Plan with no extras may be billed by the year instead of by the month, a year costing annualMonths months of what the Account pays for it by the month (founding or not): 10 is two months free. A self-serve sign-up starts on the Plan whose signupFor names its kind (an agency, or a single business), else the cheapest on offer. A Plan with codeFrom is not on offer: it exists only while the setting it names holds a code, and starts or is changed to only with that code.",
+  "about": "The Plans an install offers unless its MADOS_BILLING_PLANS setting holds others in this shape. Amounts are millionths of the currency. Nothing is charged per User or per Sub-account; texts, email, AI, voice and other metered services are usage, paid through the Wallet. A Plan's limits (Contacts, active workflows, Sites and Calendars in each Sub-account), its branding (none, own domains, or everything: several Brands, CSS, wording and system emails), rebilling and ownCarrier (a Sub-account connecting its own Twilio or Telnyx account instead of ours) are absent when it has no limit and everything is on. A Plan's margins are its own margins over our cost on Wallet usage, in basis points: on usage (texts, calls, a number's month) and on managed AI; a Plan without them pays the prices as published. A Plan's founding cohorts are its own founding places, numbered from 1 and never shared with another Plan: each cohort's places, up to and including its throughPlace, pay its priceMicros a month whenever their Account is on that Plan (until its Plan ends or it moves to Free; a place never paid for goes back to be given again first), and a place past the last cohort pays the Plan's priceMicros. Each paid Plan with no extras may be billed by the year instead of by the month, a year costing annualMonths months of what the Account pays for it by the month (founding or not): 10 is two months free. A self-serve sign-up starts on the Plan whose signupFor names its kind (an agency, or a single business), else the cheapest on offer. A Plan with a code is not on offer: it starts or is changed to only with that code.",
   "annualMonths": 10,
   "plans": [
     {
@@ -15,15 +15,10 @@
       "ownCarrier": false
     },
     { "id": "studio", "name": "Studio", "priceMicros": 59000000, "currency": "USD", "subAccountLimit": 4, "trialDays": 14, "branding": "domains", "ownCarrier": false, "founding": [
-      { "throughPlace": 15, "priceMicros": 19000000 },
-      { "throughPlace": 35, "priceMicros": 29000000 },
-      { "throughPlace": 70, "priceMicros": 39000000 }
+      { "throughPlace": 15, "priceMicros": 19000000 }
     ]},
-    { "id": "agency", "name": "Agency", "priceMicros": 299000000, "currency": "USD", "subAccountLimit": null, "trialDays": 60, "founding": [
-      { "throughPlace": 15, "priceMicros": 99000000 },
-      { "throughPlace": 35, "priceMicros": 149000000 },
-      { "throughPlace": 70, "priceMicros": 199000000 }
-    ]},
-    { "id": "early-agency", "name": "Agency (early access)", "priceMicros": 0, "currency": "USD", "subAccountLimit": null, "trialDays": 0, "codeFrom": "MADOS_EARLY_AGENCY_CODE" }
+    { "id": "agency", "name": "Agency", "priceMicros": 199000000, "currency": "USD", "subAccountLimit": null, "trialDays": 14, "founding": [
+      { "throughPlace": 15, "priceMicros": 99000000 }
+    ]}
   ]
 }

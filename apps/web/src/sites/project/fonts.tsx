@@ -51,9 +51,7 @@ export function FontsCard({ project }: { project: Project }) {
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="text-small text-text-muted">{t('sites.fonts.none')}</p>
-        )}
+        ) : null}
         {error && !error.fieldMessage('family') ? <Notice tone="danger" title={t('sites.fonts.refused')} description={error.message} data-testid="font-error" /> : null}
         <FileDrop
           accept=".woff2,.woff,.ttf,.otf,font/woff2,font/woff,font/ttf,font/otf"

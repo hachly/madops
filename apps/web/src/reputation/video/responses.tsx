@@ -108,7 +108,6 @@ export function TestimonialList({ filters, setFilters, onCreate }: { filters: Re
         empty={(d) => d.testimonials.length === 0}
         icon={Video}
         emptyTitle={filtered ? t('reputation.video.responses.noneFiltered') : t('reputation.video.responses.empty')}
-        emptyDescription={filtered ? t('reputation.video.responses.noneFilteredDescription') : t('reputation.video.responses.emptyDescription')}
         {...(filtered
           ? {}
           : {
@@ -163,8 +162,6 @@ export function ResponseCard({ item: x, collectorName }: { item: Testimonial; co
           <video src={x.video.link.url} controls preload="metadata" playsInline className="aspect-video w-full rounded-md border border-border bg-text" data-testid="testimonial-video">
             <track kind="captions" />
           </video>
-        ) : x.status === 'requested' ? (
-          <p className="rounded-md border border-dashed border-border p-4 text-center text-small text-text-muted">{t('reputation.video.responses.waitingVideo')}</p>
         ) : null}
         {x.title ? <p className="text-body-medium text-text">{x.title}</p> : null}
         {x.notes ? <p className="text-small whitespace-pre-wrap text-text-secondary">{x.notes}</p> : null}
@@ -249,7 +246,7 @@ function DetailsDialog({ item, onClose }: { item: Testimonial | null; onClose: (
           <Label htmlFor="testimonial-title">{t('reputation.video.responses.title')}</Label>
           <Input id="testimonial-title" maxLength={200} value={title} onChange={(e) => setTitle(e.target.value)} data-testid="testimonial-title" />
           <Label htmlFor="testimonial-notes">{t('reputation.video.responses.notes')}</Label>
-          <Textarea id="testimonial-notes" rows={4} maxLength={4000} placeholder={t('reputation.video.responses.notesHint')} value={notes} onChange={(e) => setNotes(e.target.value)} data-testid="testimonial-notes" />
+          <Textarea id="testimonial-notes" rows={4} maxLength={4000} value={notes} onChange={(e) => setNotes(e.target.value)} data-testid="testimonial-notes" />
           {error ? <Notice tone="danger" title={error} /> : null}
           <div className="flex justify-end">
             <Button variant="primary" type="submit" data-testid="testimonial-details-save">
@@ -296,7 +293,7 @@ export function AskVideoDialog({ open, onClose }: { open: boolean; onClose: () =
         }
       }}
     >
-      <DialogContent title={t('reputation.testimonials.ask')} description={t('reputation.testimonials.askDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={t('reputation.testimonials.ask')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3">
           <RecordPicker kind={contactKind} value={contactId} onChange={(id) => setContactId(id)} label={t('reputation.contact')} />
           <Select value={channel} onValueChange={(v) => setChannel(v as Channel)}>

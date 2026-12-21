@@ -18,6 +18,7 @@ export interface LiveNotice {
 export interface LiveOptions {
   tokens: () => Promise<LiveTokens>;
   onChange: (notice: LiveNotice | null) => void;
+  onSubscribed?: () => void;
   socket?: (url: string) => WebSocket;
 }
 
@@ -93,6 +94,7 @@ export function followLive(options: LiveOptions): () => void {
           attempt = 0;
           if (everConnected) options.onChange(null);
           everConnected = true;
+          options.onSubscribed?.();
           const renewIn = Date.parse(tokens.expiresAt) - Date.now() - RENEW_EARLY_MS;
           later(Math.max(renewIn, 5_000), () => {
             socket = null;

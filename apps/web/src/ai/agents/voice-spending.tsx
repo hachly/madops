@@ -23,6 +23,9 @@ export function SpendingSection({ agent }: { agent: LiveAgent }) {
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const data = limits.data;
+  const capText = data?.dailyCap ? money(data.dailyCap) : t('ai.agent.spending.noCap');
+  const description = t('ai.agent.spending.description');
+  const summary = data?.dailyCap ? `${t('ai.agent.spending.cap')} ${capText}` : capText;
   const saved = data?.dailyCap?.amountMicros ?? null;
   const shown = cap === undefined ? saved : cap;
   const currency = data?.dailyCap?.currency ?? data?.spentToday?.currency ?? 'USD';
@@ -46,10 +49,11 @@ export function SpendingSection({ agent }: { agent: LiveAgent }) {
     setBusy(false);
   };
   return (
-    <SectionCard id="spending" title={t('ai.agent.section.spending')} description={t('ai.agent.spending.description')}>
+    <SectionCard id="spending" title={t('ai.agent.section.spending')} summary={data ? summary : description}>
       <Refusal error={error ?? (limits.error && !data ? limits.error : null)} />
       {data ? (
         <>
+          <p className="text-body text-text-secondary">{description}</p>
           <dl className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div className="flex flex-col gap-0.5">
               <dt className="text-small text-text-muted">{t('ai.agent.spending.today')}</dt>
@@ -64,7 +68,7 @@ export function SpendingSection({ agent }: { agent: LiveAgent }) {
               <dt className="text-small text-text-muted">{t('ai.agent.spending.cap')}</dt>
               <dd>
                 <Mono className="text-mono-money" data-testid="daily-cap">
-                  {data.dailyCap ? money(data.dailyCap) : t('ai.agent.spending.noCap')}
+                  {capText}
                 </Mono>
               </dd>
             </div>

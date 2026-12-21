@@ -131,11 +131,13 @@ export function BlockFields({ block, spec, onChange, tokens, only, heading = tru
               <FieldRow key={p.name} label={label} htmlFor={id(p.name)}>
                 <div className="flex items-center gap-2">
                   <input id={id(p.name)} type="color" value={own ?? theme ?? ''} onChange={(e) => set(p.name, e.target.value)} className="h-control w-12 rounded-md border border-border-strong bg-surface" />
-                  <span className="text-small text-text-muted">{own ? own : p.token ? t('money.email.themeColour') : t('money.email.default')}</span>
                   {own ? (
-                    <Button size="icon-sm" variant="ghost" aria-label={t('money.email.useTheme')} onClick={() => set(p.name, undefined)}>
-                      <Icon icon={X} size="sm" />
-                    </Button>
+                    <>
+                      <span className="text-small text-text-muted">{own}</span>
+                      <Button size="icon-sm" variant="ghost" aria-label={t('money.email.useTheme')} onClick={() => set(p.name, undefined)}>
+                        <Icon icon={X} size="sm" />
+                      </Button>
+                    </>
                   ) : null}
                 </div>
               </FieldRow>

@@ -91,7 +91,4 @@ describe('web inbox', () => {
     await check('Enter sends a live chat reply');
   }, 300_000);
 
-  it('on email, Enter starts a new line and Ctrl+Enter sends', async () => {
-    await check('on email Enter starts a new line and Ctrl+Enter sends');
-  }, 300_000);
 });

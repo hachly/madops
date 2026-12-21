@@ -61,7 +61,7 @@ export default {
     await toast(page, '1 step copied');
     await showCanvas(h, page, cedar.id, 'Cedar');
     await onStep(page, S.wait, 'paste-after');
-    const said = await toast(page, 'Pasted from another Sub-account');
+    const said = await toast(page, 'Pasted.');
     expect.ok(said.includes('1 setting'), `the paste says 1 setting was cleared: ${said}`);
     const pasted = ofKind(page, 'opportunity');
     await pasted.waitFor({ state: 'visible', timeout: 10_000 });
@@ -96,7 +96,7 @@ export default {
     await toast(page, '2 steps copied');
     await showCanvas(h, page, cedar.id, 'Cedar');
     await onStep(page, S.wait, 'paste-after');
-    const said = await toast(page, 'Pasted from another Sub-account');
+    const said = await toast(page, 'Pasted.');
     expect.ok(said.includes('1 setting'), `the paste says 1 setting was cleared: ${said}`);
     const saved = await savedWhen(h, expect, cedar.id, (d) => mainLine(d).length === 3, "both steps saved in Cedar's draft", LEE, 'Cedar');
     const [, smsId = '', taskId = ''] = mainLine(saved.draft);

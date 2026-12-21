@@ -225,13 +225,12 @@ export function CampaignDialog({ brand, campaign, onClose }: { brand: CampaignBr
     <Dialog open={brand !== null} onOpenChange={(next) => (next ? undefined : onClose())}>
       <DialogContent
         title={t(campaign === null ? 'messaging.phone.addCampaign' : 'messaging.phone.correctCampaign')}
-        description={brand ? t('messaging.phone.campaignHint', { brand: brand.legalName }) : ''}
         closeLabel={t('shell.close')}
         data-testid="campaign-dialog"
       >
         <div className="flex flex-col gap-3">
           {fixing && campaign ? <Problems campaign={campaign} /> : null}
-          {options.data?.soleProprietor ? <Notice tone="info" title={t('messaging.phone.soleProprietorCampaign')} description={t('messaging.phone.soleProprietorCampaignHint')} /> : null}
+          {options.data?.soleProprietor ? <Notice tone="info" title={t('messaging.phone.soleProprietorCampaign')} /> : null}
           <FieldRow label={t('messaging.phone.useCase')} htmlFor="campaign-use">
             <Select value={useCase} onValueChange={(v) => setUseCase(v as UseCaseName)}>
               <SelectTrigger id="campaign-use">

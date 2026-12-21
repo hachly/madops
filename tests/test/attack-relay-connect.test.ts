@@ -2,12 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { listeningPort, rustServerBinary } from '../src/rust-server.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { readFile } from 'node:fs/promises';
 import { request } from 'node:http';
-import { createServer } from 'node:net';
-import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inspect } from 'node:util';
 import { secrets } from '@mados/db';
@@ -20,7 +19,7 @@ const OWNER = 'Owner of Harbor';
 const ADMIN = 'Admin of Harbor';
 const MINUTE = 60_000;
 const RETURN = 'https://app.harbor-digital.example/agency/settings/relay';
-const INSTALL_RETURN = 'https://app.mados.example/agency/settings/relay';
+const INSTALL_RETURN = 'https://app.madops.example/agency/settings/relay';
 
 interface Key {
   id: string;
@@ -914,18 +913,6 @@ describe("the server's settings win over a connection Connect made", () => {
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
 const HOOK_HOST = 'hooks.mados.test';
 
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      const port = typeof address === 'object' && address !== null ? address.port : 0;
-      server.close(() => resolve(port));
-    });
-  });
-}
-
 function send(port: number, method: string, path: string, headers: Record<string, string>, body?: string): Promise<number> {
   return new Promise((resolve, reject) => {
     const req = request({ host: '127.0.0.1', port, method, path, headers: { ...headers, ...(body === undefined ? {} : { 'content-length': String(Buffer.byteLength(body)) }) } }, (res) => {
@@ -945,21 +932,12 @@ interface Server {
 }
 
 async function startServer(h: Harness, settings: Record<string, string>): Promise<Server> {
-  for (let attempt = 1; ; attempt++) {
-    const server = await startServerOnce(h, settings);
-    if (server !== 'port taken') return server;
-    if (attempt === 5) throw new Error('the API found its port taken five times');
-  }
-}
-
-async function startServerOnce(h: Harness, settings: Record<string, string>): Promise<Server | 'port taken'> {
-  const port = await freePort();
   let output = '';
-  const child: ChildProcess = spawn(process.execPath, [join(ROOT, 'apps/api/src/main.ts'), 'api'], {
+  const child: ChildProcess = spawn(rustServerBinary(), ['api'], {
     cwd: ROOT,
     env: {
       ...process.env,
-      PORT: String(port),
+      PORT: '0',
       MADOS_ENVIRONMENT: 'local',
       DATABASE_APP_URL: h.database.app,
       DATABASE_MIGRATOR_URL: h.database.migrator,
@@ -985,18 +963,15 @@ async function startServerOnce(h: Harness, settings: Record<string, string>): Pr
     });
   const end = Date.now() + 2 * MINUTE;
   for (;;) {
-    if (child.exitCode !== null) {
-      if (output.includes('EADDRINUSE')) return 'port taken';
-      throw new Error(`the API exited with ${child.exitCode} before it listened: ${output.slice(-2000)}`);
-    }
-    if (output.includes('"message":"listening"') && (await send(port, 'GET', '/health', { host: `127.0.0.1:${port}`, accept: 'application/json' }).catch(() => 0)) === 200) break;
+    if (child.exitCode !== null) throw new Error(`the API exited with ${child.exitCode} before it listened: ${output.slice(-2000)}`);
+    const port = listeningPort(output);
+    if (port !== null && (await send(port, 'GET', '/health', { host: `127.0.0.1:${port}`, accept: 'application/json' }).catch(() => 0)) === 200) return { port, output: () => output, stop };
     if (Date.now() > end) {
       await stop();
       throw new Error(`the API did not answer /health in 2 minutes: ${output.slice(-2000)}`);
     }
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
-  return { port, output: () => output, stop };
 }
 
 function eventSignedWith(server: Server, key: Key): Promise<number> {
@@ -1013,7 +988,7 @@ async function eventually(server: Server, key: Key, wanted: number, ms: number):
   }
 }
 
-describe('the server itself (apps/api), on the database of an install its Operator connected', () => {
+describe('the server itself, on the database of an install its Operator connected', () => {
   let h: Harness;
   const servers: Server[] = [];
   beforeAll(async () => {

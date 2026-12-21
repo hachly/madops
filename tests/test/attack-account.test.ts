@@ -341,9 +341,9 @@ describe('Client plans and module switches', () => {
     const neg = { amountMicros: -1, currency: 'USD' };
     expect(code(await harbor().call('client-plans.create', { brandId: harborDigital.id, name: fresh('Neg'), price: neg, interval: 'month' }))).toBe('invalid_input');
     expect(code(await harbor().call('client-plans.create', { brandId: harborDigital.id, name: fresh('Fee'), price: { amountMicros: 1, currency: 'USD' }, interval: 'month', setupFee: neg }))).toBe('invalid_input');
-    expect(code(await harbor().call('reselling.price.set', { productKey: 'branded-app', brandId: bay.id, price: neg }))).toBe('invalid_input');
+    expect(code(await harbor().call('reselling.price.set', { productKey: 'reputation-ai', brandId: bay.id, price: neg }))).toBe('invalid_input');
     expect(code(await harbor().call('reselling.price.set', { productKey: 'wallet-top-up', brandId: bay.id, price: { amountMicros: 1, currency: 'USD' } }))).toBe('invalid_input');
-    expect(code(await harbor().call('reselling.price.set', { productKey: 'branded-app', brandId: kestrelBrand.id, price: { amountMicros: 1, currency: 'USD' } }))).toBe('invalid_input');
+    expect(code(await harbor().call('reselling.price.set', { productKey: 'reputation-ai', brandId: kestrelBrand.id, price: { amountMicros: 1, currency: 'USD' } }))).toBe('invalid_input');
     for (const markupBps of [9_999, 0, -20_000]) {
       expect(code(await harbor().call('rebilling.set', { target: { brandId: bay.id }, item: 'texts', rebill: true, markupBps })), `markup ${markupBps}`).toBe('invalid_input');
     }

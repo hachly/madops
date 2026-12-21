@@ -252,7 +252,8 @@ const ended = async (handle: string) => (await relaySignIn(h.fakes.relay.connect
 async function writes(who: string): Promise<{ id: string; subject: string; mailboxId: string | null }> {
   const contact = ok<{ id: string }>(await rest(h, OWNER).call('contacts.create', { firstName: 'Bob', email: `bob.${stamp()}@example.com` }), 'adding a Contact');
   const subject = `Your table ${stamp()}`;
-  const sent = ok<Message>(await rest(h, who).call('conversations.send', { contactId: contact.id, channel: 'email', subject, body: subject }), `${who} writing to the Contact`);
+  const from = (await mine(who))[0]?.address;
+  const sent = ok<Message>(await rest(h, who).call('conversations.send', { contactId: contact.id, channel: 'email', ...(from ? { from } : {}), subject, body: subject }), `${who} writing to the Contact from their mailbox`);
   return { id: sent.id, subject, mailboxId: sent.mailboxId ?? null };
 }
 const message = async (id: string, who = SAM) => ok<Message>(await rest(h, who).call('conversations.messages.get', { id }), 'reading the message');

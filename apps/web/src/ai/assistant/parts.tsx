@@ -133,7 +133,6 @@ export function SkillsCard() {
         </Button>
       }
     >
-      <p className="px-3 pt-3 text-body text-text-muted">{t('ai.assistant.skills.description')}</p>
       {skills.data && skills.data.skills.length === 0 ? <p className="p-3 text-body text-text-muted">{t('ai.assistant.skills.none')}</p> : null}
       <ul className="flex flex-col divide-y divide-border">
         {(skills.data?.skills ?? []).map((skill) => (
@@ -209,7 +208,7 @@ function SkillDialog({ skill, onClose }: { skill: Skill | 'new' | null; onClose:
           <Field label={t('ai.assistant.skills.instructions')} htmlFor="skill-instructions" error={error?.fieldMessage('instructions') ?? null}>
             <Textarea id="skill-instructions" rows={8} value={instructions} onChange={(e) => setInstructions(e.target.value)} data-testid="skill-instructions" />
           </Field>
-          <Field label={t('ai.assistant.skills.who')} htmlFor="skill-scope" hint={t(`ai.assistant.skills.scope.${scope}.hint` as MessageKey)}>
+          <Field label={t('ai.assistant.skills.who')} htmlFor="skill-scope">
             <Select value={scope} onValueChange={(next) => setScope(next as typeof scope)}>
               <SelectTrigger id="skill-scope" className="sm:w-64">
                 <SelectValue />
@@ -327,7 +326,7 @@ export function AssistantGrant() {
           <>
             <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
               <div className="flex flex-col gap-0.5">
-                <dt className="text-small text-text-muted">{t('ai.grant.statusLabel')}</dt>
+                <dt className="text-small text-text-muted">{t('ai.list.status')}</dt>
                 <dd>
                   <GrantStatusBadge status={grant.status} />
                 </dd>

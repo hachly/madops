@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { english } from './english.ts';
 import arAccount from '../locales/ar/account.json' with { type: 'json' };
 import arAutomation from '../locales/ar/automation.json' with { type: 'json' };
 import arCore from '../locales/ar/core.json' with { type: 'json' };
@@ -33,7 +34,7 @@ import esMarketing from '../locales/es/marketing.json' with { type: 'json' };
 import esPortal from '../locales/es/portal.json' with { type: 'json' };
 import esSites from '../locales/es/sites.json' with { type: 'json' };
 
-const en = { ...enCore, ...enAccount, ...enCrm, ...enMessaging, ...enAutomation, ...enMoney, ...enSites, ...enPortal, ...enMarketing, ...enAi };
+const en = Object.assign(english, { ...enCore, ...enAccount, ...enCrm, ...enMessaging, ...enAutomation, ...enMoney, ...enSites, ...enPortal, ...enMarketing, ...enAi });
 const es: Messages = { ...esCore, ...esAccount, ...esCrm, ...esMessaging, ...esAutomation, ...esMoney, ...esSites, ...esPortal, ...esMarketing, ...esAi };
 const ar: Messages = { ...arCore, ...arAccount, ...arCrm, ...arMessaging, ...arAutomation, ...arMoney, ...arSites, ...arPortal, ...arMarketing, ...arAi };
 
@@ -99,6 +100,13 @@ export function createTranslator({ locale, brandLocale, overrides = {}, catalogs
   const chain = [...new Set([locale, brandLocale ?? SOURCE_LOCALE, SOURCE_LOCALE])];
   const lookup = (lang: string, key: string): string | undefined => overrides[lang]?.[key as MessageKey] ?? files[lang]?.[key as MessageKey];
   return (key, params) => {
+    if (variant === null && params?.['count'] === undefined) {
+      for (const lang of chain) {
+        const message = lookup(lang, key);
+        if (message) return interpolate(message, params);
+      }
+      return '';
+    }
     const count = countOf(params);
     for (const lang of chain) {
       const form = count === null ? null : pluralForm(lang, count);

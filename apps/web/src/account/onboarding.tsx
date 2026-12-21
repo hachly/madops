@@ -48,7 +48,7 @@ const READS = ['onboarding-checklists.get'] as const;
 const DONE_SEEN = new Map<string, Set<string>>();
 
 export function HomeChecklist({ subAccountId }: { subAccountId: string }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const api = useApi();
   const toast = useToast();
   const checklist = useToolQuery('onboarding-checklists.get', {});
@@ -80,7 +80,6 @@ export function HomeChecklist({ subAccountId }: { subAccountId: string }) {
     DONE_SEEN.set(subAccountId, new Set(done.map((s) => s.id)));
   }, [list, subAccountId]);
   if (!list?.visible || may === undefined || steps.length === 0 || (steps.every((s) => s.done) && !steps.some((s) => `setup-step-${s.id}` === returningTo))) return probe;
-  const done = steps.filter((s) => s.done).length;
   return (
     <Card
       data-testid="home-checklist"
@@ -89,7 +88,6 @@ export function HomeChecklist({ subAccountId }: { subAccountId: string }) {
         <span className="inline-flex items-center gap-2">
           <Icon icon={ListChecks} size="sm" className="text-text-muted" />
           {t('onboarding.home.title')}
-          <span className="text-small text-text-muted">{t('onboarding.home.progress', { done: format.number(done), total: format.number(steps.length) })}</span>
         </span>
       }
       actions={
@@ -157,7 +155,6 @@ export function OnboardingChecklistSection() {
     <div className="flex max-w-180 flex-col gap-4" data-testid="settings-onboarding-checklist">
       <SectionHeader
         title={t('settings.section.onboarding-checklist')}
-        description={t('onboarding.settings.description')}
         actions={
           (brands.data?.brands.length ?? 0) > 1 ? (
             <div className="w-48">
@@ -228,10 +225,7 @@ function ChecklistEditor({ brandId, list }: { brandId: string; list: Checklist }
     <>
       <Card>
         <label className="flex items-center justify-between gap-3 px-3 py-3 text-body text-text">
-          <span className="flex flex-col gap-0.5">
-            <span className="text-body-medium">{t('onboarding.settings.on')}</span>
-            <span className="text-small text-text-muted">{t('onboarding.settings.onHint')}</span>
-          </span>
+          <span className="text-body-medium">{t('onboarding.settings.on')}</span>
           <Switch checked={on} onCheckedChange={setOn} aria-label={t('onboarding.settings.on')} data-testid="checklist-on" />
         </label>
       </Card>
@@ -280,8 +274,7 @@ function ChecklistEditor({ brandId, list }: { brandId: string; list: Checklist }
           </Button>
         </div>
       </Card>
-      {error ? <Notice tone="danger" title={t('account.refused')} description={error.message} /> : null}
-      <p className="text-small text-text-muted">{t('onboarding.settings.ticksHint')}</p>
+      {error ? <Notice tone="danger" title={error.message} /> : null}
       <div className="flex gap-2">
         <Button variant="primary" disabled={!dirty || busy || steps.some((s) => !s.title.trim())} onClick={() => void save()} data-testid="checklist-save">
           {t('onboarding.settings.save')}

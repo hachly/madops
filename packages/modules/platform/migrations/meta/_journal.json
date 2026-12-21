@@ -428,6 +428,27 @@
       "when": 1798100004000,
       "tag": "0061_email_unconfirmed_writer",
       "breakpoints": false
+    },
+    {
+      "idx": 61,
+      "version": "7",
+      "when": 1799203800000,
+      "tag": "0062_operator_notifications",
+      "breakpoints": false
+    },
+    {
+      "idx": 62,
+      "version": "7",
+      "when": 1799203900000,
+      "tag": "0063_one_read_state_per_notification",
+      "breakpoints": false
+    },
+    {
+      "idx": 63,
+      "version": "7",
+      "when": 1799204000000,
+      "tag": "0064_operator_grant_revocation",
+      "breakpoints": false
     }
   ]
 }

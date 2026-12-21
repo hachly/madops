@@ -3,10 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { createHash } from 'node:crypto';
-import { request as httpRequest, type Server } from 'node:http';
-import type { AddressInfo } from 'node:net';
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { mkdirSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import type { Browser, BrowserContext, Page, Request as PwRequest } from '@playwright/test';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -835,54 +832,3 @@ describe('the session is per Brand host', () => {
     await context.close();
   }, 240_000);
 });
-
-describe("the server's frame rules", () => {
-  let server: Server | null = null;
-  let port = 0;
-
-  async function start(): Promise<void> {
-    if (server !== null) return;
-    const web = mkdtempSync(join(tmpdir(), 'mados-web-'));
-    writeFileSync(join(web, 'index.html'), '<!doctype html><title>app</title>');
-    const root = resolve(import.meta.dirname, '../..');
-    const { startHttp } = (await import(join(root, 'apps/api/src/http.ts'))) as { startHttp: (options: Record<string, unknown>) => Promise<Server> };
-    server = await startHttp({
-      port: 0,
-      role: 'api',
-      version: 'test',
-      fetch: () => Promise.resolve(new Response('not found', { status: 404 })),
-      webRoot: web,
-      database: { query: () => Promise.resolve({ rows: [] }) },
-    });
-    port = (server.address() as AddressInfo).port;
-  }
-
-  afterAll(async () => {
-    await new Promise<void>((done) => (server === null ? done() : server.close(() => done())));
-  });
-
-  function headersOf(path: string): Promise<{ ancestors: string; xfo: string }> {
-    return new Promise((done, fail) => {
-      const asked = httpRequest({ host: '127.0.0.1', port, path, method: 'GET', headers: { host: 'app.harbor.example', accept: 'text/html' } }, (response) => {
-        response.resume();
-        const csp = String(response.headers['content-security-policy'] ?? '');
-        done({ ancestors: /frame-ancestors ([^;]*)/.exec(csp)?.[1]?.trim() ?? '(none)', xfo: String(response.headers['x-frame-options'] ?? '(none)') });
-      });
-      asked.on('error', fail);
-      asked.end();
-    });
-  }
-
-  it('frames the sign-in pages and the signed-in app on their own host only, and a booking page on any https site', async () => {
-    await start();
-    const own = ['/', '/sign-in', '/sign-in/callback', '/agency', '/agency/clients', '/s/00000000-0000-0000-0000-000000000000/contacts', '/operator', '/portal/acme'];
-    const book = ['/book/new-patient-exam'];
-    const seen: Record<string, unknown> = {};
-    for (const path of [...own, ...book]) seen[path] = await headersOf(path);
-    expect(seen).toEqual({
-      ...Object.fromEntries(own.map((path) => [path, { ancestors: "'self'", xfo: 'SAMEORIGIN' }])),
-      ...Object.fromEntries(book.map((path) => [path, { ancestors: 'https: http://localhost:* http://*.localhost:*', xfo: '(none)' }])),
-    });
-  });
-});
-

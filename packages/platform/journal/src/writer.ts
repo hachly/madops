@@ -64,7 +64,6 @@ export function createJournalWriter(options: {
   let running: Promise<number> | null = null;
   let inOutage = false;
   let timers: NodeJS.Timeout[] = [];
-  let stopped = false;
 
   async function storeOne(row: Row): Promise<'recovery' | 'third' | null> {
     const entry: JournalEntry = {
@@ -148,23 +147,24 @@ export function createJournalWriter(options: {
       if (failed && failed.status === 'rejected') options.onError?.(failed.reason);
     },
     start() {
-      stopped = false;
+      if (timers.length > 0) return;
+      const active = timers;
       const every = (ms: number, work: () => Promise<unknown>) => {
+        const slot = active.length;
         const tick = () => {
-          if (stopped) return;
+          if (timers !== active) return;
           work()
             .catch((error: unknown) => options.onError?.(error))
             .finally(() => {
-              if (!stopped) timers.push(setTimeout(tick, ms));
+              if (timers === active) active[slot] = setTimeout(tick, ms);
             });
         };
-        timers.push(setTimeout(tick, ms));
+        active.push(setTimeout(tick, ms));
       };
       every(options.flushMs ?? 2_000, () => writer.flush());
       every(options.heartbeatMs ?? 5_000, () => writer.heartbeat());
     },
     async stop() {
-      stopped = true;
       for (const timer of timers) clearTimeout(timer);
       timers = [];
       await running?.catch(() => 0);

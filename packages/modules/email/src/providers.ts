@@ -4,11 +4,7 @@
 
 import { sendSeam } from '@mados/engine';
 import { RelayRefusal, RelayUncertain, defineSeam, handleOf, refusalStands, spendCode, viaRelay, type RelayConnector } from '@mados/relay';
-import type { LinkHost, SenderAuthentication } from '@mados/shared';
-
-export interface DnsResolver {
-  lookup(type: 'TXT' | 'CNAME' | 'MX', host: string): Promise<string[]>;
-}
+import type { SenderAuthentication } from '@mados/shared';
 
 export type MailboxSignIn =
   | {
@@ -69,10 +65,6 @@ export interface ValidationAnswer {
   reason: string | null;
 }
 
-export interface ValidationProvider {
-  check(addresses: readonly string[]): Promise<ValidationAnswer[]>;
-}
-
 export interface EmailZones {
   zone: string;
   neutralDomain: string;
@@ -80,25 +72,6 @@ export interface EmailZones {
   spfInclude: string;
   linkOrigin: string;
   inboundHost?: string | undefined;
-}
-
-export const DEFAULT_ZONES: EmailZones = {
-  zone: 'mail.example.net',
-  neutralDomain: 'send.mail.example.net',
-  neutralReplyDomain: 'reply.mail.example.net',
-  spfInclude: 'spf.mail.example.net',
-  linkOrigin: 'https://links.mail.example.net',
-};
-
-export function neutralFrom(deps: { sending: Pick<SendingProvider, 'from'> | null; zones: Pick<EmailZones, 'neutralDomain'> }): string {
-  return deps.sending?.from ?? `no-reply@${deps.zones.neutralDomain}`;
-}
-
-export interface Connection {
-  id: string;
-  accountId: string;
-  subAccountId: string | null;
-  secrets: string[];
 }
 
 export type ProviderDomain = { ready: true } | { ready: false; reason: string; unreachable?: boolean };
@@ -138,24 +111,6 @@ export function relaySending(connector: RelayConnector, options: RelaySendingOpt
           },
         }),
   };
-}
-
-export interface EmailDeps {
-  dns: DnsResolver | null;
-  mailboxes: MailboxService | null;
-  validation: ValidationProvider | null;
-  zones: EmailZones;
-  linkKey: string;
-  linkHost: LinkHost | null;
-  now: () => number;
-  findConnection: (provider: string, ref: string) => Promise<Connection | null>;
-  sending: SendingProvider | null;
-  consent: boolean;
-  rawStore: RawStore | null;
-}
-
-export interface RawStore {
-  put(object: { key: string; body: string | Uint8Array; contentType?: string }): Promise<unknown>;
 }
 
 export const GMAIL_SEND_NETWORK = 'mail.gmail-send';

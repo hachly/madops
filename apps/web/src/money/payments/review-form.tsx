@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Icon, Notice } from '@mados/ui';
+import { Button, Icon, Notice } from '@mados/ui';
 import { useParams, useSearch } from '@tanstack/react-router';
-import { BadgeCheck, ImagePlus, Pencil, Trash2 } from 'lucide-react';
+import { ImagePlus, Pencil, Trash2 } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { FormField } from '@mados/shared/form-fields';
 import type { ToolOutput } from '../../api/tools.generated.ts';
@@ -16,7 +16,7 @@ import { StarPicker, Stars } from '../../reputation/parts.tsx';
 import { QuestionsForm, type Answers, type Problem } from '../../shared/questions/questions-form.tsx';
 import { fileToBase64 } from '../common.tsx';
 import type { ReviewFormSearch } from '../search.ts';
-import { VisitorPage } from './visitor-page.tsx';
+import { VisitorPage, pageBusiness } from './visitor-page.tsx';
 
 type Form = ToolOutput<'payments.product-reviews.open'>;
 type FormProduct = Form['products'][number];
@@ -64,25 +64,16 @@ export function PurchaseReviewScreen() {
     setForm(await client.call('payments.product-reviews.open', { link: token }));
   };
   return (
-    <VisitorPage title={t('public.productReview.title')} width="lg" testId="purchase-review">
+    <VisitorPage title={t('public.productReview.title')} width="lg" testId="purchase-review" business={pageBusiness(form)}>
       {failure ? <Notice tone="danger" title={t('public.productReview.unavailable')} description={failure} /> : null}
       {!form && !failure ? <p className="text-body text-text-muted">{t('public.productReview.loading')}</p> : null}
       {form ? (
         <>
-          <p className="text-body text-text-muted">{t('public.productReview.intro')}</p>
           {form.products.length === 0 ? <Notice tone="info" title={t('public.productReview.nothing')} /> : null}
           <ul className="flex flex-col divide-y divide-border">
             {form.products.map((p) => (
               <li key={p.id} className="flex flex-col gap-3 py-4" data-testid={`review-product-${p.name}`}>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <span className="text-body-medium text-text">{p.name}</span>
-                  {form.verified ? (
-                    <Badge tone="success">
-                      <Icon icon={BadgeCheck} size="xs" />
-                      {t('public.productReview.verified')}
-                    </Badge>
-                  ) : null}
-                </div>
+                <span className="text-body-medium text-text">{p.name}</span>
                 {p.review && open !== p.id ? <YourReview product={p} onChange={() => setOpen(p.id)} /> : null}
                 {!p.review && open !== p.id ? (
                   <Button className="self-start" onClick={() => setOpen(p.id)} data-testid="review-start">
@@ -141,7 +132,7 @@ export function ProductReviewScreen() {
   const product = form?.products[0];
   const editLink = sent?.secret ? `${window.location.origin}${window.location.pathname}?edit=${encodeURIComponent(sent.secret)}` : null;
   return (
-    <VisitorPage title={product ? t('public.productReview.titleFor', { name: product.name }) : t('public.productReview.title')} width="lg" testId="product-review">
+    <VisitorPage title={product ? t('public.productReview.titleFor', { name: product.name }) : t('public.productReview.title')} width="lg" testId="product-review" business={pageBusiness(form)}>
       {failure ? <Notice tone="danger" title={t('public.productReview.unavailable')} description={failure} /> : null}
       {!form && !failure ? <p className="text-body text-text-muted">{t('public.productReview.loading')}</p> : null}
       {form && product ? (
@@ -302,13 +293,11 @@ function ReviewForm({ product, asksWho, send, onSent, onCancel }: { product: For
           ) : null}
         </div>
         <input ref={picker} type="file" accept="image/jpeg,image/png,image/webp" className="sr-only" aria-label={t('public.productReview.photoAdd')} onChange={(e) => void choose(e.target.files?.[0])} data-testid="review-photo-input" />
-        <p className="text-small text-text-muted">{t('public.productReview.photoHint')}</p>
       </div>
       <div aria-hidden="true" className="sr-only">
         <input ref={trap} type="text" name="website" tabIndex={-1} autoComplete="off" />
       </div>
       <QuestionsForm fields={fields} value={answers} onChange={setAnswers} problems={problems} idPrefix={`review-${product.id}`} submit={{ label: was ? t('public.productReview.update') : t('public.productReview.send'), busy, onSubmit: (given) => void submit(given) }} />
-      <p className="text-small text-text-muted">{t('public.productReview.moderated')}</p>
       {onCancel ? (
         <Button variant="ghost" className="self-start" onClick={onCancel}>
           {t('public.productReview.cancel')}

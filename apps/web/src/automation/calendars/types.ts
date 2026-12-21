@@ -131,6 +131,7 @@ export interface OneTimeLink {
 
 export interface Connection {
   id: string;
+  userId: string;
   provider: string;
   kind: 'calendar' | 'video';
   status: 'connected' | 'broken' | 'disconnected';

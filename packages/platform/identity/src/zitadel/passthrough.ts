@@ -25,8 +25,6 @@ function canonicalPath(pathname: string): string | null {
   }
 }
 
-export const SIGN_IN_PATHS: readonly string[] = ['/.well-known/openid-configuration', '/oauth/v2/*', '/oidc/v1/*', '/idps/callback'];
-
 const DROPPED = /^(host|forwarded|x-forwarded-.*|x-real-ip|x-zitadel-.*|x-mados-.*|connection|keep-alive|proxy-.*|te|trailer|transfer-encoding|upgrade|content-length)$/i;
 const HOP = /^(connection|keep-alive|proxy-.*|te|trailer|transfer-encoding|upgrade|content-length|content-encoding)$/i;
 

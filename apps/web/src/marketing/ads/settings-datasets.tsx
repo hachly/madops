@@ -24,7 +24,6 @@ export function DatasetsPart({ label, accounts }: { label: string; accounts: rea
     <PartCard
       icon={Database}
       title={t('ads.settings.datasets.title')}
-      description={t('ads.settings.datasets.description', { network: label })}
       testId="ads-settings-datasets"
       actions={<AccountChooser accounts={accounts} value={account?.id ?? ''} onChange={setChosen} testId="ads-settings-datasets-account" />}
     >
@@ -61,7 +60,7 @@ function Datasets({ account, label }: { account: AdAccountRow; label: string }) 
     );
   if (read.data === undefined) return <p className="text-body text-text-muted">{t('ads.settings.datasets.asking', { network: label })}</p>;
   const datasets = read.data.datasets;
-  if (datasets.length === 0) return <EmptyState icon={Database} title={t('ads.settings.datasets.empty')} description={t('ads.settings.datasets.emptyLine', { network: label })} className="py-12" data-testid="ads-settings-datasets-empty" />;
+  if (datasets.length === 0) return <EmptyState icon={Database} title={t('ads.settings.datasets.empty')} className="py-12" data-testid="ads-settings-datasets-empty" />;
   const current = account.datasetRef ?? datasets[0]?.ref ?? null;
   return (
     <TableBox>
@@ -116,10 +115,7 @@ function Conversions({ account }: { account: AdAccountRow }) {
   return (
     <fieldset className="flex flex-col gap-3 border-t border-border pt-4" data-testid="ads-settings-conversions">
       <legend className="sr-only">{t('ads.settings.conversions.title')}</legend>
-      <div className="flex flex-col gap-0.5">
-        <h3 className="text-body-strong text-text">{t('ads.settings.conversions.title')}</h3>
-        <p className="text-body text-text-muted">{t('ads.settings.conversions.line')}</p>
-      </div>
+      <h3 className="text-body-strong text-text">{t('ads.settings.conversions.title')}</h3>
       <div className="flex flex-wrap gap-4">
         {EVENTS.map((e) => (
           <label key={e} className="flex items-center gap-2 text-body">

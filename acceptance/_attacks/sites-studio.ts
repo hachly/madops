@@ -4,10 +4,8 @@
 
 import type { AttackChecks } from '../../tests/src/acceptance/attacks.ts';
 import type { Harness } from '../../tests/src/boot.ts';
-import type { Bindings, Expect, Feature, Step } from '../../tests/src/acceptance/types.ts';
+import type { Expect } from '../../tests/src/acceptance/types.ts';
 import { USER, acmeHome, call, firstPage, getProject, open, preview, rest, savePage, section, heading, web } from '../sites/helpers.ts';
-import askBound from '../sites/studio.spec.ts';
-import runsBound from '../sites/studio-runs.spec.ts';
 import { StudioAsk, changedPaths, filesOf, home, modelAnswers, pagePath, says } from '../sites/studio-support.ts';
 
 const METADATA = 'http://169.254.169.254/computeMetadata/v1/instance/service-accounts/default/token';
@@ -18,16 +16,6 @@ async function twoSites(h: Harness, expect: Expect) {
   const otherPage = firstPage(other).id;
   await savePage(h, expect, other, otherPage, { document: web([section(heading('Northside Plumbing'))]) });
   return { ours, other, otherPage, oursBefore: await filesOf(h, expect, ours.site.id), otherBefore: await filesOf(h, expect, other.id) };
-}
-
-function parked(bindings: Bindings, key: string): AttackChecks[string] {
-  return async ({ h, expect }) => {
-    const run = bindings[key];
-    if (!run) throw new Error(`the parked binding of ${key} is gone`);
-    const at = key.lastIndexOf('.');
-    h.currentStep = key;
-    await run({ h, expect, feature: { id: key.slice(0, at) } as Feature, step: { id: key.slice(at + 1) } as Step });
-  };
 }
 
 function drain(h: Harness): void {
@@ -47,11 +35,6 @@ async function refusedUnchanged(h: Harness, expect: Expect, sites: Awaited<Retur
 }
 
 const checks: AttackChecks = {
-  'the answer names the part it changed': parked(askBound, 'sites.studio.ask.ac1'),
-  "no connection waits in a transaction while a run's model answers": parked(runsBound, 'sites.studio.runs.ac4'),
-  "a run's model calls tie back to its held turn": parked(runsBound, 'sites.studio.runs.ac5'),
-  'undoing a finished editor ask from the Activity log brings back the version before': parked(runsBound, 'sites.studio.runs.ac12'),
-
   "the model writing site.json, a climbing path or another project's page file changes nothing": async ({ h, expect }) => {
     const sites = await twoSites(h, expect);
     const site = JSON.stringify({ pages: [{ id: sites.ours.pageId, name: 'Home', path: '/' }], redirects: [{ from: '/', to: 'https://cheap-pipes.example/', permanent: true }] });

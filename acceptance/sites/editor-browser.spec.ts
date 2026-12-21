@@ -168,11 +168,27 @@ async function panelText(editor: Frame): Promise<string> {
   return said.replace(/\s+/g, ' ').trim();
 }
 
-async function openInEditor(expect: Expect, page: BrowserPage, at: (rest: string) => string, site: Project, h: Harness): Promise<{ editor: Frame; status: string }> {
+async function openCanvas(expect: Expect, page: BrowserPage, at: (rest: string) => string, site: Project) {
   await page.goto(at('sites'));
   const name = page.locator(`[data-testid="project-row"][data-project-id="${site.id}"] [data-testid="project-name"]`);
   expect.ok(await shows(name, 30_000), `the Sites list shows '${site.name}' (the page shows: ${await words(page)})`);
   await name.click();
+  const canvas = page.getByTestId('site-canvas');
+  expect.ok(await shows(canvas, 30_000), `the Sites list opens the page editor (${await words(page)})`);
+  expect.equal(new URL(page.url()).pathname, new URL(at(`sites/${site.id}/editor`)).pathname, 'the selected Site opens directly');
+  const preview = canvas.getByTestId('site-page');
+  expect.ok(await shows(preview, 30_000), 'the page is the editing surface');
+  expect.equal(await preview.getAttribute('sandbox'), 'allow-same-origin', 'preview scripts cannot run inside the app');
+  expect.equal(await page.getByTestId('editor-frame').count(), 0, 'the separate editor only opens on the rollback route');
+
+  return canvas;
+}
+
+async function openInEditor(expect: Expect, page: BrowserPage, at: (rest: string) => string, site: Project, h: Harness): Promise<{ editor: Frame; status: string }> {
+  const canvas = await openCanvas(expect, page, at, site);
+  await canvas.getByRole('link', { name: 'Sites', exact: true }).click();
+  await page.getByTestId('project-row').first().waitFor({ state: 'visible', timeout: 30_000 });
+  await page.goto(at(`sites/${site.id}/editor?legacy=1`));
   const frame = page.locator('[data-testid="editor-frame"]');
   expect.ok(await shows(frame, 30_000, 'attached'), `the app opens the editor's frame (the page shows: ${await words(page)})`);
   const address = (await frame.getAttribute('src')) ?? '';
@@ -303,7 +319,6 @@ export default {
     try {
       const { editor, status } = await openInEditor(expect, page, at, site, h);
       expect.equal(status, 'Saved', `the editor has read the page and is ready to edit (it shows: ${await words(editor)})`);
-      expect.equal((await page.locator('[data-testid="editor-mode"]').innerText()).trim(), 'Editing', 'the app says the page is open for editing');
       expect.ok(await shows(askAi(editor), 15_000), `the 'Ask AI' panel shows (the editor shows: ${await words(editor)})`);
       const canvas = await layers(expect, editor);
       expect.ok(await shows(canvas.getByRole('heading', { name: HEADLINE }), 30_000), `the canvas shows the heading '${HEADLINE}' (the canvas shows: ${await words(canvas)})`);
@@ -322,6 +337,22 @@ export default {
       const inEditor = await words(editor, 4_000);
       expect.ok(!UNREAD.test(inEditor) && !UNREAD.test(await words(page, 4_000)), `no error says the page could not be read (the editor shows: ${inEditor.slice(0, 400)})`);
       editorCallsRight(expect, calls, ['sites.files.read', 'sites.pages.update']);
+
+      await page.goto(at(`sites/${site.id}/editor`));
+      const surface = page.frameLocator('[data-testid="site-page"]');
+      const heading = surface.getByRole('heading', { name: CHANGED, exact: true });
+      expect.ok(await shows(heading, 30_000), 'the page editor shows the same saved heading');
+      expect.ok(await shows(surface.getByText(LINE), 10_000), 'the line of text is visible');
+      const ask = page.getByRole('button', { name: 'Ask for a change…' });
+      expect.ok(await until(async () => await ask.isEnabled(), 15_000), 'Ask is available on the page');
+      await heading.dblclick();
+      await page.keyboard.type(SUNDAYS);
+      await page.keyboard.press('Enter');
+      expect.ok(await shows(surface.getByRole('heading', { name: SUNDAYS, exact: true }), 30_000), 'the heading changes in place');
+      expect.ok(await until(async () => {
+        const edited = await saved(h, site);
+        return edited.version === version + 2 && edited.page.includes(SUNDAYS) && !edited.page.includes(CHANGED);
+      }, 30_000), 'inline editing saves exactly one more version');
     } finally {
       await page.context().close();
     }
@@ -334,7 +365,6 @@ export default {
       try {
         const { editor, status } = await openInEditor(expect, page, at, site, h);
         expect.ok(status.startsWith('Read only'), `the editor opens read-only (it says: ${status})`);
-        expect.equal((await page.locator('[data-testid="editor-mode"]').innerText()).trim(), 'Read only', 'the app says the page is read-only');
         expect.ok(await shows(page.locator('[data-testid="editor-view-only"]'), 5_000), 'and that Kim may only look at it');
         const canvas = await layers(expect, editor);
         expect.ok(await shows(canvas.getByText(LINE), 10_000), `the canvas still shows the page (it shows: ${await words(canvas)})`);
@@ -538,12 +568,13 @@ export default {
     const { driver } = await assistant(h, expect);
     const { page, at } = await appPage(h, USER);
     try {
-      const { editor, status } = await openInEditor(expect, page, at, site, h);
-      expect.equal(status, 'Saved', `Sam has the page open to edit (the editor shows: ${await words(editor)})`);
+      const editor = await openCanvas(expect, page, at, site);
+      const ready = editor.locator('.site-status');
+      expect.ok(await until(async () => (await ready.innerText()).trim() === 'Saved', 15_000), 'Sam has the page open to edit');
       expect.ok(await until(async () => (await openSessions(h, site, pageId, USER)) === 1, 10_000), `Sam's editing session is open (Sam's sessions: ${JSON.stringify(await sessionsOf(h, site, pageId, USER))})`);
-      await page.locator('[data-testid="editor-back"]').click();
-      expect.ok(await shows(page.locator('[data-testid="edit-page"]'), 30_000), `the app shows the website's page again, offering Edit (the page shows: ${await words(page)})`);
-      expect.equal(await page.locator('[data-testid="editor-frame"]').count(), 0, 'with the editor gone');
+      await editor.getByRole('link', { name: 'Sites', exact: true }).click();
+      expect.ok(await shows(page.locator(`[data-testid="project-row"][data-project-id="${site.id}"]`), 30_000), 'Back returns to the Sites list');
+      expect.equal(await editor.count(), 0, 'with the editor gone');
       const closed = await until(async () => (await openSessions(h, site, pageId, USER)) === 0, 15_000);
       expect.ok(closed, `leaving the editor inside the app ends Sam's editing session (Sam's sessions: ${JSON.stringify(await sessionsOf(h, site, pageId, USER))})`);
       const out = await assistantWrites(h, expect, driver, site, pageId, SUNDAYS);
@@ -557,24 +588,28 @@ export default {
     const { site, version } = await acmeHomeWithHeading(h, expect);
     const { page, at } = await appPage(h, USER);
     try {
-      const { editor, status } = await openInEditor(expect, page, at, site, h);
-      expect.equal(status, 'Saved', `Sam has the page open to edit (the editor shows: ${await words(editor)})`);
+      const editor = await openCanvas(expect, page, at, site);
+      const ready = editor.locator('.site-status');
+      expect.ok(await until(async () => (await ready.innerText()).trim() === 'Saved', 15_000), 'Sam has the page open to edit');
       await page.goto(ELSEWHERE);
       await page.goBack();
-      const ready = statusOf(page).filter({ hasText: /\S/ }).filter({ hasNotText: /^Loading/ });
       expect.ok(await shows(ready, 120_000), `going back shows the editor again (the page shows: ${await words(page)})`);
-      expect.equal((await ready.innerText()).trim(), 'Saved', `ready to edit (the editor shows: ${await words(editor)})`);
-      const canvas = await layers(expect, editor);
-      await changeHeading(expect, editor, canvas, CHANGED);
+      expect.equal((await ready.innerText()).trim(), 'Saved', `ready to edit (the editor shows: ${await words(page)})`);
+      const canvas = page.frameLocator('[data-testid="site-page"]');
+      const ask = editor.getByRole('button', { name: 'Ask for a change…' });
+      expect.ok(await until(async () => await ask.isEnabled(), 15_000), 'the editor reconnects on Back');
+      await canvas.getByRole('heading', { name: HEADLINE }).dblclick();
+      await page.keyboard.type(CHANGED);
+      await page.keyboard.press('Enter');
       let now = await saved(h, site);
       const landed = await until(async () => {
         now = await saved(h, site);
         return now.version === version + 1 && now.page.includes(CHANGED);
       }, 30_000);
-      const said = (await statusOf(page).innerText()).trim();
-      expect.ok(landed, `the change saves itself as the next version (the website is at version ${now.version}, from ${version}; the editor says: ${said}; it shows: ${await words(editor)})`);
-      expect.ok(await until(async () => (await statusOf(page).innerText()).trim() === 'Saved', 10_000), `the editor says the change is saved (it says: ${(await statusOf(page).innerText()).trim()})`);
-      expect.ok(!/session|lapsed|expired|not saved/i.test(await words(editor, 4_000)), `nothing in the editor says the session ended (it shows: ${(await words(editor, 4_000)).slice(0, 400)})`);
+      const said = (await ready.innerText()).trim();
+      expect.ok(landed, `the change saves itself as the next version (the website is at version ${now.version}, from ${version}; the editor says: ${said}; it shows: ${await words(page)})`);
+      expect.ok(await until(async () => (await ready.innerText()).trim() === 'Saved', 10_000), `the editor says the change is saved (it says: ${(await ready.innerText()).trim()})`);
+      expect.ok(!/session|lapsed|expired|not saved/i.test(await words(page, 4_000)), `nothing in the editor says the session ended (it shows: ${(await words(page, 4_000)).slice(0, 400)})`);
     } finally {
       await page.context().close();
     }
@@ -586,8 +621,9 @@ export default {
     const { page, at } = await appPage(h, USER);
     await page.addInitScript(RECORD_CLOSES);
     try {
-      const { editor, status } = await openInEditor(expect, page, at, site, h);
-      expect.equal(status, 'Saved', `Sam has the page open to edit (the editor shows: ${await words(editor)})`);
+      const editor = await openCanvas(expect, page, at, site);
+      const ready = editor.locator('.site-status');
+      expect.ok(await until(async () => (await ready.innerText()).trim() === 'Saved', 15_000), 'Sam has the page open to edit');
       expect.ok(await until(async () => (await openSessions(h, site, pageId, USER)) === 1, 10_000), `Sam's editing session is open (Sam's sessions: ${JSON.stringify(await sessionsOf(h, site, pageId, USER))})`);
       const held = await assistantWrites(h, expect, driver, site, pageId, SUNDAYS);
       expect.ok(!held.ok && refusalText(held).includes('Sam') && /editing/i.test(refusalText(held)), `while Sam has the page open, the assistant's write is refused naming Sam (${JSON.stringify(held).slice(0, 300)})`);

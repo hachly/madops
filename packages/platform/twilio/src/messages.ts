@@ -25,6 +25,7 @@ export const SENDER_REF = /^sender-name:[0-9a-f-]{36}$/;
 
 const CLOCK_SKEW_MS = 5_000;
 const TRY_WINDOW_MS = 2 * 60_000;
+const PAGE_SIZE = 50;
 
 const THROTTLED = new Set(['20429', '14107', '30022']);
 
@@ -87,19 +88,29 @@ export function messagesProvider(options: MessagesOptions): SendProvider {
       const send = await store.send(ref);
       if (send === null) return false;
       if (send.providerId !== null) return { providerId: send.providerId };
-      let page: unknown;
+      let page: { messages?: unknown; next_page_uri?: unknown } | null;
       try {
-        page = await client.call({ method: 'GET', path: `/2010-04-01/Accounts/${send.accountSid}/Messages.json`, query: { From: send.from, To: send.to, PageSize: 50 } });
+        page = (await client.call({ method: 'GET', path: `/2010-04-01/Accounts/${send.accountSid}/Messages.json`, query: { From: send.from, To: send.to, PageSize: PAGE_SIZE } })) as typeof page;
       } catch {
         return null;
       }
       const recorded = send.createdAt.getTime();
-      const messages = ((page as { messages?: unknown } | null)?.messages ?? []) as MessageJson[];
-      const same = messages.flatMap((m) => {
-        const at = typeof m.date_created === 'string' ? Date.parse(m.date_created) : Number.NaN;
-        if (typeof m.sid !== 'string' || typeof m.body !== 'string' || !(at >= recorded - 1_000 - CLOCK_SKEW_MS && at <= recorded + TRY_WINDOW_MS)) return [];
-        return sha256(m.body) === send.bodySha256 ? [{ sid: m.sid, at }] : [];
-      });
+      if (!Array.isArray(page?.messages)) return { unknown: true };
+      let incomplete = page.next_page_uri === undefined ? page.messages.length >= PAGE_SIZE : page.next_page_uri !== null;
+      const same: { sid: string; at: number }[] = [];
+      for (const m of page.messages as (MessageJson | null)[]) {
+        const at = typeof m?.date_created === 'string' ? Date.parse(m.date_created) : Number.NaN;
+        if (!Number.isFinite(at)) {
+          incomplete = true;
+          continue;
+        }
+        if (at < recorded - 1_000 - CLOCK_SKEW_MS || at > recorded + TRY_WINDOW_MS) continue;
+        if (typeof m?.sid !== 'string' || m.sid === '' || typeof m.body !== 'string') {
+          incomplete = true;
+          continue;
+        }
+        if (sha256(m.body) === send.bodySha256) same.push({ sid: m.sid, at });
+      }
       let others: Set<string>;
       try {
         others = await store.sidsOfOthers(same.map((m) => m.sid), ref);
@@ -112,7 +123,7 @@ export function messagesProvider(options: MessagesOptions): SendProvider {
         await store.sent(ref, found.sid).catch(() => undefined);
         return { providerId: found.sid };
       }
-      if (mine.length > 0) return { unknown: true };
+      if (incomplete || mine.length > 0) return { unknown: true };
       return false;
     },
   };

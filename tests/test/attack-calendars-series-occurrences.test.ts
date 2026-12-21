@@ -808,7 +808,7 @@ describe("9b. the appointment drawer's This and following, as staff", () => {
     await page.getByTestId('reschedule-open').click();
     await page.getByTestId('scope-following').click();
     await page.getByTestId('scope-confirm').click();
-    await page.getByTestId('reschedule-following').waitFor({ state: 'visible', timeout: 20_000 });
+    await page.getByTestId('reschedule').waitFor({ state: 'visible', timeout: 20_000 });
     await page.getByTestId('reschedule-mode-custom').click();
     await page.getByTestId('reschedule-time').fill('15:00');
     await page.getByTestId('reschedule-submit').click();

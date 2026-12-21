@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Icon, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
+import { Button, Icon, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { ArrowLeft, Files } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -14,8 +14,9 @@ import { ModulePage } from '../../pages/module-page.tsx';
 import { ProjectActions } from '../project/actions.tsx';
 import type { EditorSession, Project } from '../types.ts';
 import { type EditorSearch } from '../search.ts';
-import { PagesSheet } from './pages-sheet.tsx';
+import { PagesSheet, type ProjectRead } from './pages-sheet.tsx';
 import { isStudioType } from '../search.ts';
+import { CanvasEditor } from './canvas-editor.tsx';
 import { PROJECT_READS } from '../common.tsx';
 
 function uiCss(): string {
@@ -60,15 +61,37 @@ function EditorLoader({ subAccountId, projectId }: { subAccountId: string; proje
         <Skeleton className="h-96 w-full" />
       </div>
     );
+  if (search.version && (search.version !== read.data.version || (search.page && !read.data.pages.some((page) => page.id === search.page)))) {
+    return <SavedResult subAccountId={subAccountId} project={read.data} version={search.version} page={search.page} />;
+  }
   const pageId = read.data.pages.some((p) => p.id === search.page) ? (search.page as string) : (read.data.pages[0]?.id ?? '');
-  return <EditorView key={pageId} project={read.data} pageId={pageId} subAccountId={subAccountId} />;
+  if (!search.legacy) return <CanvasEditor key={pageId + (search.work ?? '')} linked={search.work} run={search.run} subAccountId={subAccountId} project={read.data} pageId={pageId} read={read} />;
+  return <EditorView key={pageId} project={read.data} read={read} pageId={pageId} subAccountId={subAccountId} />;
 }
 
-function EditorView({ project, pageId, subAccountId }: { project: Project; pageId: string; subAccountId: string }) {
+function SavedResult({ subAccountId, project, version, page }: { subAccountId: string; project: Project; version: number; page: string | undefined }) {
+  const { t } = useApp();
+  const preview = useToolQuery('sites.previews.create', { projectId: project.id, version, ...(page ? { pageId: page } : {}) });
+  return (
+    <div className="flex h-full flex-col">
+      <header className="flex items-center justify-between gap-2 border-b border-border p-3">
+        <span className="truncate text-body-medium">{project.name} · {t('sites.versions.number', { version })}</span>
+        <Link to="/s/$subAccountId/sites/$projectId/editor" params={{ subAccountId, projectId: project.id }} search={page && project.pages.some((item) => item.id === page) ? { page } : {}} className="shrink-0 text-body-medium text-accent">
+          {t('sites.editor.newer', { version: project.version })}
+        </Link>
+      </header>
+      {preview.error ? <Notice tone="danger" title={t('sites.editor.openFailed')} description={preview.error.message} /> : null}
+      {preview.data ? <iframe className="w-full flex-1 border-0" sandbox="allow-scripts" title={t('sites.project.preview')} src={preview.data.url} /> : preview.loading ? <Skeleton className="h-96" /> : null}
+    </div>
+  );
+}
+
+function EditorView({ project, pageId, subAccountId, read }: { project: Project; pageId: string; subAccountId: string; read: ProjectRead }) {
   const { t } = useApp();
   const api = useApi();
   const navigate = useNavigate();
   const frame = useRef<HTMLIFrameElement>(null);
+  const listening = useRef<string | null>(null);
   const [session, setSession] = useState<EditorSession | null>(null);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [status, setStatus] = useState('');
@@ -149,6 +172,7 @@ function EditorView({ project, pageId, subAccountId }: { project: Project; pageI
       if (event.origin !== origin || event.source !== frame.current?.contentWindow) return;
       const data = event.data as { type?: unknown; status?: unknown };
       if (data.type === 'mados-editor-status' && typeof data.status === 'string') {
+        listening.current = session.token;
         setStatus(data.status.slice(0, 300));
         return;
       }
@@ -175,7 +199,7 @@ function EditorView({ project, pageId, subAccountId }: { project: Project; pageI
     () =>
       new Promise<void>((resolve) => {
         const win = frame.current?.contentWindow;
-        if (!win || !session || session.mode !== 'edit') return resolve();
+        if (!win || !session || session.mode !== 'edit' || listening.current !== session.token) return resolve();
         const origin = new URL(session.url).origin;
         const id = crypto.randomUUID();
         const done = () => {
@@ -206,7 +230,7 @@ function EditorView({ project, pageId, subAccountId }: { project: Project; pageI
             <span className="sr-only sm:not-sr-only">{project.name}</span>
           </Link>
         </Button>
-        <Select value={pageId} onValueChange={(next) => void navigate({ to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId: project.id }, search: { page: next } })}>
+        <Select value={pageId} onValueChange={(next) => void navigate({ to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId: project.id }, search: { page: next, legacy: true } })}>
           <SelectTrigger className="w-48" aria-label={t('sites.editor.page')} data-testid="editor-page-picker">
             <SelectValue />
           </SelectTrigger>
@@ -224,23 +248,20 @@ function EditorView({ project, pageId, subAccountId }: { project: Project; pageI
         </Button>
         <PagesSheet
           open={pagesOpen}
+          read={read}
+          saveFirst={saveFirst}
           onOpenChange={setPagesOpen}
           project={project}
           pageId={pageId}
           onOpen={(next) => {
             setPagesOpen(false);
-            void navigate({ to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId: project.id }, search: { page: next } });
+            void navigate({ to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId: project.id }, search: { page: next, legacy: true } });
           }}
           onChanged={() => {
-            void navigate({ to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId: project.id }, search: { page: pageId }, replace: true });
+            void navigate({ to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId: project.id }, search: { page: pageId, legacy: true }, replace: true });
             setOpening((n) => n + 1);
           }}
         />
-        {session ? (
-          <Badge tone={session.mode === 'edit' ? 'success' : 'warning'} data-testid="editor-mode">
-            {session.mode === 'edit' ? t('sites.editor.editing') : t('sites.editor.readOnly')}
-          </Badge>
-        ) : null}
         {status ? (
           <span className={`max-w-80 truncate text-small ${/^(Not |The page could not|Styles not)/.test(status) ? 'text-danger' : 'text-text-muted'}`} role="status" title={status} data-testid="editor-status">
             {status}
@@ -251,10 +272,10 @@ function EditorView({ project, pageId, subAccountId }: { project: Project; pageI
         </div>
       </div>
       {session?.lockedBy ? (
-        <Notice className="m-3" tone="warning" title={t('sites.editor.lockedTitle', { name: session.lockedBy.name })} description={t('sites.editor.lockedDescription')} data-testid="editor-locked" />
+        <Notice className="m-3" tone="warning" title={t('sites.editor.lockedTitle', { name: session.lockedBy.name })} data-testid="editor-locked" />
       ) : null}
       {session && session.mode === 'read-only' && !session.lockedBy ? (
-        <Notice className="m-3" tone="info" title={t('sites.editor.viewOnlyTitle')} description={t('sites.editor.viewOnlyDescription')} data-testid="editor-view-only" />
+        <Notice className="m-3" tone="info" title={t('sites.editor.viewOnlyDescription')} data-testid="editor-view-only" />
       ) : null}
       {error ? <Notice className="m-3" tone="danger" title={t('sites.editor.openFailed')} description={error.message} data-testid="editor-open-error" /> : null}
       <div className="relative min-h-0 flex-1 bg-surface-subtle">

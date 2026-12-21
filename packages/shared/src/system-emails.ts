@@ -25,13 +25,14 @@ export type SystemEmailOverrides = Partial<Record<SystemEmailKind, SystemEmailOv
 export const SYSTEM_EMAIL_LINK = 'link';
 
 export const SYSTEM_EMAIL_FIELDS: Readonly<Record<SystemEmailKind, readonly string[]>> = {
-  invitation: ['brand.name', 'sub_account.name', 'place.name', 'role.name', 'user.email', SYSTEM_EMAIL_LINK],
+  invitation: ['brand.name', 'inviter.name', 'sub_account.name', 'place.name', 'role.name', 'user.email', SYSTEM_EMAIL_LINK],
   'password-reset': ['brand.name', 'user.name', 'user.email', SYSTEM_EMAIL_LINK],
   'sign-in-paused': ['brand.name', 'user.name', 'user.email', 'minutes', SYSTEM_EMAIL_LINK],
 };
 
 export const SYSTEM_EMAIL_FIELD_MEANINGS: Readonly<Record<string, string>> = {
   'brand.name': "The Brand's name.",
+  'inviter.name': "Who invited them, or the Brand's name when no person did.",
   'sub_account.name': "The Sub-account they are invited to, or the Brand's name for your own team.",
   'place.name': 'Where they will work: "Sub-account on Brand", or the Brand\'s name for your own team.',
   'role.name': 'The Role they are given.',
@@ -42,9 +43,9 @@ export const SYSTEM_EMAIL_FIELD_MEANINGS: Readonly<Record<string, string>> = {
 };
 
 export const SYSTEM_EMAIL_PURPOSES: Readonly<Record<SystemEmailKind, string>> = {
-  invitation: 'Sent when someone is invited to join your team or a Sub-account: its link lets them choose a password, for 7 days.',
-  'password-reset': 'Sent when someone asks to reset their password on the sign-in page: its link lets them choose a new one, for an hour.',
-  'sign-in-paused': 'Sent when sign-in is paused after many wrong passwords: its link lets them choose a new password, for an hour.',
+  invitation: 'Sent when someone is invited to your team or a Sub-account',
+  'password-reset': 'Sent when someone asks to reset their password',
+  'sign-in-paused': 'Sent when sign-in is paused after many wrong passwords',
 };
 
 export const SYSTEM_EMAIL_ACTIONS: Readonly<Record<SystemEmailKind, string>> = {
@@ -53,24 +54,18 @@ export const SYSTEM_EMAIL_ACTIONS: Readonly<Record<SystemEmailKind, string>> = {
   'sign-in-paused': 'Choose a new password',
 };
 
-export const SYSTEM_EMAIL_REASONS: Readonly<Record<SystemEmailKind, (brand: string) => string>> = {
-  invitation: (brand) => `You got this email because someone invited this address to ${brand}.`,
-  'password-reset': (brand) => `You got this email because someone asked to reset the ${brand} password for this address.`,
-  'sign-in-paused': (brand) => `You got this email because of repeated wrong passwords for this address on ${brand}.`,
-};
-
 export const SYSTEM_EMAIL_DEFAULTS: Readonly<Record<SystemEmailKind, SystemEmailText>> = {
   invitation: {
-    subject: 'You are invited to {{sub_account.name}}',
-    body: 'You are invited to work in {{place.name}} as {{role.name}}. Accept within 7 days to choose a password and sign in.\n{{link}}',
+    subject: '{{inviter.name}} invited you to {{sub_account.name}}',
+    body: '{{inviter.name}} invited you to {{place.name}}. Accept within 7 days.\n{{link}}',
   },
   'password-reset': {
     subject: 'Reset your {{brand.name}} password',
-    body: 'Someone asked to reset your {{brand.name}} password. Choose a new one within an hour.\n{{link}}\nIf it was not you, ignore this email.',
+    body: 'Choose a new password within an hour.\n{{link}}\nIf you did not ask for this, ignore this email.',
   },
   'sign-in-paused': {
     subject: 'Sign-in to {{brand.name}} is paused',
-    body: 'Someone entered a wrong password for your {{brand.name}} account many times, so sign-in is paused for {{minutes}} minutes. If it was you, try again later.\n\nIf it was not you, choose a new password within an hour.\n{{link}}',
+    body: 'After many wrong passwords, sign-in is paused for {{minutes}} minutes. If it was not you, choose a new password within an hour.\n{{link}}',
   },
 };
 
@@ -163,13 +158,14 @@ export function renderSystemEmail(text: SystemEmailText, values: Readonly<Record
     words(pieces.slice(at + 1));
   }
   const brand = o.brand ?? { name: valueOf('brand.name') };
+  const subject = o.subject ?? plainOf(piecesOf(text.subject));
   return layoutEmail({
     brand,
-    subject: o.subject ?? plainOf(piecesOf(text.subject)),
+    subject,
     ...(o.lang === undefined ? {} : { lang: o.lang }),
-    body: blocks,
+    body: subject.trim() === '' ? blocks : [{ kind: 'heading', text: subject }, ...blocks],
     text: plainOf(pieces),
-    footer: { why: o.kind === undefined ? `You got this email from ${brand.name}.` : SYSTEM_EMAIL_REASONS[o.kind](brand.name) },
+    footer: {},
   });
 }
 

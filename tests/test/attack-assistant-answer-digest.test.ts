@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { manifestOf } from '../src/drivers.ts';
 import type { ModelCall, ModelToolSpec } from '../src/fakes-ai.ts';
 import { ADMIN, BIRCH_ADMIN, OWNER, aiUsage, ok, rest, script, until, type Harness, type ModelAnswer, type Outcome } from './attack-ai.ts';
 import { attackerEmail, bootInjection, emailThread, freshEmail, inboundOf, must, pause, person, tag, tagged, weatherSays } from './attack-prompt-injection.ts';
@@ -555,8 +556,12 @@ describe('the tools offered', () => {
   }, 5 * 60_000);
 
   it('a tool described in more than 1,000 characters reaches the model whole', async () => {
-    const full = new Map(offerable().map((t) => [t.name, `${t.title}. ${t.description}`]));
-    const long = [...full].filter(([, text]) => text.length > 1_000).map(([name]) => name);
+    const full = new Map(manifestOf(h.registry).commands.map((t) => [t.tool, `${t.title}. ${t.description}`]));
+    const long = offerable().map((t) => t.name).filter((name) => {
+      const text = full.get(name);
+      must(text !== undefined, `the server manifest describes ${name}`);
+      return text.length > 1_000;
+    });
     expect(long.filter((name) => (full.get(name)?.length ?? 0) <= 2_500).length, 'the registry has tools described in more than 1,000 characters and at most 2,500').toBeGreaterThan(0);
     const reached: Record<string, [number | undefined, boolean] | 'not offered'> = {};
     let others = 0;

@@ -91,7 +91,6 @@ function TemplateAudience({ sourceId, selected, onToggle }: { sourceId: string; 
 }
 
 function Picker({ project, subAccountId, source, open, onClose, onSaved }: { project: TemplateSource; subAccountId: string; source: { kind: 'site' | 'form'; objectId: string }; open: boolean; onClose: () => void; onSaved: () => void }) {
-  const { t } = useApp();
   const [link, setLink] = useState<string[]>([subAccountId]);
   const [seen, setSeen] = useState(open);
   if (open !== seen) {
@@ -102,7 +101,6 @@ function Picker({ project, subAccountId, source, open, onClose, onSaved }: { pro
     <SaveAsTemplateDialog
       open={open}
       onClose={onClose}
-      type={project.type}
       defaultName={project.name}
       tool="shared-items.create"
       input={(name) => ({ kind: source.kind, name, from: { subAccountId, objectId: source.objectId }, link })}
@@ -110,7 +108,6 @@ function Picker({ project, subAccountId, source, open, onClose, onSaved }: { pro
       testPrefix="save-template"
       onSaved={onSaved}
     >
-      <p className="text-small text-text-muted">{t('templates.save.sharedLine')}</p>
       <TemplateAudience sourceId={subAccountId} selected={link}
         onToggle={(id, checked) => setLink(now => checked ? [...now, id] : now.filter(x => x !== id))} />
     </SaveAsTemplateDialog>

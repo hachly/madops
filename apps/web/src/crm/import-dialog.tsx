@@ -147,7 +147,6 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
   const [tags, setTags] = useState<string[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [result, setResult] = useState<ImportResult | null>(null);
-  const [remembered, setRemembered] = useState(false);
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const [verifyEmails, setVerifyEmails] = useState(false);
@@ -175,7 +174,6 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
     setTags([]);
     setProblem(null);
     setResult(null);
-    setRemembered(false);
     setVerifyEmails(false);
     setEmailCount(null);
     setAmbiguous(null);
@@ -247,7 +245,6 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
       const made = (column: string) => targets.find((x) => !config.standard.some((s) => s.key === x.key) && x.label.trim().toLowerCase() === column.trim().toLowerCase())?.key;
       const again = (column: string, key: string | undefined) => (key !== NEW_FIELD ? (key ?? NONE) : (made(column) ?? (config.newFields ? NEW_FIELD : NONE)));
       setMapping(usable ? Object.fromEntries(parsed[0].map((column) => [column, again(column, last[column])])) : guessed);
-      setRemembered(usable);
       setStep(1);
     } catch (error) {
       setProblem((error as Error).message);
@@ -344,7 +341,7 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={config.title} description={t('crm.import.description')} closeLabel={t('shell.close')} className="max-w-3xl" data-testid="import-dialog">
+      <DialogContent title={config.title} closeLabel={t('shell.close')} className="max-w-3xl" data-testid="import-dialog">
         <div className="flex flex-col gap-4">
           <Stepper steps={steps} current={step} label={t('crm.import.steps')} />
           {problem ? <Notice tone="danger" title={t('crm.import.problem')} description={problem} /> : null}
@@ -361,7 +358,6 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
               <p className="text-body text-text-secondary">
                 {t('crm.import.mapHint', { file: file?.name ?? '', mapped: format.number(mapped), columns: format.number(header.length) })}
               </p>
-              {remembered ? <p className="text-small text-text-muted" data-testid="import-remembered">{t('crm.import.remembered')}</p> : null}
               <div className="max-h-96 overflow-y-auto rounded-md border border-border">
                 <Table aria-label={t('crm.import.step.map')}>
                   <TableHeader>
@@ -466,7 +462,7 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
                     <SelectContent>
                       {(['dmy', 'mdy'] as const).map((order) => (
                         <SelectItem key={order} value={order}>
-                          {t(`crm.import.dateOrder.${order}`, { date: longDate(writtenDate(ambiguous, order), prefs.locale) })}
+                          {t(`crm.import.dateOrder.${order}`, { date: longDate(writtenDate(ambiguous, order), prefs.dateLocale) })}
                         </SelectItem>
                       ))}
                     </SelectContent>
@@ -479,7 +475,6 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
                   {t('crm.import.updateExisting')}
                 </label>
               ) : null}
-              <p className="text-body text-text-secondary">{t('crm.import.ready', { file: file?.name ?? '', mapped: format.number(mapped) })}</p>
               <div className="flex justify-end gap-2">
                 <Button variant="ghost" onClick={() => setStep(1)}>
                   {t('crm.import.back')}
@@ -508,16 +503,6 @@ export function ImportDialog({ config, open, onClose }: { config: ImportConfig; 
                       })
                     : t('crm.import.progress', { done: format.number(result.added + result.updated + result.rejected), rows: format.number(result.rows) })}
               </p>
-              <dl className="grid grid-cols-4 gap-2">
-                {(['rows', 'added', 'updated', 'rejected'] as const).map((what) => (
-                  <div key={what} className="flex flex-col rounded-md border border-border p-2">
-                    <dt className="text-small text-text-muted">{t(`crm.import.count.${what}`)}</dt>
-                    <dd>
-                      <Mono className="text-title-sm">{format.number(result[what])}</Mono>
-                    </dd>
-                  </div>
-                ))}
-              </dl>
               {result.warnings?.length ? <Notice tone="warning" title={t('crm.import.skipped')} description={result.warnings.join(' ')} data-testid="import-skipped" /> : null}
               {result.rejections?.length ? (
                 <RowList title={t('crm.import.rejectedRows')} count={result.rejections.length} testId="import-rejections">

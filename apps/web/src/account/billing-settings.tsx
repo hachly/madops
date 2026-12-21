@@ -109,7 +109,7 @@ export function BillingSection() {
 
   return (
     <div className="flex max-w-200 flex-col gap-4" data-testid="settings-billing">
-      <SectionHeader title={t('account.billing.title')} description={t('account.billing.description')} />
+      <SectionHeader title={t('account.billing.title')} />
       {billing.error ? (
         billing.error.code === 'forbidden' ? (
           <Notice tone="warning" title={t('account.billing.refused')} description={billing.error.message} data-testid="billing-refused" />
@@ -119,7 +119,7 @@ export function BillingSection() {
       ) : !billing.data ? (
         <SkeletonRows rows={6} />
       ) : !billing.data.enabled ? (
-        <EmptyState icon={CreditCard} title={t('account.billing.off.title')} description={t('account.billing.off.description')} data-testid="billing-off" />
+        <EmptyState icon={CreditCard} title={t('account.billing.off.title')} data-testid="billing-off" />
       ) : (
         <BillingBody billing={billing.data} onChoose={() => setChoosing(true)} onCard={() => setCardOpen(true)} />
       )}
@@ -210,7 +210,6 @@ function Standing({ billing, onChoose, onCard }: { billing: Billing; onChoose: (
         tone="warning"
         data-testid="billing-standing"
         title={t('account.billing.standing.ending', { date: date(billing.cancelAt) })}
-        description={t('account.billing.standing.endingDescription')}
         action={<KeepPlanButton subscriptionId={billing.subscriptionId} />}
       />
     );
@@ -306,16 +305,11 @@ function PlanCard({ billing, onChoose }: { billing: Billing; onChoose: () => voi
               <Badge tone={STATUS_TONE[billing.status]}>{t(`account.billing.status.${billing.status}` as MessageKey)}</Badge>
             </div>
             <span className="text-body text-text-secondary">{limitText(plan)}</span>
-            {plan.price.currency === 'USD' ? (
-              <span className="text-small text-text-muted" data-testid="billing-in-dollars">
-                {t('wallet.inDollars')}
-              </span>
-            ) : null}
             {plan.launchPrice ? (
               <span className="text-small text-text-muted" data-testid="billing-plan-founding">
                 {billing.interval === 'year'
-                  ? t('account.billing.plan.foundingYearly', { name: plan.name, price: format.micros(plan.price.amountMicros * (plan.annualMonths ?? 12), plan.price.currency) })
-                  : t('account.billing.plan.founding', { name: plan.name, price: format.micros(plan.price.amountMicros, plan.price.currency) })}
+                  ? t('account.billing.plan.foundingYearly', { price: format.micros(plan.price.amountMicros * (plan.annualMonths ?? 12), plan.price.currency) })
+                  : t('account.billing.plan.founding', { price: format.micros(plan.price.amountMicros, plan.price.currency) })}
               </span>
             ) : null}
             {when ? <span className="text-small text-text-muted">{when}</span> : null}
@@ -329,10 +323,7 @@ function PlanCard({ billing, onChoose }: { billing: Billing; onChoose: () => voi
             ) : null}
           </>
         ) : (
-          <>
-            <span className="text-body-medium text-text">{billing.status === 'ended' ? t('account.billing.plan.endedTitle') : t('account.billing.plan.noneTitle')}</span>
-            <span className="text-body text-text-muted">{t('account.billing.plan.noneDescription')}</span>
-          </>
+          <span className="text-body-medium text-text">{billing.status === 'ended' ? t('account.billing.plan.endedTitle') : t('account.billing.plan.noneTitle')}</span>
         )}
       </div>
       <CancelDialog open={cancelOpen} onClose={() => setCancelOpen(false)} billing={billing} />
@@ -499,7 +490,6 @@ function DetailsDialog({ open, onClose, details }: { open: boolean; onClose: () 
       onClose={onClose}
       testId="billing-details-dialog"
       title={t('account.billing.details.title')}
-      description={t('account.billing.details.description')}
       submit={t('account.billing.details.save')}
       fields={['name', 'email', 'address', 'taxId']}
       onSubmit={async () => {
@@ -607,7 +597,6 @@ function ActiveCard() {
               <p className="text-body text-text-secondary">
                 {t('account.billing.active.used', { count: format.number(a.count), from: format.date(new Date(a.periodStart)), to: format.date(new Date(a.periodEnd)) })}
               </p>
-              <p className="text-small text-text-muted">{t('account.billing.active.hint')}</p>
               {a.subAccounts.length > 0 ? (
                 <ul className="flex flex-col divide-y divide-border">
                   {(all ? a.subAccounts : a.subAccounts.slice(0, 5)).map((s) => (
@@ -910,7 +899,6 @@ function PlanChooser({ open, onClose, billing }: { open: boolean; onClose: () =>
       }}
       testId="billing-plans"
       title={starting ? (trial && plan ? t('account.billing.choose.trialTitle', { days: format.number(plan.trialDays) }) : t('account.billing.choose.title')) : t('account.billing.change')}
-      description={single ? t('account.billing.choose.descriptionBusiness') : t('account.billing.choose.description')}
       submit={!plan ? t('account.billing.choose') : starting ? (trial ? t('account.billing.choose.startTrial') : t('account.billing.choose.start', { name: plan.name })) : intervalOnly ? t(interval === 'year' ? 'account.billing.choose.billYearly' : 'account.billing.choose.billMonthly') : t('account.billing.choose.changeTo', { name: plan.name })}
       disabled={!plan || (plan.id === current?.id && !intervalOnly) || owingOnFree || (needsCard && (!step.fieldsUrl || step.check !== null)) || (mustChoose && limit !== null && kept.length > limit)}
       fields={['planId', 'paymentMethodToken', 'keepActive', 'interval']}
@@ -1007,7 +995,6 @@ function PlanChooser({ open, onClose, billing }: { open: boolean; onClose: () =>
               <SkeletonRows rows={3} />
             )}
           </div>
-          {offers[0]?.price.currency === 'USD' ? <p className="text-small text-text-muted" data-testid="billing-plans-in-dollars">{t('wallet.inDollars')}</p> : null}
           {error?.fieldMessage('planId') ? <p className="text-small text-danger">{error.fieldMessage('planId')}</p> : null}
           {plan && mustChoose && limit !== null ? (
             <div className="flex flex-col gap-2" data-testid="billing-keep-active">

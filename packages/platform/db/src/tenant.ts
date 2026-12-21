@@ -74,6 +74,7 @@ export interface TenantDatabase {
 
 export interface TransactionOptions {
   snapshot?: true;
+  requestHost?: string | undefined;
 }
 
 const ENTER = 'SELECT tenancy.enter($1::uuid, $2::uuid, $3, $4, $5, $6::uuid)';
@@ -88,6 +89,7 @@ function refusal(err: unknown): unknown {
 }
 
 export function createTenantDatabase(pool: pg.Pool, options: TenantDatabaseOptions = {}): TenantDatabase {
+  const connections = new WeakMap<pg.PoolClient, NodePgDatabase<Schema>>();
   if (!pool.listeners('error').includes(ignoreDroppedIdleClient)) pool.on('error', ignoreDroppedIdleClient);
   return {
     withTenant(ctx, fn) {
@@ -106,7 +108,9 @@ export function createTenantDatabase(pool: pg.Pool, options: TenantDatabaseOptio
     };
     const client = await borrow(pool, dropped);
     try {
-      return await drizzle(client, { schema }).transaction(async (tx) => {
+      let connection = connections.get(client);
+      if (!connection) connections.set(client, (connection = drizzle(client, { schema })));
+      return await connection.transaction(async (tx) => {
         try {
           await tx.execute(
             sql`SELECT tenancy.enter(${ctx.accountId}::uuid, ${ctx.subAccountId}::uuid, ${ctx.principal.kind}, ${ctx.principal.id}, ${ctx.principal.onBehalfOf ?? null}, ${ctx.brandId ?? null}::uuid)`,
@@ -139,7 +143,16 @@ export function createTenantDatabase(pool: pg.Pool, options: TenantDatabaseOptio
       let out: Awaited<ReturnType<typeof fn>>;
       try {
         try {
-          await client.query(ENTER, enterParams(ctx));
+          const values = enterParams(ctx);
+          if (ctx.requestHost === undefined) {
+            await client.query({ name: 'tenant.enter.1', text: ENTER, values });
+          } else {
+            await client.query({
+              name: 'tenant.enter_request.1',
+              text: `${ENTER}, set_config('mados.request_host', $7, true)`,
+              values: [...values, ctx.requestHost],
+            });
+          }
         } catch (err) {
           throw refusal(err);
         }

@@ -76,7 +76,6 @@ function SchemaForm({ project, page, saved }: { project: Project; page: SitePage
   return (
     <Card title={t('sites.schema.title')} data-testid="schema-card">
       <div className="flex flex-col gap-2 p-3">
-        <p className="text-small text-text-muted">{t('sites.schema.description')}</p>
         {error && !error.fieldMessage('markup') ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.message} data-testid="schema-error" /> : null}
         <Textarea aria-label={t('sites.schema.title')} rows={8} className="font-mono" value={markup} onChange={(e) => setMarkup(e.target.value)} placeholder={t('sites.schema.hint')} aria-invalid={error?.fieldMessage('markup') ? true : undefined} data-testid="schema-markup" />
         {error?.fieldMessage('markup') ? <p className="text-small text-danger" data-testid="schema-markup-error">{error.fieldMessage('markup')}</p> : null}
@@ -123,7 +122,6 @@ export function SplitTestCard({ project, page }: { project: Project; page: SiteP
   const act = useAct();
   const tests = useToolQuery('sites.split-tests.list', { projectId: project.id, pageId: page.id });
   const running = tests.data?.tests.find((x) => x.status === 'running') ?? null;
-  const last = tests.data?.tests.find((x) => x.status === 'ended') ?? null;
   const [to] = useState(() => new Date().toISOString());
   const from = new Date(Date.parse(to) - 90 * 86_400_000).toISOString();
   const figures = useToolQuery('sites.analytics.query', running ? { projectId: project.id, pageId: page.id, from, to, by: ['version'] } : null);
@@ -179,8 +177,7 @@ export function SplitTestCard({ project, page }: { project: Project; page: SiteP
           </>
         ) : tests.data ? (
           <>
-            <p className="text-small text-text-muted">{project.live ? t('sites.split.description') : t('sites.split.publishFirst')}</p>
-            {last ? <p className="text-caption text-text-muted">{t('sites.split.lastKept', { version: t(`sites.split.version.${last.kept === 'b' ? 'b' : 'a'}` as MessageKey) })}</p> : null}
+            {project.live ? null : <p className="text-small text-text-muted">{t('sites.split.publishFirst')}</p>}
             <FieldRow label={t('sites.split.secondVersion')} htmlFor="split-source">
               <Select value={source} onValueChange={setSource}>
                 <SelectTrigger id="split-source" data-testid="split-source">

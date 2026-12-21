@@ -108,7 +108,6 @@ function LabelDialog({ label, onClose }: { label: LinkLabel | 'new' | null; onCl
     <Dialog open={label !== null} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent
         title={current ? t('settings.linkLabels.edit', { name: current.name }) : t('settings.linkLabels.new')}
-        description={t('settings.linkLabels.dialogDescription')}
         closeLabel={t('shell.close')}
         data-testid="link-label-dialog"
       >
@@ -173,7 +172,6 @@ export function LinkLabelsSection() {
     <SettingsSection data-testid="settings-link-labels">
       <SectionHeader
         title={t('settings.section.link-labels')}
-        description={t('settings.section.link-labels.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setEditing('new')} data-testid="new-link-label">
             <Icon icon={Plus} size="sm" />
@@ -189,7 +187,7 @@ export function LinkLabelsSection() {
             <Skeleton className="h-24 w-full rounded-md" />
           </div>
         ) : labels.length === 0 ? (
-          <EmptyState icon={Link2} title={t('settings.linkLabels.none')} description={t('settings.linkLabels.noneDescription')} />
+          <EmptyState icon={Link2} title={t('settings.linkLabels.none')} />
         ) : (
           <ul aria-label={t('settings.section.link-labels')} className="flex flex-col">
             {labels.map((label) => (

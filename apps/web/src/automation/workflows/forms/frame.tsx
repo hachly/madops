@@ -6,7 +6,7 @@ import { Button, FieldRowsStacked, Icon, Label, Notice, Textarea } from '@mados/
 import { FlaskConical, X } from 'lucide-react';
 import { useEffect, useState, type ReactNode } from 'react';
 import { useApi, useToolQuery } from '../../../api/api-context.tsx';
-import { TOOL_TITLES } from '../../../api/reads.generated.ts';
+import { TOOL_TITLES } from '../../../api/tools.generated.ts';
 import { ToolCallError, problemsSaid, type FieldProblem } from '../../../api/tools.ts';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey, Translate } from '../../../i18n/translator.ts';
@@ -23,14 +23,12 @@ export function PanelFrame({
   onClose,
   children,
   testId,
-  description,
 }: {
   title: string;
   icon: Parameters<typeof Icon>[0]['icon'];
   onClose: () => void;
   children: ReactNode;
   testId: string;
-  description?: string;
 }) {
   const { t } = useApp();
   return (
@@ -39,16 +37,9 @@ export function PanelFrame({
         <span className="inline-flex size-8 shrink-0 items-center justify-center rounded-md bg-chip text-text-secondary">
           <Icon icon={icon} size="sm" />
         </span>
-        <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-          <h2 className="truncate text-heading text-text" data-testid="panel-title">
-            {title}
-          </h2>
-          {description ? (
-            <p className="text-small text-text-secondary" data-testid="panel-description">
-              {description}
-            </p>
-          ) : null}
-        </div>
+        <h2 className="min-w-0 flex-1 truncate text-heading text-text" data-testid="panel-title">
+          {title}
+        </h2>
         <Button size="icon-sm" variant="ghost" aria-label={t('shell.close')} onClick={onClose}>
           <Icon icon={X} size="sm" />
         </Button>
@@ -93,7 +84,7 @@ export function JsonEditor({ step, onChange, readOnly }: { step: Step; onChange:
   const [bad, setBad] = useState<string | null>(null);
   useEffect(() => setValue(shown), [shown]);
   return (
-    <Field label={t('automation.panel.json')} hint={t('automation.panel.jsonHint')}>
+    <Field label={t('automation.panel.json')}>
       {(id) => (
         <>
           <Textarea
@@ -232,7 +223,6 @@ export function TestStep({ workflowId, step }: { workflowId: string; step: Step 
 }
 
 export function NoteField({ id, label, text, readOnly, onSave, testId, divided = true }: { id: string; label: string; text: string | null; readOnly: boolean; onSave: (text: string | null) => void; testId: string; divided?: boolean }) {
-  const { t } = useApp();
   const [value, setValue] = useState(text ?? '');
   return (
     <div className={divided ? 'flex flex-col gap-1 border-t border-border pt-3' : 'flex flex-col gap-1'}>
@@ -242,7 +232,6 @@ export function NoteField({ id, label, text, readOnly, onSave, testId, divided =
         rows={3}
         value={value}
         readOnly={readOnly}
-        placeholder={t('automation.notes.placeholder')}
         onChange={(e) => setValue(e.target.value)}
         onBlur={() => {
           const next = value.trim() === '' ? null : value;
@@ -250,7 +239,6 @@ export function NoteField({ id, label, text, readOnly, onSave, testId, divided =
         }}
         data-testid={testId}
       />
-      <span className="text-caption text-text-muted">{t('automation.notes.hint')}</span>
     </div>
   );
 }

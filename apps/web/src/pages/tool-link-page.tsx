@@ -60,7 +60,6 @@ function ExportLink({ id }: { id: string }) {
                     {t('toolLink.export.download', { name: data.fileName })}
                   </a>
                 </Button>
-                <p className="text-small text-text-muted">{t('toolLink.export.preview')}</p>
                 <pre className="max-h-96 overflow-auto rounded-md bg-surface-subtle p-2 font-mono text-mono-small text-text" data-testid="tool-link-export-csv">
                   {data.csv}
                 </pre>

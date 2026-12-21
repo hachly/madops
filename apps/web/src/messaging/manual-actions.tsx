@@ -11,7 +11,7 @@ import type { ToolOutput } from '../api/tools.generated.ts';
 import { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { ContactLabel } from '../conversations/contact-name.tsx';
-import { useConversationChange } from '../conversations/thread.tsx';
+import { useConversationChange } from '../conversations/change.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ModulePage } from '../pages/module-page.tsx';
 import { useContactPage } from '../shared/contact-page.ts';
@@ -179,7 +179,7 @@ function ManualActions({ subAccountId }: { subAccountId: string }) {
       {!list.data && !list.error ? (
         <Skeleton className="h-40 w-full" />
       ) : actions.length === 0 ? (
-        <EmptyState icon={CheckCircle2} title={status === 'pending' ? t('messaging.manual.allDone') : t('messaging.manual.none')} description={status === 'pending' ? t('messaging.manual.allDoneDescription') : ''} data-testid="manual-empty" />
+        <EmptyState icon={CheckCircle2} title={status === 'pending' ? t('messaging.manual.allDone') : t('messaging.manual.none')} data-testid="manual-empty" />
       ) : (
         <Card className="overflow-hidden p-0">
           <Table data-testid="manual-table">

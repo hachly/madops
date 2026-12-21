@@ -32,7 +32,7 @@ export default {
     const b = started.billing;
     expect.equal([b.status, b.plan?.id, b.card?.last4], ['trialing', AGENCY, '4242'], 'Harbor is on a trial of the Plan, the card shown by its last four digits');
     const days = (Date.parse(b.trialEndsAt ?? '') - h.clock.now()) / DAY;
-    expect.ok(days > 59.99 && days <= 60, `the trial ends in 60 days (${days})`);
+    expect.ok(days > 13.99 && days <= 14, `the trial ends in 14 days (${days})`);
     expect.equal(chargesSince(h, mark).length, 0, 'nothing is charged');
     expect.ok(b.subscriptionId !== null, 'the Plan has an id');
     await loggedBy(h, expect, b.subscriptionId ?? '', OWNER, 'starting the Plan');

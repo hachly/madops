@@ -6,7 +6,6 @@ import {
   Button,
   Dialog,
   DialogContent,
-  EmptyState,
   FieldRow,
   Icon,
   Input,
@@ -32,7 +31,7 @@ import {
   Tag,
   tagColours,
 } from '@mados/ui';
-import { Plus, Tags } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useEffect, useMemo, useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
@@ -144,7 +143,6 @@ export function SmartTagsSettings({ readOnly }: { readOnly: boolean }) {
     <div className="flex flex-col gap-4" data-testid="smart-tags-settings">
       <SectionHeader
         title={t('opportunities.smartTags.title')}
-        description={t('opportunities.smartTags.description')}
         actions={
           <Menu>
             <MenuTrigger asChild>
@@ -226,8 +224,6 @@ export function SmartTagsSettings({ readOnly }: { readOnly: boolean }) {
               ))}
             </TableBody>
           </Table>
-        ) : !query.error ? (
-          <EmptyState icon={Tags} title={t('opportunities.smartTags.none')} description={t('opportunities.smartTags.noneDescription')} />
         ) : null}
       </SettingsList>
       <SmartTagDialog editing={editing} fields={fields} onClose={() => setEditing(null)} />
@@ -331,7 +327,6 @@ function SmartTagDialog({ editing, fields, onClose }: { editing: Editing | null;
     <Dialog open={editing !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
       <DialogContent
         title={current ? t('opportunities.smartTags.editTitle', { name: current.name }) : t('opportunities.smartTags.addTitle')}
-        description={t('opportunities.smartTags.dialogDescription')}
         closeLabel={t('shell.close')}
         className="max-w-2xl"
         data-testid="smart-tag-dialog"

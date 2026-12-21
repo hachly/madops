@@ -1,0 +1,43 @@
+# Copyright (c) 2026 Hachly Limited and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms: see LICENSE-EXCEPTION.md and NOTICE
+
+[package]
+name = "madops-base-kit"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+madops-base-core = { path = "../core" }
+madops-base-schema = { path = "../schema" }
+madops-base-shared = { path = "../shared" }
+madops-base-roles = { path = "../roles" }
+madops-base-runtime = { path = "../runtime" }
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+deadpool-postgres.workspace = true
+reqwest.workspace = true
+form_urlencoded.workspace = true
+futures.workspace = true
+heifer = { version = "=1.7.0", default-features = false, features = ["avif"] }
+hmac.workspace = true
+image = { workspace = true, features = ["gif", "tiff"] }
+libjpeg-turbo-rs = "=0.10.2"
+zlib-rs = { version = "=0.6.9", default-features = false, features = ["std"] }
+serde.workspace = true
+moxcms = "=0.8.2"
+quick-xml = "=0.41.0"
+regex.workspace = true
+resvg = { version = "=0.51.0", default-features = false, features = ["system-fonts", "raster-images"] }
+serde_json.workspace = true
+sha1.workspace = true
+sha2.workspace = true
+tiff = { version = "=0.11.3", features = ["webp"] }
+tokio.workspace = true
+url.workspace = true
+
+[features]
+harness = []

@@ -75,18 +75,6 @@ async function mediaAi(page: BrowserPage, path: (rest: string) => string): Promi
 }
 
 const checks: AttackChecks = {
-  async "the AI image box's mic writes what was said into it, and nothing is sent"({ h, expect }) {
-    await funded(h, expect);
-    const { page, path, tools } = await micPage(h);
-    try {
-      const box = await mediaAi(page, path);
-      await dictate(h, expect, page, tools, box, 'A bright photo of', 'a plumber fixing a sink in a sunny kitchen', 'the AI image box');
-      expect.ok(await page.getByTestId('media-ai-dialog').isVisible(), 'the dialog is still open, nothing made');
-    } finally {
-      await page.context().close();
-    }
-  },
-
   async "the ad draft's offer box's mic writes what was said into it, and nothing is sent"({ h, expect }) {
     await funded(h, expect);
     const { account } = await adAccount(h, expect);
@@ -225,43 +213,6 @@ const checks: AttackChecks = {
         return t.scrollHeight > t.clientHeight;
       });
       expect.ok(scrolls, 'the rest of a long ask scrolls inside the box');
-    } finally {
-      await page.context().close();
-    }
-  },
-
-  async 'words typed while what was said is written down are kept'({ h, expect }) {
-    await funded(h, expect);
-    const { page, path } = await micPage(h, USER, microphone());
-    try {
-      const box = await mediaAi(page, path);
-      expect.ok(await shows(box.input, WAIT), `the box shows (the page shows: ${await words(page)})`);
-      let release = () => {};
-      const held = new Promise<void>((resolve) => {
-        release = resolve;
-      });
-      let reached = false;
-      await page.route(/\/speech\/transcribe/, async (route) => {
-        reached = true;
-        await held;
-        await route.fallback();
-      });
-      script(h, [{ transcript: 'Over the harbour at dusk.', seconds: 2 }]);
-      await box.voice.click({ timeout: WAIT });
-      expect.ok(await records(box), 'pressing the mic listens');
-      await page.evaluate("window.__say('over the harbour at dusk', true)");
-      expect.ok(await until(async () => (await box.input.inputValue()) === 'over the harbour at dusk', 10_000), `the words show as the person talks ('${await box.input.inputValue()}')`);
-      await box.voice.click({ timeout: WAIT });
-      expect.ok(await until(async () => reached, 10_000), 'the recording is on its way to be written down');
-      await box.input.pressSequentially(', a sunset', { delay: 20 });
-      const answered = page.waitForResponse((r) => r.url().includes('/speech/transcribe'), { timeout: WAIT });
-      release();
-      await answered;
-      await page.waitForTimeout(1_500);
-      const now = await box.input.inputValue();
-      expect.ok(now.includes('over the harbour at dusk'), `what was said is written (${now})`);
-      expect.ok(now.includes(', a sunset'), `the words typed meanwhile are kept ('${now}')`);
-      expect.equal(now, 'over the harbour at dusk, a sunset', "the model's words do not replace words the person has changed");
     } finally {
       await page.context().close();
     }

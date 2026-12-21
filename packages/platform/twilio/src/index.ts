@@ -23,25 +23,16 @@ import { ecbRates, type Exchange } from './fx.ts';
 import { numberPrices } from './pricing.ts';
 import { twilioRates, type RatesRead } from './rates.ts';
 import { twilioFeesOn, type SubaccountFee } from './usage.ts';
-import { isEmailShaped } from '@mados/shared';
 
-export { createClient, encodeForm, NotAccountFile, TwilioError, TWILIO_HOSTS, type TwilioClient, type TwilioCredentials, type TwilioHost } from './client.ts';
-export { socketTransport, NotWritten, Unanswered, type HttpAnswer, type HttpRequest, type Transport } from './http.ts';
-export { PROVIDER, stagedMedia, verifiedPost, type FrontRoute } from './front.ts';
-export { InboundText, TextStatus, VoiceParams, formParams, twilioSignature } from './params.ts';
-export { MEDIA_PATH, RECORDING_PATH, REVIEWS_PATH, TEXTS_PATH, TEXT_STATUS_PATH, TRANSCRIPTION_PATH, VOICE_PATH, VOICE_STATUS_PATH } from './paths.ts';
-export { sendOutcome } from './messages.ts';
-export { countryOf } from './numbers.ts';
-export { priceMicros } from './billing.ts';
-export { FAILED_KEPT_MS, PRICES_KEPT_MS, numberPrices, type NumberPrices } from './pricing.ts';
-export { FEE_CATEGORIES, FEE_ITEMS, feeKindOf, feesOf, type FeeKind, type SubaccountFee, type UsageRecordJson } from './usage.ts';
+export { createClient } from './client.ts';
+export { Unanswered, type HttpAnswer, type HttpRequest } from './http.ts';
+export { verifiedPost } from './front.ts';
+export { VoiceParams, twilioSignature } from './params.ts';
+export { REVIEWS_PATH, TEXTS_PATH, TEXT_STATUS_PATH, VOICE_PATH } from './paths.ts';
+export { numberPrices } from './pricing.ts';
+export { feeKindOf, feesOf, type UsageRecordJson } from './usage.ts';
 export { createStore, type Store } from './store.ts';
-export { identityOf, legOf } from './voice.ts';
-export { TOKEN_SECONDS } from './tokens.ts';
-export { FEE_SOURCES, FEE_TABLE, REVIEWED, feesOn, type FeeEntry } from './fees.ts';
-export { twilioBilledOn, type BilledRecord } from './billing.ts';
-export { ECB_DAILY, RATES_KEPT_MS, convertedWords, ecbRates, parseEcb, usdMicros, type Exchange, type ExchangeRates } from './fx.ts';
-export { RATE_COUNTRIES, merge as mergeRates, messagingRates, numberRates, ownFeeRates, twilioRates, voiceRates, type ImportedRate, type RateCountries, type RatesRead } from './rates.ts';
+export { twilioRates, type ImportedRate, type RatesRead } from './rates.ts';
 
 export interface TwilioParent {
   accountSid: string;
@@ -56,41 +47,6 @@ export interface TwilioSettings extends TwilioParent {
   light: TwilioParent | null;
   noticesEmail: string | null;
   campaignUpdates?: boolean;
-}
-
-const ACCOUNT = /^AC[0-9a-f]{32}$/;
-const KEY = /^SK[0-9a-f]{32}$/;
-
-function parentFromEnv(env: Readonly<Record<string, string | undefined>>, prefix: string): TwilioParent | null {
-  const read = (name: string) => env[`${prefix}${name}`]?.trim() ?? '';
-  const accountSid = read('ACCOUNT_SID');
-  if (accountSid === '') return null;
-  const isv = read('ISV_PROFILE_SID');
-  if (isv !== '' && !/^BU[0-9a-f]{32}$/.test(isv)) throw new Error(`${prefix}ISV_PROFILE_SID is not a customer profile SID (BU followed by 32 hex digits)`);
-  const isvProfile = isv === '' ? null : isv;
-  if (!ACCOUNT.test(accountSid)) throw new Error(`${prefix}ACCOUNT_SID is not an account SID (AC followed by 32 hex digits)`);
-  const keySid = read('API_KEY_SID');
-  const keySecret = read('API_KEY_SECRET');
-  const token = read('AUTH_TOKEN');
-  if (keySid !== '' || keySecret !== '') {
-    if (!KEY.test(keySid) || keySecret === '') throw new Error(`Twilio is set up (${prefix}ACCOUNT_SID) but ${prefix}API_KEY_SID or ${prefix}API_KEY_SECRET is missing or malformed`);
-    return { accountSid, username: keySid, password: keySecret, isvProfile };
-  }
-  if (token === '') throw new Error(`Twilio is set up (${prefix}ACCOUNT_SID) but neither ${prefix}API_KEY_SID with ${prefix}API_KEY_SECRET nor ${prefix}AUTH_TOKEN is set`);
-  return { accountSid, username: accountSid, password: token, isvProfile };
-}
-
-export function twilioSettingsFromEnv(env: Readonly<Record<string, string | undefined>>): TwilioSettings | null {
-  const first = parentFromEnv(env, 'TWILIO_');
-  if (first === null) {
-    if ((env['TWILIO_LIGHT_ACCOUNT_SID']?.trim() ?? '') !== '') throw new Error('TWILIO_LIGHT_ACCOUNT_SID is set without TWILIO_ACCOUNT_SID');
-    return null;
-  }
-  const light = parentFromEnv(env, 'TWILIO_LIGHT_');
-  if (light !== null && light.accountSid === first.accountSid) throw new Error('TWILIO_LIGHT_ACCOUNT_SID is the same account as TWILIO_ACCOUNT_SID');
-  const notices = env['TWILIO_NOTICES_EMAIL']?.trim() ?? '';
-  if (notices !== '' && !isEmailShaped(notices)) throw new Error('TWILIO_NOTICES_EMAIL is not an email address');
-  return { ...first, light, noticesEmail: notices === '' ? null : notices, ...(env['TWILIO_PORTING'] === 'off' ? { portingEnabled: false } : {}), ...(env['TWILIO_A2P_MOCK'] === 'on' ? { mockBrands: true } : {}), ...(env['TWILIO_A2P_CAMPAIGN_UPDATES'] === 'on' ? { campaignUpdates: true } : {}) };
 }
 
 export interface TwilioOptions {

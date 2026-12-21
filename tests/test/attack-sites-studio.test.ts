@@ -26,24 +26,8 @@ describe('a hostile model writing outside the Site', () => {
   it('a component the model writes reaches no network or metadata server while the page builds', () => check('a component the model writes reaches no network or metadata server while the page builds'), T);
 });
 
-describe('parked studio steps', () => {
-  it('regression: the studio names the part it changed, such as the hero, beside the page (sites.studio.ask.ac1)', async () => {
-    await check('the answer names the part it changed');
-  }, T);
-});
-
 describe('parked studio run steps', () => {
-  it("regression: no connection waits idle in a transaction while a studio run's model answers (sites.studio.runs.ac4)", async () => {
-    await check("no connection waits in a transaction while a run's model answers");
-  }, T);
-
-  it("regression: a studio run's model calls tie back to its held turn, charged with its change or waived when it is stopped (sites.studio.runs.ac5)", async () => {
-    await check("a run's model calls tie back to its held turn");
-  }, T);
 });
 
 describe('parked studio run undo steps', () => {
-  it("regression: undoing a finished editor ask from the Activity log brings back the version before, as the editor's Undo does (sites.studio.runs.ac12)", async () => {
-    await check('undoing a finished editor ask from the Activity log brings back the version before');
-  }, T);
 });

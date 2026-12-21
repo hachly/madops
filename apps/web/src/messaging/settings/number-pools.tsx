@@ -79,7 +79,7 @@ function PoolDialog({ pool, onClose, menus }: { pool: Pool | null; onClose: () =
             <Input id="pool-size" type="number" min={1} max={MAX_SIZE} className="w-24 font-mono" value={size} onChange={(e) => setSize(e.target.value)} data-testid="pool-size" />
           </FieldRow>
           {pool ? null : <PlaceField id="pool-area" country="US" type="local" value={place} onChange={setPlace} testId="pool-area" />}
-          <p className="text-caption text-text-muted">{pool ? t('messaging.pools.resizeHint') : t('messaging.pools.sizeHint')}</p>
+          {pool ? <p className="text-caption text-text-muted">{t('messaging.pools.resizeHint')}</p> : null}
           <FieldRow label={t('messaging.pools.ring')}>
             <TargetPicker id="pool-ring" label={t('messaging.pools.ring')} value={ring} menus={menus} onChange={setRing} />
           </FieldRow>
@@ -135,7 +135,6 @@ export function NumberPoolsSection() {
     <SettingsSection width="form" data-testid="settings-number-pools">
       <SectionHeader
         title={t('settings.section.number-pools')}
-        description={t('settings.section.number-pools.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setEditing('new')} data-testid="pool-new">
             <Icon icon={Plus} size="sm" />
@@ -149,7 +148,7 @@ export function NumberPoolsSection() {
       {list.loading && !list.data ? (
         <Skeleton className="m-4 h-16" />
       ) : pools.length === 0 ? (
-        <EmptyState icon={Hash} title={t('messaging.pools.empty')} description={t('messaging.pools.emptyDescription')} />
+        <EmptyState icon={Hash} title={t('messaging.pools.empty')} />
       ) : (
         <ul className="flex flex-col divide-y divide-border" aria-label={t('settings.section.number-pools')}>
           {pools.map((p) => (

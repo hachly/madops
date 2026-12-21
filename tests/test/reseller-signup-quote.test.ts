@@ -61,12 +61,8 @@ it('provisions the price, seats and paid period the buyer opened, while a newer 
     await page.locator('#invite-password').fill(password);
     await page.locator('#invite-again').fill(password);
     await page.locator('form button[type=submit]').click();
-    await page.getByTestId('invitation-sign-in').waitFor();
-    const path = '/s/' + subAccountId + '/settings/billing';
-    await page.goto(url.origin + '/sign-in?next=' + encodeURIComponent(path));
-    await page.locator('input[type=email]').fill(buyer);
-    await page.locator('input[type=password]').fill(password);
-    await page.getByTestId('sign-in-submit').click();
+    await page.waitForURL((u) => u.pathname.startsWith('/s/'));
+    await page.goto(url.origin + '/s/' + subAccountId + '/settings/billing');
     const card = page.getByTestId('client-plan-billing');
     await card.waitFor();
     const shown = await card.innerText();

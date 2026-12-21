@@ -5,7 +5,7 @@
 import { Button, Icon, Input, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, cn } from '@mados/ui';
 import { Check, ChevronDown, ChevronUp, Eye, EyeOff, FolderPlus, LayoutList, MoreVertical, Pencil, Plus, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useApi } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { asToolError } from '../settings/access.tsx';
@@ -320,7 +320,7 @@ export function MenuEditor({ subAccountId, placeName, layouts, onDone, onSaved }
         open={naming !== null}
         onClose={() => setNaming(null)}
         title={t(naming?.kind === 'save-as' ? 'shell.menu.saveAs' : naming?.kind === 'group' ? 'shell.menu.addGroup' : 'shell.menu.rename')}
-        {...(naming?.kind === 'save-as' ? { description: t('shell.menu.saveAsHint', { place: placeName }) } : {})}
+        {...(naming?.kind === 'save-as' ? { description: t('shell.menu.saveAsHint') } : {})}
         submit={t(naming?.kind === 'save-as' ? 'shell.menu.save' : 'shell.menu.done')}
         disabled={name.trim() === ''}
         fields={['name']}
@@ -342,9 +342,4 @@ export function MenuEditor({ subAccountId, placeName, layouts, onDone, onSaved }
       </FormDialog>
     </div>
   );
-}
-
-export function useMenuLayouts(): Layouts | null {
-  const layouts = useToolQuery('menu.layouts.list', {});
-  return layouts.data?.layouts ?? null;
 }

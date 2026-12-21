@@ -62,7 +62,7 @@ test.describe('the app shell', () => {
   test('⌘K finds a module by another name people know it by', async ({ page }) => {
     await open(page, '/s/preview/home');
     await page.keyboard.press('ControlOrMeta+k');
-    const search = page.getByRole('combobox', { name: 'Search modules and settings' });
+    const search = page.getByRole('combobox', { name: 'Search', exact: true });
     await search.fill('funnels');
     const options = page.getByRole('option');
     await expect(options.nth(0)).toHaveText(/^Funnels\s*Sites$/);

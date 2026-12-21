@@ -138,7 +138,6 @@ function LessonEditor({ subAccountId, course, lesson }: { subAccountId: string; 
     <>
       <PageHeader
         title={lesson.name}
-        description={t(`portal.lesson.kind.${lesson.kind}` as MessageKey)}
         actions={
           <>
             <Button

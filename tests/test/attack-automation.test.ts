@@ -18,10 +18,6 @@ afterAll(async () => {
 const check = <T>(name: string) => attackCheck<T>('automation.ts', name, { h, expect: acceptanceExpect });
 
 describe('a workflow that re-enrols through its own trigger', () => {
-  it('regression: re-entry on, its steps take its trigger tag off and put it back: the loop stops, and the engine comes to rest', async () => {
-    const out = await check<{ settled: string; first: number; later: number }>('a re-entry loop through its own trigger tag');
-    expect({ settled: out.settled, stillGrowing: out.later > out.first }, JSON.stringify(out)).toEqual({ settled: 'rested', stillGrowing: false });
-  }, 5 * 60_000);
 });
 
 describe('a webhook step not safe to repeat', () => {

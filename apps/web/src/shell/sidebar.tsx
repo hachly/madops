@@ -3,25 +3,31 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Icon, Menu, MenuCollapsed, Sheet, SheetContent, Tooltip, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, NavGroup, NavItem, NavItemBody, cn } from '@mados/ui';
-import { useNavigate } from '@tanstack/react-router';
-import { useCallback, useContext, useState, type ReactNode } from 'react';
+import { useMatch, useNavigate } from '@tanstack/react-router';
+import { startTransition, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react';
 import { AppLink } from '../account/parts.tsx';
 import { ArrowLeft, ChevronDown, ChevronRight, ExternalLink, History, Link2, Pencil, Pin, PinOff, Sparkles, type LucideIcon } from 'lucide-react';
-import { useOptionalApi, useToolQuery } from '../api/api-context.tsx';
+import { prepareIntent } from '../api/route-reads.ts';
+import { preloadable, usePrepareOnIntent } from '../routes/intent.ts';
+import { loadScreen } from '../routes/screens.ts';
+import { inboxInput, useInboxState, useInboxTotals } from '../conversations/inbox-state.ts';
+import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { ScriptMenuLinks } from '../extensions/host.tsx';
 import { DEFAULT_GROUPS, DEFAULT_LAYOUT, OTHER_GROUP_ICON, brandMenuKeys, menuLinks, moduleIcons, moduleIds, moduleText, moduleTools, type LayoutEntries, type LayoutEntry, type ModuleId } from '../menu.ts';
+import { commandToolsHere } from '../areas/index.ts';
 import { modulePages, pageKeyAt, pageOf, type MenuPage } from './menu-pages.ts';
 import { useRecentPages } from './recent-pages.ts';
 import { CommunityLink } from './community.tsx';
-import { MenuEditor } from './menu-editor.tsx';
-import { ParkedTag, useParkedPage } from './parked.tsx';
+import { useParkedPage } from './parked.tsx';
 import { AccountScope } from './scope.tsx';
 import { mayShow, useMay } from '../shared/may.tsx';
 import { SettingsMenuSlot } from './slots.tsx';
 
-const MENU_TOOLS = [...Object.values(moduleTools), ...menuLinks.map((l) => l.tool), 'menu.pins.set'];
+const { View: MenuEditor, prepare: prepareEditor } = preloadable(async () => (await import('./menu-editor.tsx')).MenuEditor);
+
+const MENU_TOOLS = [...commandToolsHere, ...Object.values(moduleTools), ...menuLinks.map((l) => l.tool), 'menu.pins.set'];
 
 export type BrandMenu = ToolOutput<'brands.menu.get'>;
 type BrandMenuItem = BrandMenu['items'][number];
@@ -30,17 +36,49 @@ type BrandLinkItem = BrandMenuItem & { link: NonNullable<BrandMenuItem['link']> 
 export const menuLinkPath = (key: string) => `link/${encodeURIComponent(key)}`;
 
 function UnreadConversations({ label }: { label: string }) {
-  const unread = useToolQuery('conversations.list', { limit: 1 });
-  return <NavItemBody icon={moduleIcons.conversations} label={label} count={unread.data?.unreadTotal} />;
+  const onInbox = useMatch({ from: '/s/$subAccountId/conversations', shouldThrow: false, select: () => true });
+  const [state] = useInboxState();
+  // Every inbox filter returns the unread total for the entire inbox.
+  const page = useToolQuery('conversations.list', onInbox ? inboxInput(state) : null, false);
+  const badge = useInboxTotals(!onInbox || page.error !== null);
+  const query = onInbox && !page.error ? page : badge;
+  const { cache } = useApi();
+  const count = query.data?.unreadTotal;
+  const last = useRef<{ cache: typeof cache; count: number } | null>(null);
+  useEffect(() => {
+    if (count !== undefined) last.current = { cache, count };
+    else if (query.error) last.current = null;
+  }, [cache, count, query.error]);
+  const visible = query.loading && last.current?.cache === cache ? last.current.count : count;
+  return <NavItemBody icon={moduleIcons.conversations} label={label} count={visible} />;
+}
+
+function useModuleIntent(module: ModuleId | null, href: string | undefined, current: boolean) {
+  const api = useOptionalApi();
+  const { prefs: { timeZone } } = useApp();
+  const prepare = useCallback(() => {
+    if (current || !module || !api || href !== `/s/${api.subAccountId}/${module}`) return;
+    // Calendar needs the bookings first to request the names on the grid.
+    if (module === 'calendars') {
+      prepareIntent(module, api, timeZone);
+      loadScreen(module);
+      return;
+    }
+    loadScreen(module);
+    prepareIntent(module, api, timeZone);
+  }, [api, module, current, href, timeZone]);
+  return usePrepareOnIntent(prepare);
 }
 
 function MenuLink({ subAccountId, module, current, counted = false, label: named, indent = false }: { subAccountId: string; module: ModuleId; current: boolean; counted?: boolean; label?: string | undefined; indent?: boolean }) {
   const { t } = useApp();
   const api = useOptionalApi();
   const label = named ?? t(moduleText(module).name);
+  const href = `/s/${subAccountId}/${module}`;
+  const intent = useModuleIntent(module, href, current);
   return (
     <NavItem asChild current={current} icon={moduleIcons[module]} label={label} className={cn(indent && 'menu:ps-8 group-data-collapsed/menu:ps-0')}>
-      <AppLink href={`/s/${subAccountId}/${module}`} data-module={module}>
+      <AppLink href={href} data-module={module} {...intent}>
         {module === 'conversations' && api && counted ? <UnreadConversations label={label} /> : <NavItemBody icon={moduleIcons[module]} label={label} />}
       </AppLink>
     </NavItem>
@@ -173,6 +211,8 @@ export function SubAccountMenu({ subAccountId, current, path, search = '', onAss
   const [openGroups, setOpenGroup] = useOpenGroups(userId);
   const [allOpen, setAllOpen] = useState(false);
   const [editing, setEditing] = useState(false);
+  const editIntent = usePrepareOnIntent(prepareEditor);
+  const parked = useParkedPage();
   const onAllPages = () => setAllOpen(true);
   if (settingsInMenu && current === 'settings') return <SettingsMenu backHref={`/s/${subAccountId}/home`} label={t('nav.label')} />;
   if (editing && editLayouts && !collapsed) {
@@ -195,10 +235,10 @@ export function SubAccountMenu({ subAccountId, current, path, search = '', onAss
   };
   const shown = (key: string, named?: string): Shown | null => {
     const page = pageOf(key);
-    if (!page) return null;
+    if (!page || (page.tool && !may?.has(page.tool))) return null;
     const own = page.key === here || (page.module !== null && page.key === page.module && page.module === current);
     const owner = page.shows ?? '';
-    if (!mayPage(page) || (!own && owner !== '' && !brand.keeps(owner))) return null;
+    if ((parked(page.key) && !own) || !mayPage(page) || (!own && owner !== '' && !brand.keeps(owner))) return null;
     const label = (page.key === owner ? brand.renamed(owner) : undefined) ?? named ?? t(page.label);
     return { page, label, href: `/s/${subAccountId}/${page.path}` };
   };
@@ -286,7 +326,8 @@ export function SubAccountMenu({ subAccountId, current, path, search = '', onAss
             <Tooltip label={t('shell.menu.edit')} side="right">
               <button
                 type="button"
-                onClick={() => setEditing(true)}
+                {...editIntent}
+                onClick={() => startTransition(() => setEditing(true))}
                 aria-label={t('shell.menu.edit')}
                 className="absolute end-2 top-1/2 inline-flex size-control-sm -translate-y-1/2 items-center justify-center rounded-sm text-text-muted hover:bg-sidebar-control hover:text-text"
                 data-testid="menu-edit"
@@ -305,7 +346,6 @@ export function SubAccountMenu({ subAccountId, current, path, search = '', onAss
 function AllPages({ open, onOpenChange, recent, entries, shown, pins }: { open: boolean; onOpenChange: (open: boolean) => void; recent: readonly string[]; entries: LayoutEntries; shown: (key: string) => Shown | null; pins: MenuPins | undefined }) {
   const { t } = useApp();
   const navigate = useNavigate();
-  const parked = useParkedPage();
   if (!open) return null;
   const placed = new Set<string>();
   const sections: { id: string; label: string; rows: Shown[] }[] = [];
@@ -351,7 +391,6 @@ function AllPages({ open, onOpenChange, recent, entries, shown, pins }: { open: 
                   >
                     <Icon icon={s.page.icon} size="sm" className="shrink-0 text-text-muted" />
                     <span className="min-w-0 flex-1 truncate">{s.label}</span>
-                    {parked(s.page.key) ? <ParkedTag className={cn(pins?.toggle !== undefined && 'me-5')} /> : null}
                   </button>
                   {pins?.toggle ? (
                     <button
@@ -382,7 +421,7 @@ export function ModuleCrumb({ subAccountId, module, layout, title }: { subAccoun
   const entries = (layout ?? DEFAULT_LAYOUT).filter((e) => !e.hidden);
   const mayKey = (key: string) => {
     const page = pageOf(key);
-    if (!page) return null;
+    if (!page || (page.tool && !may?.has(page.tool)) || (parked(page.key) && page.key !== module)) return null;
     const link = menuLinks.find((l) => l.id === page.shows);
     const tool = link ? link.tool : page.shows === null || page.shows === 'settings' ? null : moduleTools[page.shows as ModuleId];
     return page.key === module || may === undefined || tool === null || tool === undefined || mayShow(may, tool) ? page : null;
@@ -406,10 +445,9 @@ export function ModuleCrumb({ subAccountId, module, layout, title }: { subAccoun
     <MenuItem key={page.key} onSelect={() => go(page)} className={cn(page.key === module && 'text-text-accent')} data-crumb-page={page.key}>
       <Icon icon={page.icon} size="sm" />
       <span className="flex-1 truncate">{t(page.label)}</span>
-      {parked(page.key) ? <ParkedTag /> : null}
     </MenuItem>
   ));
-  const merged = title === label;
+  const merged = title === label || group.items.filter((i) => !i.hidden).length === 1;
   const crumbLook = 'inline-flex min-w-0 shrink-0 items-center gap-0.5 rounded-sm px-1 hover:bg-hover hover:text-text pointer-coarse:min-h-control';
   return (
     <>
@@ -438,7 +476,6 @@ export function ModuleCrumb({ subAccountId, module, layout, title }: { subAccoun
             <MenuItem key={place.id} onSelect={() => go(place.page)} className={cn(place.here && 'text-text-accent')} data-crumb-place={place.id}>
               <Icon icon={place.icon} size="sm" />
               <span className="flex-1 truncate">{place.label}</span>
-              {parked(place.id) ? <ParkedTag /> : null}
             </MenuItem>
           ))}
         </MenuContent>
@@ -472,7 +509,6 @@ export function ModuleCrumb({ subAccountId, module, layout, title }: { subAccoun
 
 function PageRow({ subAccountId, shown, current, depth, counted, pin }: { subAccountId: string; shown: Shown; current: boolean; depth: 0 | 1; counted: boolean; pin: { on: boolean; toggle: (key: string) => void } | undefined }) {
   const { t } = useApp();
-  const parked = useParkedPage();
   const { page, label, href } = shown;
   const isModule = page.module !== null && page.key === page.module;
   return (
@@ -483,7 +519,6 @@ function PageRow({ subAccountId, shown, current, depth, counted, pin }: { subAcc
         <NavItem asChild current={current} icon={page.icon} label={label} className={cn(depth === 1 && 'menu:ps-8 group-data-collapsed/menu:ps-0')}>
           <AppLink href={href} data-menu-link={page.key}>
             <NavItemBody icon={page.icon} label={label} />
-            {parked(page.key) ? <ParkedTag className={cn('group-data-collapsed/menu:hidden', pin !== undefined && 'group-hover/row:invisible')} /> : null}
           </AppLink>
         </NavItem>
       )}
@@ -505,12 +540,12 @@ function PageRow({ subAccountId, shown, current, depth, counted, pin }: { subAcc
 
 function MenuGroupRow({ id, label, icon, open, current, collapsed, onOpen, items, row, home }: { id: string; label: string; icon: LucideIcon; open: boolean; current: boolean; collapsed: boolean; onOpen: (open: boolean) => void; items: Shown[]; row: (s: Shown) => ReactNode; home?: Shown }) {
   const navigate = useNavigate();
-  const parked = useParkedPage();
+  const intent = useModuleIntent(home?.page.module ?? null, home?.href, current);
   if (home && home.page.module) {
     return (
       <div className="flex flex-col" data-menu-group={id}>
         <NavItem asChild icon={icon} label={label} current={current}>
-          <AppLink href={home.href} data-module={home.page.module}>
+          <AppLink href={home.href} data-module={home.page.module} {...intent}>
             <NavItemBody icon={icon} label={label} />
           </AppLink>
         </NavItem>
@@ -533,7 +568,6 @@ function MenuGroupRow({ id, label, icon, open, current, collapsed, onOpen, items
             <MenuItem key={s.page.key} onSelect={() => void navigate({ href: s.href })} data-menu-link={s.page.key}>
               <Icon icon={s.page.icon} size="sm" />
               <span className="flex-1 truncate">{s.label}</span>
-              {parked(s.page.key) ? <ParkedTag /> : null}
             </MenuItem>
           ))}
         </MenuContent>

@@ -101,6 +101,7 @@ export interface ChatDesign {
   redirectLabel: string;
   redirectUrl: string | null;
   loadOnInteraction: boolean;
+  poweredBy?: boolean;
   brandingOn: boolean;
   brandingTitle: string;
   brandingName: string | null;
@@ -194,6 +195,7 @@ export const DEFAULT_DESIGN: ChatDesign = {
   redirectLabel: 'Visit our website',
   redirectUrl: null,
   loadOnInteraction: false,
+  poweredBy: true,
   brandingOn: false,
   brandingTitle: 'Powered by',
   brandingName: null,

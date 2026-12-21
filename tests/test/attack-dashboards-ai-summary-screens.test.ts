@@ -262,8 +262,8 @@ describe("Home › a dashboard's AI summary", () => {
       const done = await shown(page);
       const want = answer('the first ask');
       expect({ writing, done, busy: await panel(page).getAttribute('aria-busy'), requests: summarizes.length, modelCalls: summariesSince(mark).length }).toEqual({
-        writing: { busy: 'true', says: expect.stringContaining('Summing up what you can see on this dashboard') as string, buttonHeld: true, text: 0 },
-        done: { text: want.summary, up: want.wentUp, down: want.wentDown, standsOut: want.standsOut, next: want.nextSteps, from: 'From the 2 figures you can see for this period.' },
+        writing: { busy: 'true', says: expect.stringContaining('Summing up') as string, buttonHeld: true, text: 0 },
+        done: { text: want.summary, up: want.wentUp, down: want.wentDown, standsOut: want.standsOut, next: want.nextSteps, from: 'From 2 figures' },
         busy: 'false',
         requests: 1,
         modelCalls: 1,

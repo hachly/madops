@@ -155,6 +155,13 @@
       "when": 1797700800000,
       "tag": "0022_leg_blocks",
       "breakpoints": false
+    },
+    {
+      "idx": 22,
+      "version": "7",
+      "when": 1797902200000,
+      "tag": "0023_cloud_setup",
+      "breakpoints": false
     }
   ]
 }

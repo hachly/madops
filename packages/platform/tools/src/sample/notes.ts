@@ -9,8 +9,6 @@ import { defineTool, kept } from '../define-tool.ts';
 import type { AnyTool, ToolContext } from '../define-tool.ts';
 import { ToolError } from '../errors.ts';
 import { uuidv7 } from '../ids.ts';
-import { createRegistry } from '../registry.ts';
-import type { Registry } from '../registry.ts';
 import { isRecordVisible } from '../visibility.ts';
 import { BoundedInstant } from '@mados/shared/local-time';
 
@@ -325,8 +323,4 @@ export function createNotesTools(store: NoteStore): AnyTool[] {
   });
 
   return [add, get, remove, restore];
-}
-
-export function createSampleRegistry(store: NoteStore = new NoteStore()): { registry: Registry; store: NoteStore } {
-  return { registry: createRegistry(createNotesTools(store)), store };
 }

@@ -46,8 +46,6 @@ export function SiteAnalyticsSection() {
       {read.data ? (
         <Card title={t('sites.ownNetworks.title')}>
           <div className="flex flex-col gap-3 p-3">
-            <p className="text-body text-text-muted">{t('sites.ownNetworks.description')}</p>
-            {networks.length === 0 ? <p className="text-small text-text-muted">{t('sites.ownNetworks.none')}</p> : null}
             {networks.length > 0 ? (
               <ul className="flex flex-col divide-y divide-border rounded-md border border-border" data-testid="own-networks">
                 {networks.map((n) => (

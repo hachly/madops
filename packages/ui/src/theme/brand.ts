@@ -23,6 +23,13 @@ export interface BrandProblem {
 }
 
 const HEX = /^#[0-9a-f]{6}$/i;
+// eslint-disable-next-line design/no-raw-styles -- the colour the brands module gives every new Brand
+const STOCK_ACCENT = '#1f6feb';
+
+export function chosenAccent(colours: BrandColours): boolean {
+  const accent = colours.light?.accent ?? colours.dark?.accent;
+  return accent !== undefined && accent.toLowerCase() !== STOCK_ACCENT;
+}
 const THEMES: Theme[] = ['light', 'dark'];
 
 function channel(hex: string, offset: number): number {

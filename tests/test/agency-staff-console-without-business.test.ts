@@ -78,7 +78,7 @@ it('a returning employee with no remaining assignments signs in to their primary
     await returning.goto('https://' + primary.host + '/s/' + clientId + '/contacts');
     await returning.goto('https://' + primary.host + '/agency/clients');
     await returning.getByTestId('agency-clients').waitFor();
-    expect(new URL(returning.url()).pathname).toBe('/agency/clients');
+    expect(new URL(returning.url()).pathname).toBe('/agency/sub-accounts');
     const bay = driverFor(h, 'rest', { host: BAY.host, token: await staffToken(h, employee, h.world.brand('Bay'), 'rest') });
     expect(await bay.call('clients.list', {}), 'no access to this agency’s secondary Brand').toMatchObject({ ok: false, error: { code: 'unauthenticated' } });
   } finally { await returning.context().close(); }

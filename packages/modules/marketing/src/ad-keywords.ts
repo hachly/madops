@@ -11,10 +11,6 @@ export type SearchKeyword = z.output<typeof Keyword>;
 export type AdKeyword = z.output<typeof SetKeyword>;
 export type KeywordCriterion = Exclude<AdKeyword, string>;
 
-export function storedKeyword(k: AdKeyword): AdKeyword {
-  return typeof k !== 'string' && k.matchType === 'broad' && !k.negative ? k.text : k;
-}
-
 export function keywordCriteria(inputs: readonly (string | (SearchKeyword & { negative?: boolean }))[]) {
   const unique = new Map<string, KeywordCriterion>();
   for (const input of inputs) {

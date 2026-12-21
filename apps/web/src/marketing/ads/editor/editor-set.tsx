@@ -85,6 +85,7 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
       <LevelNotices delivery={saved.delivery} reason={saved.deliveryReason} conflict={saved.conflict} />
       <RefusalNotice error={error} shown={['name', 'pageRef', 'conversionLocation', 'placements', 'budget', 'cpcBidMicros', 'startsAt', 'endsAt', 'targeting', 'audienceId']} />
       {fixed ? <FigureStrip kind="set" id={saved.id} currency={saved.currency} timeZone={account.timeZone} /> : null}
+      {fixed ? <FixedLine /> : null}
       <Section>
         <Field id="ads-editor-set-name" label={t('ads.editor.setName')} error={problem('name')}>
           <Input id="ads-editor-set-name" className="max-w-100" value={view.name} onChange={(e) => set({ name: e.target.value })} data-testid="ads-editor-set-name" />
@@ -94,7 +95,7 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
             <MoneyInput id="ads-editor-set-bid" className="max-w-100" currency={saved.currency} value={view.cpcBidMicros ?? null} onChange={(cpcBidMicros) => set({ cpcBidMicros })} />
           </Field>
         ) : null}
-        <Field id="ads-editor-page" label={t('ads.editor.page')} help={t('ads.editor.pageHint')} error={problem('pageRef')}>
+        <Field id="ads-editor-page" label={t('ads.editor.page')} error={problem('pageRef')}>
           <Select value={view.pageRef ?? NONE} onValueChange={(v) => set({ pageRef: v === NONE ? null : v })} disabled={fixed}>
             <SelectTrigger id="ads-editor-page" className="max-w-100" data-testid="ads-editor-page">
               <SelectValue />
@@ -108,10 +109,9 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
               ))}
             </SelectContent>
           </Select>
-          {fixed ? <FixedLine /> : null}
         </Field>
         {rules.conversionLocations.length > 0 ? (
-          <Field label={t('ads.editor.conversion')} help={t('ads.editor.conversionHint')} error={problem('conversionLocation')}>
+          <Field label={t('ads.editor.conversion')} error={problem('conversionLocation')}>
             <div role="radiogroup" aria-label={t('ads.editor.conversion')} className="flex flex-wrap gap-x-5 gap-y-2" data-testid="ads-editor-conversion">
               {rules.conversionLocations.map((c) => (
                 <label key={c} className="flex items-center gap-2 text-body text-text">
@@ -120,11 +120,10 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
                 </label>
               ))}
             </div>
-            {fixed ? <FixedLine /> : null}
           </Field>
         ) : null}
         {placesChoice.length > 0 ? (
-          <Field label={t('ads.editor.placements')} help={t('ads.editor.placementsHint')} error={problem('placements')}>
+          <Field label={t('ads.editor.placements')} error={problem('placements')}>
             <Segmented
               value={manual ? 'manual' : 'auto'}
               options={[
@@ -151,12 +150,11 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
                 ))}
               </div>
             ) : null}
-            {fixed ? <FixedLine /> : null}
           </Field>
         ) : null}
       </Section>
       {holdsBudget ? (
-        <Section title={t('ads.editor.budget')} help={t('ads.editor.setBudgetHint')} testId="ads-editor-set-budget">
+        <Section title={t('ads.editor.budget')} testId="ads-editor-set-budget">
           <div className="flex max-w-120 flex-col gap-2 rounded-md border border-border bg-surface-subtle p-3">
             <Segmented
               value={budget?.kind ?? 'daily'}
@@ -169,11 +167,7 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
               testId="ads-editor-set-kind"
             />
             <MoneyInput label={t('ads.editor.amount')} value={budget?.amountMicros ?? null} onChange={(v) => (v === null ? undefined : set({ budget: { kind: budget?.kind ?? 'daily', amountMicros: v } }))} currency={saved.currency} />
-            <span className="text-small text-text-muted">
-              {budget ? t(budget.kind === 'daily' ? 'ads.editor.currentDaily' : 'ads.editor.currentLifetime', { amount: format.micros(budget.amountMicros, saved.currency) }) : t('ads.editor.noBudget')}
-              {' · '}
-              {t('ads.editor.least', { amount: format.micros(rules.minDailyBudgetMicros, saved.currency) })}
-            </span>
+            <span className="text-small text-text-muted">{t('ads.editor.least', { amount: format.micros(rules.minDailyBudgetMicros, saved.currency) })}</span>
             {problem('budget') ? (
               <p role="alert" className="text-small text-danger">
                 {problem('budget')}
@@ -189,21 +183,20 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
               const at = fromZonedInput(e.target.value, zone);
               if (at) set({ startsAt: at });
             }} data-testid="ads-editor-starts" />
-            {fixed ? <FixedLine /> : null}
           </Field>
           <Field id="ads-editor-ends" label={t('ads.editor.ends')} help={t('ads.editor.endsHint')} error={problem('endsAt')}>
             <Input id="ads-editor-ends" type="datetime-local" value={view.endsAt ? toZonedInput(view.endsAt, zone) : ''} onChange={(e) => set({ endsAt: e.target.value ? fromZonedInput(e.target.value, zone) : null })} data-testid="ads-editor-ends" />
           </Field>
         </div>
       </Section>
-      <Section title={t('ads.editor.audience')} help={t('ads.editor.audienceHint')} icon={<Icon icon={Users} size="sm" className="text-text-muted" />} testId="ads-editor-audience">
+      <Section title={t('ads.editor.audience')} icon={<Icon icon={Users} size="sm" className="text-text-muted" />} testId="ads-editor-audience">
         {problem('targeting') ? (
           <p role="alert" className="text-small text-danger">
             {problem('targeting')}
           </p>
         ) : null}
         {takes('places') ? (
-          <Field label={<span className="flex items-center gap-1.5"><Icon icon={MapPin} size="sm" className="text-text-muted" />{t('ads.editor.places')}</span>} help={t('ads.editor.placesHint')}>
+          <Field label={<span className="flex items-center gap-1.5"><Icon icon={MapPin} size="sm" className="text-text-muted" />{t('ads.editor.places')}</span>}>
             <div className="flex max-w-160 flex-col gap-2 rounded-md border border-border bg-surface-subtle p-3">
               <TargetSearch
                 adAccountId={account.id}
@@ -243,7 +236,7 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
           </Field>
         ) : null}
         {takes('countries') ? (
-          <Field label={t('ads.editor.countries')} help={rules.needsCountries ? t('ads.editor.countriesNeeded') : t('ads.editor.countriesHint')} required={rules.needsCountries} testId="ads-editor-countries">
+          <Field label={t('ads.editor.countries')} {...(rules.needsCountries ? { help: t('ads.editor.countriesNeeded') } : {})} required={rules.needsCountries} testId="ads-editor-countries">
             <div className="max-w-100" data-testid="ads-editor-countries-search">
               <Combobox
                 className="w-full"
@@ -265,7 +258,7 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
         ) : null}
         <div className="grid max-w-160 gap-4 sm:grid-cols-2">
           {takes('age') ? (
-            <Field label={t('ads.editor.age')} help={t('ads.editor.ageHint')} testId="ads-editor-age">
+            <Field label={t('ads.editor.age')} testId="ads-editor-age">
               <div className="flex items-center gap-2">
                 <Select value={String(targeting.ageMin ?? 18)} disabled={fixed} onValueChange={(v) => setTargeting({ ageMin: Number(v) })}>
                   <SelectTrigger aria-label={t('ads.editor.ageFrom')} data-testid="ads-editor-age-min">
@@ -317,7 +310,7 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
         {(['languages', 'interests'] as const)
           .filter((part) => takes(part))
           .map((part) => (
-            <Field key={part} label={t(part === 'languages' ? 'ads.editor.languages' : 'ads.editor.interests')} help={t(part === 'languages' ? 'ads.editor.languagesHint' : 'ads.editor.interestsHint')} testId={`ads-editor-${part}`}>
+            <Field key={part} label={t(part === 'languages' ? 'ads.editor.languages' : 'ads.editor.interests')} {...(part === 'languages' ? { help: t('ads.editor.languagesHint') } : {})} testId={`ads-editor-${part}`}>
               <div className="max-w-100">
                 <TargetSearch
                   adAccountId={account.id}
@@ -339,7 +332,7 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
             </Field>
           ))}
         {takes('keywords') ? <Keywords keywords={targeting.keywords ?? []} disabled={fixed} onChange={(keywords) => setTargeting({ keywords })} /> : null}
-        <Field id="ads-editor-custom-audience" label={t('ads.editor.customAudience')} help={t('ads.editor.customAudienceHint')} error={problem('audienceId')}>
+        <Field id="ads-editor-custom-audience" label={t('ads.editor.customAudience')} error={problem('audienceId')}>
           <Select value={view.audienceId ?? NONE} disabled={fixed} onValueChange={(v) => set({ audienceId: v === NONE ? null : v })}>
             <SelectTrigger id="ads-editor-custom-audience" className="max-w-100" data-testid="ads-editor-custom-audience">
               <SelectValue />
@@ -354,7 +347,6 @@ export function SetForm({ saved, patch, onPatch, campaign, account, rules, error
             </SelectContent>
           </Select>
         </Field>
-        {fixed ? <FixedLine /> : null}
       </Section>
     </div>
   );

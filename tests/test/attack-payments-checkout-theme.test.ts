@@ -527,6 +527,7 @@ interface Look {
   background: string;
   accent: string;
   logo: string | null;
+  name?: string | undefined;
   logoLoaded: boolean;
   logoAboveCard: boolean;
   button: string;
@@ -546,11 +547,13 @@ async function lookOf(page: Page, testId: string, button: Locator): Promise<Look
   const logoLoaded = hasLogo ? await loaded(logo) : false;
   const logoBox = hasLogo ? await logo.boundingBox() : null;
   const cardBox = hasLogo ? await frame.locator('img[data-testid="visitor-logo"] + *').boundingBox() : null;
+  const business = frame.locator('[data-testid="visitor-business"]');
   const colours = await styleOf(button);
   return {
     background,
     accent,
     logo: hasLogo ? await logo.getAttribute('src') : null,
+    name: (await business.count()) > 0 ? ((await business.textContent()) ?? '') : undefined,
     logoLoaded,
     logoAboveCard: logoBox !== null && cardBox !== null && logoBox.y + logoBox.height <= cardBox.y,
     button: colours.backgroundColor,
@@ -614,13 +617,15 @@ describe('the pay pages, in a browser on the Brand\'s host', () => {
 
   }, 2 * LONG);
 
-  it("with no theme, the page draws the Brand's colour on the pay button, its background and its logo above the card, and the words \"Pay <amount>\"", () => {
-    expect(seen.cedar).toEqual({
+  it("with no theme, the page draws the Brand's colour on the pay button and its background, the business's name above the card (never the Brand's logo), and the words \"Pay <amount>\"", () => {
+    expect({ ...seen.cedar, brandLogo: seen.brandLogo === '' ? 'none' : 'set' }).toEqual({
       background: rgb(BRAND_BACKGROUND),
       accent: BRAND_PRIMARY,
-      logo: seen.brandLogo,
-      logoLoaded: true,
-      logoAboveCard: true,
+      logo: null,
+      name: 'Cedar',
+      logoLoaded: false,
+      logoAboveCard: false,
+      brandLogo: 'set',
       button: rgb(BRAND_PRIMARY),
       words: `Pay ${seen.amount}`,
       wordsColour: seen.cedar?.wordsColour,
@@ -694,7 +699,7 @@ describe('Settings › Checkout theme', () => {
     live: null as { words: string; button: string; background: string; logo: string | null; save: string } | null,
     liveRequests: -1,
     liveSaved: null as Theme | null,
-    brands: null as { logo: string | null; field: string } | null,
+    brands: null as { logo: string | null; name: string | null; field: string } | null,
     unreadable: null as { warned: boolean; saveDisabled: boolean; button: string } | null,
     pale: null as { warned: boolean; saveDisabled: boolean } | null,
     enterRequests: -1,
@@ -727,11 +732,13 @@ describe('Settings › Checkout theme', () => {
       const frame = page.getByTestId('checkout-theme-preview');
       const button = page.getByTestId('checkout-theme-preview-pay');
       const logo = frame.locator('img[data-testid="visitor-logo"]');
+      const business = frame.locator('[data-testid="visitor-business"]');
       return {
         words: ((await button.textContent()) ?? '').replace(/\s+/g, ' ').trim(),
         button: (await styleOf(button)).backgroundColor,
         background: (await styleOf(frame)).backgroundColor,
         logo: (await logo.count()) > 0 ? await logo.getAttribute('src') : null,
+        name: (await business.count()) > 0 ? ((await business.textContent()) ?? '') : undefined,
       };
     };
 
@@ -745,7 +752,8 @@ describe('Settings › Checkout theme', () => {
     seen.liveRequests = requests.n;
     seen.liveSaved = await themeOf();
     await page.getByTestId('theme-logo-clear').click({ timeout: WAIT });
-    seen.brands = { logo: (await preview(page)).logo, field: await page.getByTestId('theme-logo').inputValue() };
+    const cleared = await preview(page);
+    seen.brands = { logo: cleared.logo, name: cleared.name ?? null, field: await page.getByTestId('theme-logo').inputValue() };
     await page.getByTestId('theme-accent').fill(GREY);
     await page.waitForTimeout(300);
     seen.unreadable = {
@@ -812,8 +820,8 @@ describe('Settings › Checkout theme', () => {
       saved: ACME,
     });
   });
-  it('"Use your brand\'s" empties the logo and the preview shows the Brand\'s', () => {
-    expect(seen.brands).toEqual({ logo: seen.brandLogo, field: '' });
+  it('"Use your business logo" empties the logo and the preview shows the business\'s name, never the Brand\'s logo', () => {
+    expect({ ...seen.brands, brandLogo: seen.brandLogo === '' ? 'none' : 'set' }).toEqual({ logo: null, name: 'Acme', field: '', brandLogo: 'set' });
   });
   it('an unreadable accent (a grey, or a pale yellow) is warned, Save is disabled, the preview keeps the Brand\'s accent, and Enter sends nothing', () => {
     expect({ unreadable: seen.unreadable, pale: seen.pale, requests: seen.enterRequests, saved: seen.enterSaved }).toEqual({ unreadable: { warned: true, saveDisabled: true, button: rgb(BRAND_PRIMARY) }, pale: { warned: true, saveDisabled: true }, requests: 0, saved: ACME });

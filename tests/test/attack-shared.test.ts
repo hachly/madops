@@ -49,7 +49,7 @@ afterAll(async () => {
   await h.close();
 });
 
-const DUPLICATES = 'Duplicate Contacts';
+const DUPLICATES = 'Duplicate rules';
 
 describe('Shared items across Sub-accounts and Accounts', () => {
   it('Lee cannot link an item to Acme, alone or beside Birch: not_found, and neither gets a copy', async () => {

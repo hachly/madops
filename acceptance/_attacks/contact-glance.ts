@@ -55,14 +55,11 @@ async function surface(h: Harness, expect: Expect, where: Surface, contact: Cont
   return { page, scope, errors };
 }
 
-async function shownAs(page: BrowserPage, at: string): Promise<string[]> {
-  const out = await page.evaluate((iso) => {
-    const zones = [Intl.DateTimeFormat().resolvedOptions().timeZone, 'UTC', 'Europe/London', 'America/New_York', 'America/Chicago', 'America/Denver', 'America/Los_Angeles'];
-    const list: string[] = [];
-    for (const timeZone of zones) for (const hourCycle of ['h12', 'h23'] as const) list.push(new Intl.DateTimeFormat('en', { timeZone, dateStyle: 'medium', timeStyle: 'short', hourCycle }).format(new Date(iso)));
-    return list;
-  }, at);
-  return out.map(squash);
+async function shownAs(page: BrowserPage, at: string): Promise<string> {
+  const shown = await page.evaluate((iso) => new Intl.DateTimeFormat('en-GB', {
+    timeZone: 'Europe/London', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit',
+  }).format(new Date(iso)), at);
+  return squash(shown);
 }
 
 interface ApptRow {
@@ -101,9 +98,8 @@ async function dealRow(scope: Locator, ms = WAIT): Promise<DealRow> {
 async function showsBooking(expect: Expect, page: BrowserPage, row: ApptRow, bookingId: string, at: string, what: string, not: readonly string[] = []): Promise<void> {
   expect.ok(row.shown, `${what}: the Appointment row is drawn`);
   expect.equal(row.bookingId, bookingId, `${what}: the Appointment row links to that booking (its text: '${row.text}')`);
-  const forms = await shownAs(page, at);
-  expect.ok(forms.includes(row.text), `${what}: the row reads the start ${at}, as the app writes it; it reads '${row.text}', expected one of ${JSON.stringify(forms.slice(0, 4))}`);
-  for (const other of not) expect.ok(!(await shownAs(page, other)).includes(row.text), `${what}: the row does not read ${other} ('${row.text}')`);
+  expect.equal(row.text, await shownAs(page, at), `${what}: the row reads the start ${at} in the browser's local date and time`);
+  for (const other of not) expect.ok((await shownAs(page, other)) !== row.text, `${what}: the row does not read ${other} ('${row.text}')`);
 }
 
 function showsNone(expect: Expect, row: ApptRow, what: string): void {

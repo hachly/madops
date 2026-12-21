@@ -84,7 +84,6 @@ function MenuPreview({ items }: { items: readonly Item[] }) {
   return (
     <Card title={t('brands.menu.preview')} data-testid="brand-menu-preview">
       <div className="flex flex-col gap-3 p-3">
-        <p className="text-small text-text-muted">{t('brands.menu.previewHint')}</p>
         <div data-menu className="dark group/menu flex w-full flex-col rounded-md bg-sidebar py-2 text-text">
           {shown.length === 0 ? (
             <p className="px-4 py-2 text-small text-text-muted">{t('brands.menu.previewEmpty')}</p>
@@ -148,7 +147,6 @@ function LinkDialog({ open, item, onClose, onSave, allowIds }: { open: boolean; 
             <Switch checked={passIds} onCheckedChange={setPassIds} aria-label={t('brands.menu.passIds')} data-testid="brand-menu-link-pass-ids" />
             <span className="flex flex-col gap-0.5">
               {t('brands.menu.passIds')}
-              <span className="text-small text-text-muted">{t('brands.menu.passIdsHint')}</span>
               {passIds && !allowIds ? <span className="text-small text-text-muted">{t('brands.menu.passIdsOff')}</span> : null}
             </span>
           </label>
@@ -277,7 +275,6 @@ function MenuEditor({ menu, brandName, before, brandAllowIds }: { menu: Menu; br
         data-testid="brand-menu-items"
       >
         <div className="flex flex-col gap-3 p-3">
-          <p className="text-small text-text-muted">{t(forPlan ? 'brands.menu.planItemsHint' : 'brands.menu.itemsHint')}</p>
           {items.length === 0 ? (
             <EmptyState icon={Link2} title={t('brands.menu.planEmpty')} />
           ) : (
@@ -303,10 +300,7 @@ function MenuEditor({ menu, brandName, before, brandAllowIds }: { menu: Menu; br
           ) : (
             <label className="flex items-start gap-2 border-t border-border pt-3 text-body text-text">
               <Switch checked={allowIds} onCheckedChange={setAllowIds} aria-label={t('brands.menu.allowIds')} data-testid="brand-menu-allow-ids" />
-              <span className="flex flex-col gap-0.5">
-                {t('brands.menu.allowIds')}
-                <span className="text-small text-text-muted">{t('brands.menu.allowIdsHint')}</span>
-              </span>
+              {t('brands.menu.allowIds')}
             </label>
           )}
           {valid ? null : <Notice tone="warning" title={t('brands.menu.invalid')} />}
@@ -359,7 +353,7 @@ export function BrandMenuSection() {
   const brandMenu = useToolQuery('brands.menu.get', brand && plan ? { brandId: brand.id } : null);
   return (
     <div className="flex flex-col gap-4" data-testid="brand-menu-settings">
-      <SectionHeader title={t('settings.section.brand-menu')} description={t('settings.section.brand-menu.description')} />
+      <SectionHeader title={t('settings.section.brand-menu')} />
       <ReadOnlyNotice />
       <Loaded query={brands}>
         {() =>
@@ -406,7 +400,6 @@ export function BrandMenuSection() {
                   </Select>
                 </label>
               </div>
-              <p className="text-small text-text-muted">{t('brands.menu.forHint')}</p>
               {plan ? null : <BrandMenuLayout brand={brand} />}
               <Loaded query={menu}>
                 {(data) =>

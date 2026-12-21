@@ -339,7 +339,6 @@ export function BrandDialog({ open, onClose, brand = null }: { open: boolean; on
           {sole ? null : field('brand-tax', 'taxId', 'messaging.phone.taxId', taxId, setTaxId)}
           <AddressFields id="brand-address" label={t('messaging.phone.businessAddress')} value={address} onChange={setAddress} />
           {at('address').length > 0 ? <p className="text-small text-danger">{said('address')}</p> : null}
-          {sole ? <p className="text-small text-text-muted">{t('messaging.phone.brand.soleWhere')}</p> : null}
           {field('brand-site', 'website', 'messaging.phone.website', website, setWebsite)}
           {field('brand-contact', 'contact', 'messaging.phone.contactName', name, setName)}
           {field('brand-email', 'contact.email', 'messaging.phone.contactEmail', email, setEmail)}
@@ -610,7 +609,7 @@ export function BrandPanel({ brand, readOnly, campaignButton }: { brand: BrandRe
       <AskDialog
         open={asking === 'upgrade'}
         title={t('messaging.phone.brand.upgradeTitle')}
-        lines={[t('messaging.phone.brand.upgrade.vetting'), t('messaging.phone.brand.upgrade.useCases'), t('messaging.phone.brand.upgrade.campaigns'), t('messaging.phone.brand.upgrade.time')]}
+        lines={[t('messaging.phone.brand.upgrade.vetting'), t('messaging.phone.brand.upgrade.campaigns')]}
         fee={later?.vetting ? t('messaging.phone.brand.feeNow', { fee: fees.money(later.vetting) ?? '' }) : null}
         confirm={t('messaging.phone.brand.upgrade')}
         onConfirm={() => void act('a2p-brands.upgrade', { id: brand.id }, 'messaging.phone.brand.upgradeAsked')}
@@ -630,7 +629,7 @@ export function BrandPanel({ brand, readOnly, campaignButton }: { brand: BrandRe
       <AskDialog
         open={asking === 'appeal'}
         title={t('messaging.phone.brand.appealTitle')}
-        lines={[t(revets ? 'messaging.phone.brand.appeal.revet' : scoreAppeal ? 'messaging.phone.brand.appeal.score' : 'messaging.phone.brand.appeal.identity'), t('messaging.phone.brand.appeal.documents'), t('messaging.phone.brand.appeal.time')]}
+        lines={[t(revets ? 'messaging.phone.brand.appeal.revet' : scoreAppeal ? 'messaging.phone.brand.appeal.score' : 'messaging.phone.brand.appeal.identity')]}
         fee={appealFee ? t('messaging.phone.brand.feeNow', { fee: fees.money(appealFee) ?? '' }) : null}
         confirm={t('messaging.phone.brand.appeal')}
         onConfirm={() => (category === '' ? undefined : void act('a2p-brands.appeal', { id: brand.id, category, explanation: explanation.trim() }, 'messaging.phone.brand.appealed'))}
@@ -659,7 +658,7 @@ export function BrandPanel({ brand, readOnly, campaignButton }: { brand: BrandRe
       <AskDialog
         open={asking === 'delete'}
         title={t('messaging.phone.brand.deleteTitle')}
-        lines={[t('messaging.phone.brand.delete.registry'), t('messaging.phone.brand.delete.campaigns'), t('messaging.phone.brand.delete.fee'), t('messaging.phone.brand.delete.time')]}
+        lines={[t('messaging.phone.brand.delete.registry'), t('messaging.phone.brand.delete.campaigns'), t('messaging.phone.brand.delete.fee')]}
         fee={null}
         confirm={t('messaging.phone.brand.delete')}
         onConfirm={() => void act('a2p-brands.delete', { id: brand.id }, 'messaging.phone.brand.deleteAsked')}

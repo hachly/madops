@@ -122,7 +122,7 @@ export interface ChoiceCardOption {
   value: string;
   icon: LucideIcon;
   title: string;
-  description: string;
+  description?: string;
   example?: string;
   disabled?: boolean;
   aside?: ReactNode;
@@ -158,7 +158,7 @@ export function ChoiceCards({ options, value, onValueChange, label, rows, itemTe
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="text-body-medium text-text">{o.title}</span>
-              <span className="text-small text-text-secondary">{o.example ?? o.description}</span>
+              {o.example ?? o.description ? <span className="text-small text-text-secondary">{o.example ?? o.description}</span> : null}
             </span>
             <Icon icon={ChevronRight} size="sm" className="shrink-0 text-text-muted" />
           </RadioGroupPrimitive.Item>
@@ -192,7 +192,7 @@ export function ChoiceCards({ options, value, onValueChange, label, rows, itemTe
               <Icon icon={o.icon} />
             </span>
             <span className="text-heading text-text">{o.title}</span>
-            <span className="text-small text-text-secondary">{o.description}</span>
+            {o.description ? <span className="text-small text-text-secondary">{o.description}</span> : null}
             {o.example ? <span className="text-small text-text-muted">{o.example}</span> : null}
           </RadioGroupPrimitive.Item>
         );

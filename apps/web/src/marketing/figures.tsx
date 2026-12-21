@@ -4,7 +4,8 @@
 
 import { Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, cn } from '@mados/ui';
 import type { CSSProperties } from 'react';
-import { useToolQuery, type Query } from '../api/api-context.tsx';
+import type { Query } from '../api/api-context.tsx';
+import { useMetric } from '../api/metric-reads.ts';
 import type { ToolInput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
@@ -70,7 +71,7 @@ export function PeriodPicker({ value, onChange, zone, testId, presets = PRESETS 
 }
 
 export function useMetrics(metrics: readonly string[], input: Omit<ToolInput<'metrics.query'>, 'metric'> | null): Query<MetricResult>[] {
-  return metrics.map((metric) => useToolQuery('metrics.query', input ? { ...input, metric } : null));
+  return metrics.map((metric) => useMetric(input ? { ...input, metric } : null));
 }
 
 export function useFigureText(): (figure: Figure | undefined, unit: MetricResult['unit']) => string {

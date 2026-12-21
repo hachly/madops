@@ -120,7 +120,6 @@ function WebinarWatch({ token }: { token: string }) {
             share: t('portal.live.room.share'),
             leave: t('portal.live.room.leave'),
             chat: t('portal.live.room.chat'),
-            chatEmpty: t('portal.live.room.chatEmpty'),
             message: t('portal.live.room.message'),
             send: t('portal.live.room.send'),
             someone: t('portal.live.room.someone'),
@@ -131,11 +130,11 @@ function WebinarWatch({ token }: { token: string }) {
           <VideoPlayer stream={watch.stream} testId="webinar-recording" />
         </div>
       ) : watch.ended ? (
-        <Notice tone="info" title={t('sites.webinar.watch.ended')} description={t('sites.webinar.watch.endedHint')} data-testid="webinar-watch-ended" />
+        <Notice tone="info" title={t('sites.webinar.watch.ended')} data-testid="webinar-watch-ended" />
       ) : (
         <div className="flex flex-col gap-3">
           {recording ? <RecordingNotice text={t('portal.live.room.recording')} /> : null}
-          <Notice tone="info" title={t('sites.webinar.watch.notYet')} description={t('sites.webinar.watch.notYetHint')} data-testid="webinar-watch-waiting" />
+          <Notice tone="info" title={t('sites.webinar.watch.notYet')} data-testid="webinar-watch-waiting" />
         </div>
       )}
     </main>

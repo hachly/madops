@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { callerFor, escapeHtml, Trouble } from '@mados/networks';
+import { callerFor, Trouble } from '@mados/networks';
 import type { Network } from '@mados/code-runtime';
 import { instantAt, isTimeZone, localDate, startOfDay } from '@mados/shared/local-time';
 import { DomUtils, parseDocument } from 'htmlparser2';
@@ -14,7 +14,6 @@ const { rrulestr } = rrule;
 
 export const ICLOUD_HOSTS: readonly string[] = ['caldav.icloud.com', ...Array.from({ length: 250 }, (_, i) => `p${String(i + 1).padStart(2, '0')}-caldav.icloud.com`)];
 const ROOT = 'https://caldav.icloud.com/';
-export const ICLOUD_SIGN_IN_PATH = '/calendars/icloud/sign-in';
 const MAX_CALENDARS = 100;
 const BIG = 16 * 1024 * 1024;
 const DAY = 86_400_000;
@@ -303,18 +302,3 @@ function instancesOf(props: Map<string, Prop[]>, zone: string, from: number, to:
   }
   return starts.filter((s) => !skipped.has(s)).map((s) => ({ instance: String(s), start: s, end: s + length, ...base, ours: null }));
 }
-
-export function icloudPage(options: { state: string; message: string | null; status?: number; appleId?: string }): Response {
-  const error = options.message === null ? '' : `<p role="alert" style="color:#b00020">${escapeHtml(options.message)}</p>`;
-  const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Connect iCloud Calendar</title></head><body style="font-family:system-ui,sans-serif;max-width:32rem;margin:3rem auto;padding:0 1rem;line-height:1.5"><h1 style="font-size:1.4rem">Connect iCloud Calendar</h1><p>iCloud connects with an app-specific password, not your Apple ID password. Make one at <a href="https://account.apple.com" rel="noreferrer noopener" target="_blank">account.apple.com</a>, under Sign-In and Security, App-Specific Passwords, and paste it here.</p>${error}<form method="post"><input type="hidden" name="state" value="${escapeHtml(options.state)}"><p><label>Apple ID<br><input name="appleId" type="email" autocomplete="username" required style="width:100%;padding:.5rem" value="${escapeHtml(options.appleId ?? '')}"></label></p><p><label>App-specific password<br><input name="password" type="password" autocomplete="off" required placeholder="xxxx-xxxx-xxxx-xxxx" style="width:100%;padding:.5rem"></label></p><p><button type="submit" style="padding:.5rem 1rem">Connect</button></p></form></body></html>`;
-  return new Response(html, {
-    status: options.status ?? 200,
-    headers: {
-      'content-type': 'text/html; charset=utf-8',
-      'cache-control': 'no-store',
-      'referrer-policy': 'no-referrer',
-      'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-    },
-  });
-}
-

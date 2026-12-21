@@ -84,8 +84,8 @@ async function emptyQueue(h: Harness, expect: Expect): Promise<void> {
     await page.waitForTimeout(1_000);
     const said = await pageText(page);
     expect.ok(!said.includes('could not be read'), `the list was read, not failed (an empty state over a failed read says nothing true): ${said}`);
-    expect.ok((await empty.innerText()).includes('Good work, nothing to do'), `in these words: '${await empty.innerText()}'`);
-    expect.equal(await page.getByTestId('manual-start').isDisabled(), true, "Let's start is off with nothing to do");
+    expect.ok((await empty.innerText()).includes('Nothing to do'), `in these words: '${await empty.innerText()}'`);
+    expect.equal(await page.getByTestId('manual-start').isDisabled(), true, "Start is off with nothing to do");
   } finally {
     await closing(page);
   }
@@ -231,7 +231,7 @@ async function runner(h: Harness, expect: Expect): Promise<void> {
     expect.ok(await visible(page.getByTestId('manual-table')), `the list shows: ${await pageText(page)}`);
     await page.getByTestId('manual-start').click();
     const run = page.getByTestId('manual-runner');
-    expect.ok(await visible(run, 10_000), "Let's start opens the runner");
+    expect.ok(await visible(run, 10_000), "Start opens the runner");
     const title = async () => ((await run.innerText()).match(/\d+ of \d+/) ?? [''])[0];
     expect.equal(await title(), '1 of 3', 'it starts at 1 of 3');
     expect.ok(await visible(run.getByTestId('manual-call'), 5_000), 'the first, a call, offers Call');

@@ -37,7 +37,6 @@ export function NotesPanel({ notes, definition, readOnly, onSave, onClose }: { n
       <NoteField key={notes.workflow ?? ''} id="workflow-note" label={t('automation.notes.workflowNote')} text={notes.workflow} readOnly={readOnly} onSave={(text) => onSave({ workflow: text })} testId="workflow-note" divided={false} />
       <div className="flex flex-col gap-2 border-t border-border pt-3">
         <h3 className="text-body-medium text-text">{t('automation.notes.sticky')}</h3>
-        {notes.sticky.length === 0 ? <p className="text-small text-text-muted">{t('automation.notes.noSticky')}</p> : null}
         {notes.sticky.map((n) => (
           <StickyEditor
             key={`${n.id} ${n.text} ${n.nearStepId ?? ''}`}

@@ -26,14 +26,14 @@ export type ReportingSearchChange = { [K in keyof ReportingSearch]?: ReportingSe
 const DAY = /^\d{4}-\d{2}-\d{2}$/;
 const text = (v: unknown) => (typeof v === 'string' && v.trim() !== '' ? v : undefined);
 
-export const REPORTING_VIEWS = ['dashboards', 'reports', 'agency', 'appointments', 'attribution', 'staff', 'calls'] as const;
+export const REPORTING_VIEWS = ['dashboards', 'reports', 'agency', 'appointments', 'attribution', 'staff', 'calls', 'conversations'] as const;
 
 export type View = (typeof REPORTING_VIEWS)[number];
 
 export function validateReportingSearch(search: Record<string, unknown>): ReportingSearch {
   const period = search['period'];
   return {
-    ...(search['view'] === 'agency' || search['view'] === 'reports' || search['view'] === 'appointments' || search['view'] === 'attribution' || search['view'] === 'staff' || search['view'] === 'calls' ? { view: search['view'] } : {}),
+    ...(search['view'] === 'agency' || search['view'] === 'reports' || search['view'] === 'appointments' || search['view'] === 'attribution' || search['view'] === 'staff' || search['view'] === 'calls' || search['view'] === 'conversations' ? { view: search['view'] } : {}),
     ...(typeof search['dashboard'] === 'string' ? { dashboard: search['dashboard'] } : {}),
     ...(typeof search['report'] === 'string' && search['report'] ? { report: search['report'] } : {}),
     ...(typeof period === 'string' && (PRESETS as readonly string[]).includes(period) ? { period: period as Preset } : {}),

@@ -47,7 +47,7 @@ export function AgencyWorkflows() {
           action={<Button onClick={() => void list.refresh()}>{t('records.retry')}</Button>} />}
         {list.loading && !list.data && <Skeleton className="h-12 w-full" />}
         {list.data && (list.data.workflows.length === 0
-          ? <EmptyState icon={Workflow} title={t('automation.list.empty')} description={t('automation.list.emptyDescription')} />
+          ? <EmptyState icon={Workflow} title={t('automation.list.empty')} />
           : <ul className="divide-y divide-border rounded-md border border-border">
               {list.data.workflows.map((workflow) => (
                 <li key={workflow.id}>

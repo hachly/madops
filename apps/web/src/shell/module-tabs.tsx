@@ -5,14 +5,17 @@
 import { Icon, Menu, MenuContent, MenuItem, MenuTrigger, cn } from '@mados/ui';
 import { useRouterState } from '@tanstack/react-router';
 import { ChevronDown } from 'lucide-react';
-import { useContext, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
+import { useContext, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { AppLink } from '../account/parts.tsx';
 import { useApp } from '../app-context.tsx';
 import { areaCommands } from '../areas/index.ts';
 import { useShownCommands } from '../areas/shown-sections.tsx';
+import { usePrepareOnIntent } from '../routes/intent.ts';
+import { loadScreen } from '../routes/screens.ts';
+import { tabIntent } from '../routes/tabs.ts';
 import type { ModuleId } from '../menu.ts';
 import { coverOf, matchOf } from './menu-pages.ts';
-import { ParkedTag, useParkedPage } from './parked.tsx';
+import { useParkedPage } from './parked.tsx';
 import { TopBarRow } from './top-bar.tsx';
 
 interface Page {
@@ -27,7 +30,15 @@ interface Tab extends Page {
 }
 
 const GAP = 16;
-const MORE = 72;
+const MORE_STYLE = 'gap-0.5 px-2 pb-2 text-body-medium whitespace-nowrap';
+
+const directTabs = new Map(['calendars/settings', 'opportunities', 'opportunities/pipelines'].map((page) => [page, () => loadScreen(page)]));
+
+function TabLink({ path, subAccountId, ...props }: Omit<ComponentProps<typeof AppLink>, 'href'> & { path: string; subAccountId: string }) {
+  const [page = '', search] = path.split('?');
+  const intent = usePrepareOnIntent(directTabs.get(page) ?? (search ? tabIntent(page, search) ?? null : null));
+  return <AppLink href={`/s/${subAccountId}/${path}`} {...intent} {...props} />;
+}
 
 export function ModuleTabs({ subAccountId, module, title, lead }: { subAccountId: string; module: ModuleId | null; title: string; lead?: ReactNode }) {
   const { t } = useApp();
@@ -68,6 +79,9 @@ export function ModuleTabs({ subAccountId, module, title, lead }: { subAccountId
   }
   const currentTab = best?.tab.id ?? module;
   const currentPage = best?.page.id ?? module;
+  const unfinished = (id: string) => parked(`p.${id}`) && id !== currentTab && id !== currentPage;
+  for (const tab of tabs) tab.pages = tab.pages.filter((p) => !unfinished(p.id));
+  tabs.splice(0, tabs.length, ...tabs.filter((tab) => !unfinished(tab.id)));
 
   const topBar = useContext(TopBarRow);
   const rootRef = useRef<HTMLDivElement>(null);
@@ -76,7 +90,7 @@ export function ModuleTabs({ subAccountId, module, title, lead }: { subAccountId
   const [fit, setFit] = useState(tabs.length);
   const [stacked, setStacked] = useState(false);
   const besideOffset = useRef<number | null>(null);
-  const key = tabs.map((tab) => tab.id + tab.label + (parked(`p.${tab.id}`) ? '+tag' : '')).join('|');
+  const key = tabs.map((tab) => tab.id + tab.label).join('|');
   useLayoutEffect(() => {
     setStacked(false);
     besideOffset.current = null;
@@ -92,6 +106,8 @@ export function ModuleTabs({ subAccountId, module, title, lead }: { subAccountId
     if (!nav || !sizer || !outer) return;
     const measure = () => {
       const widths = [...sizer.children].map((el) => (el as HTMLElement).offsetWidth);
+      const moreWidth = widths.pop();
+      if (moreWidth === undefined) return;
       const room = nav.clientWidth;
       const all = widths.reduce((sum, w) => sum + w, 0) + GAP * Math.max(0, widths.length - 1);
       if (!stacked) {
@@ -101,7 +117,7 @@ export function ModuleTabs({ subAccountId, module, title, lead }: { subAccountId
       }
       if (besideOffset.current !== null && all <= outer.clientWidth - besideOffset.current) return setStacked(false);
       if (all <= room) return setFit(widths.length);
-      let used = MORE;
+      let used = moreWidth;
       let count = 0;
       for (const w of widths) {
         if (used + GAP + w > room) break;
@@ -113,19 +129,24 @@ export function ModuleTabs({ subAccountId, module, title, lead }: { subAccountId
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(nav);
+    observer.observe(sizer);
     return () => observer.disconnect();
   }, [key, stacked, topBar]);
 
+  const moreLabel = (
+    <>
+      {t('shell.tabs.more')}
+      <Icon icon={ChevronDown} size="xs" />
+    </>
+  );
   const shown = tabs.slice(0, fit);
   const more = tabs.slice(fit);
   const tabLook = (current: boolean) => cn('flex shrink-0 items-end border-b-2 transition-colors pointer-coarse:min-h-control', current ? 'border-text text-text' : 'border-transparent text-text-secondary hover:text-text');
-  const href = (path: string) => `/s/${subAccountId}/${path}`;
   const pageItem = (page: Page, indent = false) => (
     <MenuItem key={page.id} asChild>
-      <AppLink href={href(page.path)} aria-current={page.id === currentPage ? 'page' : undefined} className={cn(indent && 'ps-5', page.id === currentPage && 'text-text-accent')} data-testid={`module-page-${page.id}`}>
+      <TabLink subAccountId={subAccountId} path={page.path} aria-current={page.id === currentPage ? 'page' : undefined} className={cn(indent && 'ps-5', page.id === currentPage && 'text-text-accent')} data-testid={`module-page-${page.id}`}>
         {page.label}
-        {parked(`p.${page.id}`) ? <ParkedTag /> : null}
-      </AppLink>
+      </TabLink>
     </MenuItem>
   );
 
@@ -149,21 +170,20 @@ export function ModuleTabs({ subAccountId, module, title, lead }: { subAccountId
             {tabs.map((tab) => (
               <span key={tab.id} className="flex shrink-0 items-center px-2 pb-2 text-body-medium">
                 {tab.label}
-                {parked(`p.${tab.id}`) ? <ParkedTag className="ms-1.5" /> : null}
-                {tab.pages.length ? <span className="ms-0.5 inline-block size-4" /> : null}
+                {tab.pages.length ? <span className="ms-0.5 inline-block size-4 pointer-coarse:min-w-control" /> : null}
               </span>
             ))}
+            <span className={cn(tabLook(false), MORE_STYLE)}>{moreLabel}</span>
           </div>
           {shown.map((tab) => (
             <div key={tab.id} className={tabLook(tab.id === currentTab)} data-testid={`module-tab-${tab.id}`}>
-              <AppLink href={href(tab.path)} aria-current={tab.id === currentTab ? 'page' : undefined} className={cn('px-2 pb-2 text-body-medium whitespace-nowrap pointer-coarse:inline-flex pointer-coarse:min-h-control pointer-coarse:items-end', tab.pages.length && 'pe-0.5')}>
+              <TabLink subAccountId={subAccountId} path={tab.path} aria-current={tab.id === currentTab ? 'page' : undefined} className={cn('px-2 pb-2 text-body-medium whitespace-nowrap pointer-coarse:inline-flex pointer-coarse:min-h-control pointer-coarse:items-end', tab.pages.length && 'pe-0.5')}>
                 {tab.label}
-                {parked(`p.${tab.id}`) ? <ParkedTag className="ms-1.5" /> : null}
-              </AppLink>
+              </TabLink>
               {tab.pages.length ? (
                 <Menu>
                   <MenuTrigger asChild>
-                    <button type="button" aria-label={t('shell.tabs.pages', { name: tab.label })} className="pe-1.5 pb-2 pointer-coarse:inline-flex pointer-coarse:min-h-control pointer-coarse:items-end" data-testid={`module-tab-menu-${tab.id}`}>
+                    <button type="button" aria-label={t('shell.tabs.pages', { name: tab.label })} className="pe-1.5 pb-2 pointer-coarse:inline-flex pointer-coarse:min-h-control pointer-coarse:min-w-control pointer-coarse:items-end pointer-coarse:justify-center pointer-coarse:pe-0" data-testid={`module-tab-menu-${tab.id}`}>
                       <Icon icon={ChevronDown} size="xs" />
                     </button>
                   </MenuTrigger>
@@ -175,9 +195,8 @@ export function ModuleTabs({ subAccountId, module, title, lead }: { subAccountId
           {more.length ? (
             <Menu>
               <MenuTrigger asChild>
-                <button type="button" className={cn(tabLook(more.some((tab) => tab.id === currentTab)), 'gap-0.5 px-2 pb-2 text-body-medium whitespace-nowrap')} data-testid="module-tab-more">
-                  {t('shell.tabs.more')}
-                  <Icon icon={ChevronDown} size="xs" />
+                <button type="button" className={cn(tabLook(more.some((tab) => tab.id === currentTab)), MORE_STYLE)} data-testid="module-tab-more">
+                  {moreLabel}
                 </button>
               </MenuTrigger>
               <MenuContent align="end">{more.flatMap((tab) => [pageItem(tab), ...tab.pages.map((page) => pageItem(page, true))])}</MenuContent>

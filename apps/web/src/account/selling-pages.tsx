@@ -15,7 +15,7 @@ import { SettingsCard, SettingsCardBody, SettingsField } from '../settings/secti
 import { ReadError, useSettingsChange } from '../settings/access.tsx';
 import { mayShow, useMay } from '../shared/may.tsx';
 import { Amount, AppLink, Loaded, moneyText, SkeletonRows, sumByCurrency } from './parts.tsx';
-import { Figure, ListCount, ListFoot, PriceStepper, SellingFrame, useUnitPrice } from './selling-parts.tsx';
+import { Figure, ListFoot, PriceStepper, SellingFrame, useUnitPrice } from './selling-parts.tsx';
 import { CouponDialog, featureCount, featuresOf, PLAN_FEATURES, PlanDialog, saleLinkOf, useCopy, type ClientPlan, type PlanBrand } from './selling-plan-editor.tsx';
 
 type PlanView = 'all' | ClientPlan['interval'];
@@ -121,7 +121,6 @@ function PaymentsFirst({ state }: { state: 'connect' | 'choose' }) {
     <Notice
       tone="warning"
       title={t(state === 'connect' ? 'agency.plans.connectTitle' : 'agency.plans.chooseTitle')}
-      description={t(state === 'connect' ? 'agency.plans.connectDescription' : 'agency.plans.chooseDescription')}
       action={
         <Button asChild variant="primary" size="sm">
           <AppLink href={state === 'connect' ? '/agency/settings/payment-accounts' : '/agency/settings/brands'} data-testid="plans-payments-first">
@@ -174,14 +173,13 @@ export function ClientPlansPage() {
     </Button>
   );
   return (
-    <SellingFrame testId="agency-plans" title={t('agency.nav.plans')} description={t('agency.plans.description')} actions={create}>
+    <SellingFrame testId="agency-plans" title={t('agency.nav.plans')} actions={create}>
       {blocked ? <PaymentsFirst state={payments} /> : null}
       <StuckSignups />
       <ListCard
         label={t('agency.plans.filters')}
         toolbar={
           <>
-            {plans.data ? <ListCount text={t('agency.plans.count', { count: format.number(shown(plans.data.plans).length) })} testId="plans-count" /> : null}
             <Segments label={t('agency.plans.interval')} segments={segments} value={view} onChange={setView} testId="plans-view" />
             {many ? (
               <Select value={brandFilter} onValueChange={setBrandFilter}>
@@ -207,7 +205,6 @@ export function ClientPlansPage() {
           empty={(d) => shown(d.plans).length === 0}
           icon={Package}
           emptyTitle={filtered ? t('agency.plans.noMatch') : t('agency.plans.empty')}
-          emptyDescription={filtered ? t('agency.plans.noMatchDescription') : t('agency.plans.emptyDescription')}
           emptyAction={
             filtered || blocked ? undefined : (
               <Button variant="primary" onClick={() => setEditing('new')} disabled={!brands.data} data-testid="plan-create-empty">
@@ -376,7 +373,6 @@ function ResaleCard({ product, brands }: { product: ResaleProduct; brands: reado
         <div className="flex min-w-0 items-center gap-2">
           <Icon icon={app ? Puzzle : Package} size="sm" className="text-text-muted" />
           <h2 className="truncate text-heading text-text">{product.title}</h2>
-          {app ? <Badge>{t('agency.reselling.app')}</Badge> : null}
         </div>
         <span className="text-small text-text-muted" data-testid={`resale-clients-${product.key}`}>
           {t('agency.reselling.heldBy', { count: format.number(product.clients ?? 0) })}
@@ -457,7 +453,7 @@ export function ResellingPage() {
   const [current, setCurrent] = useState<string | null>(null);
   const brandList: readonly PlanBrand[] = brands.data?.brands ?? [];
   return (
-    <SellingFrame testId="agency-reselling" title={t('agency.nav.reselling')} description={t('agency.reselling.description')}>
+    <SellingFrame testId="agency-reselling" title={t('agency.nav.reselling')}>
       <Loaded query={products}>
         {(data) =>
           data.products.length === 0 ? (
@@ -546,18 +542,9 @@ function RebillDefaults() {
       if (result.ok) setTyped(null);
     });
   };
-  const state =
-    held === undefined
-      ? null
-      : held.rebill === null
-        ? t('agency.rebilling.defaultState.none')
-        : held.rebill && heldBps !== null
-          ? t('agency.rebilling.defaultState.on', { markup: format.number(heldBps / 10_000) })
-          : t('agency.rebilling.defaultState.off');
   return (
     <SettingsCard
       title={t('agency.rebilling.defaults')}
-      description={t('agency.rebilling.defaultsNote')}
       data-testid="rebilling-defaults"
       footer={
         <>
@@ -603,16 +590,6 @@ function RebillDefaults() {
           label={t('agency.rebilling.markup')}
           htmlFor="rebill-markup"
           className="sm:col-span-1"
-          hint={
-            <>
-              {state === null ? null : (
-                <span className="text-text-secondary" data-testid="rebill-default-state">
-                  {state}{' '}
-                </span>
-              )}
-              {t('agency.rebilling.markupHint')}
-            </>
-          }
           error={markup.trim() !== '' && bps === null ? t('agency.rebilling.markupMin') : null}
         >
           <Input
@@ -658,13 +635,12 @@ function RebillRow({ row, brand, plan, showBrand }: { row: RebillRowData; brand:
   const settled = (result: { ok: boolean }) => {
     if (result.ok) setTyped(null);
   };
-  const rebillAt = (markupBps: number, inForce: boolean) => {
+  const rebillAt = (markupBps: number) => {
     setNeedsMarkup(false);
-    const said = { item: itemName, name, markup: format.number(markupBps / 10_000) };
     void change({
       tool: 'rebilling.set',
       input: { target, item, rebill: true, markupBps },
-      done: () => (inForce ? t('agency.rebilling.clientOnDefault', said) : t('agency.rebilling.clientOn', said)),
+      done: () => t('agency.rebilling.clientOn', { item: itemName, name, markup: format.number(markupBps / 10_000) }),
       refresh: REBILL_READS,
       manage: false,
     }).then(settled);
@@ -686,12 +662,12 @@ function RebillRow({ row, brand, plan, showBrand }: { row: RebillRowData; brand:
       return;
     }
     if (bps !== null) {
-      rebillAt(bps, false);
+      rebillAt(bps);
       return;
     }
     const inForce = invalid ? null : own ? await defaultInForce() : followedBps;
     if (inForce === null) setNeedsMarkup(true);
-    else rebillAt(inForce, true);
+    else rebillAt(inForce);
   };
   const followAgain = () => {
     setNeedsMarkup(false);
@@ -717,7 +693,7 @@ function RebillRow({ row, brand, plan, showBrand }: { row: RebillRowData; brand:
           className="flex items-center gap-1.5"
           onSubmit={(e) => {
             e.preventDefault();
-            if (changed && bps !== null) rebillAt(bps, false);
+            if (changed && bps !== null) rebillAt(bps);
           }}
         >
           <Input
@@ -794,7 +770,7 @@ function RebillRows({ input, columns, brandOf, planOf, showBrand }: { input: Reb
 }
 
 function ClientsRebilling() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const brands = useToolQuery('brands.list', {});
   const plans = useToolQuery('client-plans.list', {});
   const [item, setItem] = useState<RebillItem>('texts');
@@ -819,7 +795,6 @@ function ClientsRebilling() {
       testId="rebilling-clients"
       toolbar={
         <>
-          {list.data ? <ListCount text={t('agency.rebilling.count', { count: format.number(list.data.count) })} testId="rebilling-count" /> : null}
           <Segments label={t('agency.rebilling.item')} segments={segments} value={item} onChange={setItem} testId="rebilling-item" />
           <SearchBox label={t('agency.rebilling.search')} onSearch={setQuery} testId="rebilling-search" />
         </>
@@ -830,7 +805,6 @@ function ClientsRebilling() {
         empty={(d) => d.rows.length === 0}
         icon={Building2}
         emptyTitle={query ? t('agency.rebilling.noMatch') : t('agency.rebilling.noClients')}
-        {...(query ? { emptyDescription: t('agency.plans.noMatchDescription') } : {})}
         testId="rebilling-clients-list"
       >
         {() => (
@@ -961,7 +935,7 @@ function MarginReport() {
 export function RebillingPage() {
   const { t } = useApp();
   return (
-    <SellingFrame testId="agency-rebilling" title={t('agency.nav.rebilling')} description={t('agency.rebilling.description')}>
+    <SellingFrame testId="agency-rebilling" title={t('agency.nav.rebilling')}>
       <RebillDefaults />
       <ClientsRebilling />
       <MarginReport />

@@ -2,27 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { SignJWT, errors, jwtVerify } from 'jose';
-
-export const LIVE_TOKEN_SECONDS = 300;
-
-export interface LiveTokens {
-  feed: string;
-  connectionToken: string;
-  feedToken: string;
-  expiresAt: number;
-}
+import { errors, jwtVerify } from 'jose';
 
 function key(secret: string): Uint8Array {
   return new TextEncoder().encode(secret);
-}
-
-export async function liveTokens(input: { secret: string; subject: string; feed: string; now: number; seconds?: number }): Promise<LiveTokens> {
-  const iat = Math.floor(input.now / 1000);
-  const exp = iat + (input.seconds ?? LIVE_TOKEN_SECONDS);
-  const signed = (claims: Record<string, string>) =>
-    new SignJWT(claims).setProtectedHeader({ alg: 'HS256', typ: 'JWT' }).setSubject(input.subject).setIssuedAt(iat).setExpirationTime(exp).sign(key(input.secret));
-  return { feed: input.feed, connectionToken: await signed({}), feedToken: await signed({ channel: input.feed }), expiresAt: exp * 1000 };
 }
 
 export class LiveTokenRefused extends Error {

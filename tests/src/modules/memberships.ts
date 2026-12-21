@@ -3,8 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { cdnSigner, createMemberships, mediaServer, memoryVideoStore, stubTranscoder } from '@mados/memberships';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
+import { bridgeMethods } from '../rust-server.ts';
 import { readyPaymentAccount } from './payments.ts';
 import type { Harness } from '../boot.ts';
 import { signIn } from '../sign-in.ts';
@@ -136,7 +137,7 @@ async function certificate(context: ObjectMakerContext): Promise<string> {
 export default defineHarnessModule({
   name: 'memberships',
   after: ['records'],
-  compose({ pools, now, onError, fakes, harness }) {
+  compose({ pools, fakes, harness, rust }) {
     const report = async (context: ObjectMakerContext): Promise<string> => {
       const sub = harness().world.subAccounts.find((s) => s.id === context.subAccountId);
       if (!sub) throw new Error('a report is made in a Sub-account');
@@ -167,7 +168,6 @@ export default defineHarnessModule({
       if (!sent.ok) throw new Error(`the Member's assignment was refused: ${sent.error.message}`);
       return String((sent.data as { id: string }).id);
     };
-    const store = memoryVideoStore();
     const recorded = new Set<string>();
     const rooms = {
       createRoom: (name: string, metadata?: Record<string, string>) => fakes.roomsProvider.createRoom(name, metadata),
@@ -179,19 +179,11 @@ export default defineHarnessModule({
       close: (room: string) => fakes.roomsProvider.close(room),
       recordingFile: (room: string) => Promise.resolve(recorded.has(room) ? Buffer.concat([Buffer.from([0, 0, 0, 0x18]), Buffer.from('ftypmp42'), Buffer.alloc(64)]) : null),
     };
-    const signer = cdnSigner({ origin: MEDIA_ORIGIN, keyName: 'harness', key: randomBytes(16).toString('base64url') });
-    const memberships = createMemberships({ pools, video: { store, signer, transcoder: stubTranscoder(), playerKey: randomBytes(32) }, rooms, roomsUrl: 'wss://rooms.harness.example', passwords: memberPasswords(harness), onError: (error) => onError('memberships.videos', error) });
-    const served = mediaServer({ store, signer, now });
-    const media = { path: '*', host: (host: string) => host === served.host, fetch: (request: Request) => served.fetch(request) };
+    const passwords = memberPasswords(harness);
+    bridgeMethods((route, handler) => rust.bridge(route, handler), 'fakes/memberships/passwords', passwords, ['setPassword', 'checkPassword', 'finishSignIn', 'endSessions']);
+    bridgeMethods((route, handler) => rust.bridge(route, handler), 'fakes/memberships/rooms', rooms, ['createRoom', 'token', 'recording', 'close', 'recordingFile']);
     return {
-      tools: memberships.tools,
-      undoTargets: memberships.undoTargets,
-      fileOwners: memberships.fileOwners,
-      principals: { sources: { members: memberships.members }, memberSubjects: memberships.memberSubjects },
-      settle: () => memberships.videos.settle(),
-      drain: () => memberships.videos.settle(),
-      close: () => memberships.videos.stop(),
-      routes: [media],
+      tools: moduleTools('memberships'),
       makers: {
         offer: publishedOffer,
         plan,

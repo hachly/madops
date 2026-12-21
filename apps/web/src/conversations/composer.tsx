@@ -12,13 +12,14 @@ import { MergeFieldPicker, UnknownMergeFields, useMergeCheck } from '../shared/m
 import { textSegments } from '@mados/shared';
 import { track } from '../api/analytics.ts';
 import { useApi, useNamedToolQuery, useToolQuery } from '../api/api-context.tsx';
-import { ToolCallError } from '../api/tools.ts';
+import { ToolCallError, transportError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { fromZonedInput } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { useToast } from '../shell/toasts.tsx';
 import { TemplateLibrary } from '../shared/templates/template-library.tsx';
-import { PostThumb, useConversationChange } from './thread.tsx';
+import { PostThumb } from './thread.tsx';
+import { useConversationChange } from './change.ts';
 import { DIRECT_DAYS, META_COMMENT_CHANNELS, privateRoute } from './private-route.ts';
 import { droppedFiles, fileStamp, pastedFiles, type PickedFile } from './pasted-files.ts';
 import { channelText, CONVERSATION_READS, type Attachment, type ChannelAccount, type Conversation, type Message, type Snippet, type WhatsAppTemplate } from './types.ts';
@@ -27,10 +28,12 @@ import { contactKind } from '../records/kinds.ts';
 import type { RecordRow } from '../records/types.ts';
 import { channelIcon } from './channel-icon.ts';
 import { WalletSendNotice } from './not-sent.tsx';
+import { ReconnectLine, channelConnection } from '../shared/reconnect.tsx';
 import { DictateButton } from '../shared/ai-box.tsx';
-import { SenderSelect } from '../shared/sender-select.tsx';
+import { EmailFromSelect, useEmailFrom } from './email-from.tsx';
 import { WriteWithAi, editorAdapter, textareaAdapter } from '../shared/write-with-ai.tsx';
-import { addresses, EmailEditor, EmailToolbar, type EmailEditorHandle } from './email-editor.tsx';
+import { GAP_MARKER, UnfilledGaps } from '../shared/write-with-ai-sources.tsx';
+import { addresses, EmailEditor, type EmailEditorHandle } from './email-editor.tsx';
 import { displayPhone } from '@mados/shared/phone';
 
 type Mode = 'reply' | 'comment';
@@ -50,6 +53,12 @@ const VIA_COMMENT: Readonly<Record<string, MessageKey>> = {
 };
 
 const firstLine = (text: string) => text.trim().split('\n')[0] ?? '';
+
+function replySubject(messages: readonly Message[]): string {
+  const last = messages.filter((m) => m.channel === EMAIL && m.kind === 'message' && !m.deletedAt && (m.subject ?? '').trim() !== '').reduce<Message | null>((newest, m) => (newest === null || Date.parse(m.at) >= Date.parse(newest.at) ? m : newest), null);
+  const said = last?.subject?.trim() ?? '';
+  return said === '' || /^re:/i.test(said) ? said : `Re: ${said}`;
+}
 
 const BY_HANDLE: ReadonlySet<string> = new Set(['instagram', 'telegram', 'tiktok']);
 
@@ -76,8 +85,13 @@ const EMOJI = ['😀', '😊', '🙂', '😉', '😍', '🥰', '😂', '🤣', '
 
 function EmojiPicker({ onPick }: { onPick: (emoji: string) => void }) {
   const { t } = useApp();
+  const [open, setOpen] = useState(false);
+  const pick = (emoji: string) => {
+    setOpen(false);
+    onPick(emoji);
+  };
   return (
-    <Popover>
+    <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button size="icon-sm" variant="ghost" className={TAP} aria-label={t('conversations.composer.emoji')} title={t('conversations.composer.emoji')} data-testid="emoji-open">
           <Icon icon={Smile} size="sm" />
@@ -85,7 +99,7 @@ function EmojiPicker({ onPick }: { onPick: (emoji: string) => void }) {
       </PopoverTrigger>
       <PopoverContent align="start" className="grid w-auto grid-cols-8 gap-0.5 p-2 max-sm:grid-cols-6" aria-label={t('conversations.composer.emoji')} onCloseAutoFocus={(e) => e.preventDefault()}>
         {EMOJI.map((emoji) => (
-          <Button key={emoji} size="icon-sm" variant="ghost" className={cn('text-heading', TAP)} aria-label={emoji} onClick={() => onPick(emoji)} data-testid="emoji-option">
+          <Button key={emoji} size="icon-sm" variant="ghost" className={cn('text-heading', TAP)} aria-label={emoji} onClick={() => pick(emoji)} data-testid="emoji-option">
             {emoji}
           </Button>
         ))}
@@ -100,7 +114,7 @@ function TriggerLinkPicker({ onPick }: { onPick: (link: { name: string; url: str
   if (!list.data) return null;
   const links = (list.data.links ?? []).filter((l) => l.status === 'active');
   return (
-    <Menu>
+    <Menu modal={false}>
       <MenuTrigger asChild>
         <Button size="icon-sm" variant="ghost" className={TAP} aria-label={t('conversations.composer.triggerLink')} title={t('conversations.composer.triggerLink')} data-testid="trigger-link-open">
           <Icon icon={MousePointerClick} size="sm" />
@@ -125,7 +139,7 @@ function PaymentLinkPicker({ onPick }: { onPick: (link: { name: string | null; u
   if (!list.data) return null;
   const links = (list.data.links ?? []).filter((l) => l.active);
   return (
-    <Menu>
+    <Menu modal={false}>
       <MenuTrigger asChild>
         <Button size="icon-sm" variant="ghost" className={TAP} aria-label={t('conversations.composer.paymentLink')} title={t('conversations.composer.paymentLink')} data-testid="payment-link-open">
           <Icon icon={CircleDollarSign} size="sm" />
@@ -150,16 +164,25 @@ function SnippetPicker({ onPick }: { onPick: (snippet: Snippet) => void }) {
   const [open, setOpen] = useState(false);
   const [browsing, setBrowsing] = useState(false);
   const list = useToolQuery('conversations.snippets.list', open || browsing ? {} : null);
+  const [showLoading, setShowLoading] = useState(false);
+  useEffect(() => {
+    if (!open || !list.loading) return;
+    const timer = window.setTimeout(() => setShowLoading(true), 150);
+    return () => {
+      window.clearTimeout(timer);
+      setShowLoading(false);
+    };
+  }, [open, list.loading]);
   const snippets = list.data?.snippets ?? [];
   return (
     <>
-    <Menu open={open} onOpenChange={setOpen}>
+    <Menu modal={false} open={open} onOpenChange={setOpen}>
       <MenuTrigger asChild>
         <Button size="icon-sm" variant="ghost" className={TAP} aria-label={t('conversations.composer.snippets')} data-testid="snippets-open">
           <Icon icon={MessageSquareQuote} size="sm" />
         </Button>
       </MenuTrigger>
-      <MenuContent align="start" className="max-h-80 w-80 overflow-y-auto" onCloseAutoFocus={(e) => e.preventDefault()}>
+      <MenuContent align="start" className={cn('max-h-80 w-80 overflow-y-auto', list.loading && !showLoading && 'invisible')} onCloseAutoFocus={(e) => e.preventDefault()}>
         {list.loading ? <p role="status" className="p-2 text-small text-text-muted">{t('shared.loading')}</p> : null}
         {list.error ? <p className="p-2 text-small text-danger">{list.error.message}</p> : null}
         {list.data && snippets.length === 0 ? <p className="p-2 text-small text-text-muted">{t('conversations.composer.noSnippetsYet')}</p> : null}
@@ -285,6 +308,7 @@ const NOT_SAID: ReadonlySet<string> = new Set(['scheduled', 'cancelled', 'blocke
 
 export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }: { conversation: Conversation; replyTo: Message | null; onReplyDone: () => void; onRepliesWanted?: (wanted: boolean) => void }) {
   const { t, prefs, format } = useApp();
+  const { subAccountId } = useParams({ strict: false });
   const api = useApi();
   const toast = useToast();
   const comment = useConversationChange();
@@ -303,8 +327,9 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
   const [body, setBody] = useState(conversation.draft?.body ?? '');
   const bodyNow = useRef(body);
   bodyNow.current = body;
-  const [subject, setSubject] = useState('');
-  const [from, setFrom] = useState('');
+  const [typedSubject, setSubject] = useState<string | null>(null);
+  const subject = typedSubject ?? replySubject(thread.data?.messages ?? []);
+  const [pickedFrom, setFrom] = useState<string | null>(null);
   const [copies, setCopies] = useState<{ cc: string | null; bcc: string | null }>({ cc: null, bcc: null });
   const [when, setWhen] = useState('');
   const [answering, setAnswering] = useState<Message | null>(null);
@@ -327,6 +352,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
   const area = useRef<HTMLTextAreaElement>(null);
   const merge = useMergeCheck();
   const pendingAt = useRef<string | null>(null);
+  const [gapsHeld, setGapsHeld] = useState(false);
 
   useEffect(() => {
     if (!replyTo) return;
@@ -383,23 +409,36 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
     const timer = setTimeout(() => setCounting(body), 300);
     return () => clearTimeout(timer);
   }, [body]);
-  const counted = useToolQuery('conversations.texts.estimate', mode === 'reply' && channel === 'sms' && account && counting ? { conversationId: conversation.id, channelAccountId: account.id, body: counting } : null).data;
+  const counted = useToolQuery('conversations.texts.estimate', mode === 'reply' && channel === 'sms' && account && counting && counting === body ? { conversationId: conversation.id, channelAccountId: account.id, body: counting } : null).data;
   const rich = mode === 'reply' && channel === EMAIL && !template;
+  const emailFrom = useEmailFrom(thread.data?.messages ?? null, channel === EMAIL);
+  const from = pickedFrom ?? emailFrom.fallback ?? '';
+  const fromSends = emailFrom.choices.find((c) => c.address === from)?.sends === true;
   const [html, setHtml] = useState('');
   const [emailEditor, setEmailEditor] = useState<EmailEditorHandle | null>(null);
+  const waitingForEditor = rich && emailEditor === null;
 
-  const send = async (scheduledAt: string | null, anyway = false) => {
-    if (mode === 'comment') {
-      setBusy(true);
-      const added = await comment('conversations.comments.add', { conversationId: conversation.id, body }, t('conversations.comment.added'));
-      setBusy(false);
-      if (added) setBody('');
-      return;
-    }
-    if (held || uploading) return;
-    setRefusal(null);
+  const sentText = channel === EMAIL ? `${subject}\n${body}` : body;
+  const sending = useRef(false);
+  const htmlNow = useRef(html);
+  htmlNow.current = html;
+  const send = async (scheduledAt: string | null, anyway = false, gapsChecked = anyway) => {
+    if (sending.current || (mode === 'reply' && (held || uploading || waitingForEditor))) return;
+    sending.current = true;
     setBusy(true);
     try {
+      if (mode === 'comment') {
+        const added = await comment('conversations.comments.add', { conversationId: conversation.id, body }, t('conversations.comment.added'));
+        if (added) setBody((now) => now === body ? '' : now);
+        return;
+      }
+      setRefusal(null);
+      if (!gapsChecked && !template && GAP_MARKER.test(sentText)) {
+        pendingAt.current = scheduledAt;
+        setGapsHeld(true);
+        return;
+      }
+      setGapsHeld(false);
       if (!anyway && !template && (await merge.stops({ texts: [body, ...(channel === EMAIL ? [subject] : [])] }))) {
         pendingAt.current = scheduledAt;
         return;
@@ -414,34 +453,36 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
         ...(files.length ? { attachmentIds: files.map((f) => f.id) } : {}),
         ...(channel === EMAIL && subject.trim() ? { subject } : {}),
         ...(rich && html ? { html } : {}),
-        ...(channel === EMAIL && from ? { from } : {}),
+        ...(channel === EMAIL && fromSends ? { from } : {}),
         ...(channel === EMAIL && addresses(copies.cc).length ? { cc: addresses(copies.cc) } : {}),
         ...(channel === EMAIL && addresses(copies.bcc).length ? { bcc: addresses(copies.bcc) } : {}),
         ...(answering ? { reply: 'public', commentId: answering.id } : onPost ? { reply: 'public' } : viaComment ? { reply: 'private', commentId: viaComment.id } : {}),
         ...(scheduledAt ? { scheduledAt } : {}),
       });
-      setBody('');
-      setHtml('');
-      emailEditor?.commands.clearContent();
-      setSubject('');
-      setCopies({ cc: null, bcc: null });
-      setWhen('');
-      setSnippet(null);
-      setTemplate(null);
-      setVariables({});
+      if (bodyNow.current === body && htmlNow.current === html) {
+        setBody('');
+        setHtml('');
+        emailEditor?.commands.clearContent();
+      }
+      setSubject((now) => (now === typedSubject ? null : now));
+      setCopies((now) => now === copies ? { cc: null, bcc: null } : now);
+      setWhen((now) => now === when ? '' : now);
+      setSnippet((now) => now === snippet ? null : now);
+      setTemplate((now) => now === template ? null : now);
+      setVariables((now) => now === variables ? {} : now);
       setFiles((now) => now.filter((f) => !files.includes(f)));
-      setAnswering(null);
+      setAnswering((now) => now === answering ? null : now);
       api.cache.invalidate(...CONVERSATION_READS);
       if (sent.status !== 'blocked') track('message.sent', { channel });
-      if (sent.status !== 'blocked') toast({ message: scheduledAt ? t('conversations.send.scheduled') : t('conversations.send.queued') });
     } catch (error) {
       setRefusal(error instanceof ToolCallError ? error.message : String(error));
     } finally {
+      sending.current = false;
       setBusy(false);
     }
   };
 
-  const ready = !held && (template ? templateVariables(template).every((v) => variables[v]?.trim()) : waWindow?.open !== false && (body.trim() !== '' || files.length > 0));
+  const ready = !waitingForEditor && !held && (template ? templateVariables(template).every((v) => variables[v]?.trim()) : waWindow?.open !== false && (body.trim() !== '' || files.length > 0));
   const onKey = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Escape' && answering && mode === 'reply') {
       event.preventDefault();
@@ -480,7 +521,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
         setFiles((now) => [...now, added]);
       }
     } catch (error) {
-      setRefusal(error instanceof ToolCallError ? error.message : String(error));
+      setRefusal((error instanceof ToolCallError ? error : transportError(true, error)).message);
     } finally {
       setUploads((n) => n - 1);
     }
@@ -529,6 +570,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
         const blobs: PickedFile[] = [];
         for (const media of picked) {
           const response = await fetch(media.url);
+          if (!response.ok) throw new Error(`Media download failed (HTTP ${response.status})`);
           blobs.push({ name: media.name, type: media.contentType, blob: await response.blob() });
         }
         return blobs;
@@ -543,12 +585,8 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
       setSnippet(wasEmpty ? picked : null);
       return;
     }
-    const el = area.current;
-    const at = el ? el.selectionStart : body.length;
-    const next = body ? `${body.slice(0, at)}${picked.body}${body.slice(at)}` : picked.body;
-    setBody(next);
+    insertField(picked.body);
     setSnippet(body ? null : picked);
-    window.requestAnimationFrame(() => el?.focus());
   };
   const insertLink = (link: { name: string | null; url: string }) => {
     if (rich && emailEditor) {
@@ -563,12 +601,10 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
       return;
     }
     const el = area.current;
-    const at = el ? el.selectionStart : body.length;
-    setBody(`${body.slice(0, at)}${field}${body.slice(at)}`);
-    window.requestAnimationFrame(() => {
-      el?.focus();
-      el?.setSelectionRange(at + field.length, at + field.length);
-    });
+    if (!el) return setBody((previous) => previous + field);
+    el.setRangeText(field, el.selectionStart, el.selectionStart, 'end');
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.focus();
   };
 
   const scheduledAt = when ? fromZonedInput(when, prefs.timeZone) : null;
@@ -576,7 +612,20 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
   return (
     <div className="flex shrink-0 flex-col gap-2 bg-surface px-3 pt-1 pb-3 md:px-6" data-testid="composer">
       {refusal ? <Notice tone="danger" data-testid="send-refused" title={t('conversations.send.refused')} description={refusal} /> : null}
-      {merge.unknown ? (
+      {gapsHeld && mode === 'reply' && !template && GAP_MARKER.test(sentText) ? (
+        <UnfilledGaps
+          testId="composer-gaps"
+          onFix={() => {
+            setGapsHeld(false);
+            if (rich) emailEditor?.commands.focus();
+            else area.current?.focus();
+          }}
+          onSendAnyway={() => {
+            setGapsHeld(false);
+            void send(pendingAt.current, false, true);
+          }}
+        />
+      ) : merge.unknown ? (
         <UnknownMergeFields
           fields={merge.unknown}
           goAhead={t('shared.mergeFields.sendAnyway')}
@@ -590,14 +639,9 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
           }}
         />
       ) : null}
-      {mode === 'reply' && account && account.status !== 'healthy' ? (
-        <p className="text-small text-warning" data-testid="account-warning">
-          {t('conversations.composer.accountWarning', { name: account.name, status: t(`conversations.account.${account.status}` as MessageKey) })}
-          {account.statusReason ? ` ${account.statusReason}` : ''}
-        </p>
-      ) : null}
+      {mode === 'reply' && account && account.status !== 'healthy' ? <ReconnectLine account={account} subAccountId={subAccountId} /> : null}
       {mode === 'reply' ? <ConsentWarning contactId={conversation.contactId} channel={channel} /> : null}
-      {mode === 'reply' ? <WalletSendNotice sends={[{ channel, from, byUser: true }]} /> : null}
+      {mode === 'reply' ? <WalletSendNotice sends={[{ channel, ...(fromSends ? { from } : {}), byUser: true }]} /> : null}
       <div
         className={cn('flex flex-col rounded-lg border border-border transition-colors focus-within:border-border-strong', mode === 'comment' ? 'bg-warning-soft' : 'bg-surface', mode === 'reply' && dragging > 0 && 'border-accent bg-accent-soft shadow-focus focus-within:border-accent')}
         onPasteCapture={onPaste}
@@ -663,11 +707,15 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
                 <SelectContent>
                   {onChannel.map((a) => (
                     <SelectItem key={a.id} value={a.id}>
-                      {a.status === 'healthy' ? accountName(a) : t('conversations.composer.fromAccountStatus', { name: accountName(a), status: t(`conversations.account.${a.status}` as MessageKey) })}
+                      {a.status === 'healthy' ? accountName(a) : t('conversations.composer.fromAccountStatus', { name: accountName(a), status: t(`connections.state.${channelConnection(a.status)}` as MessageKey) })}
                     </SelectItem>
                   ))}
                 </SelectContent>
               </Select>
+            ) : account && channel !== EMAIL ? (
+              <span className="min-w-0 truncate px-2 text-control-sm text-text-muted max-sm:flex-1 max-sm:basis-0" title={t('conversations.composer.from')} data-testid="reply-from-fixed">
+                {accountName(account)}
+              </span>
             ) : null}
             {picksChannel ? null : (
               <span className="ms-auto inline-flex items-center pe-1 text-text-muted" title={t(channelText(channel))} data-testid="reply-on" data-channel={channel}>
@@ -676,9 +724,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
               </span>
             )}
           </>
-        ) : (
-          <span className="text-small text-text-secondary">{t('conversations.composer.commentHint')}</span>
-        )}
+        ) : null}
       </div>
       {mode === 'reply' && answering ? (
         <div className="flex min-w-0 items-center gap-2 border-b border-border py-1.5 ps-3 pe-2" data-testid="reply-to">
@@ -717,12 +763,13 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
         <>
           <div className="flex items-center gap-2 border-b border-border px-3 py-1">
             <span className="w-10 shrink-0 text-small text-text-muted">{t('conversations.composer.emailFrom')}</span>
-            <SenderSelect
-              value={from}
+            <EmailFromSelect
+              value={from || null}
+              choices={emailFrom.choices}
+              loading={emailFrom.loading}
               onChange={setFrom}
               label={t('conversations.composer.emailFrom')}
-              defaultLabel={t('conversations.composer.defaultSender')}
-              className="h-control-sm w-auto max-w-80 min-w-0 border-0 bg-transparent px-1 text-control-sm shadow-none pointer-coarse:h-control"
+              className="h-control-sm w-auto max-w-80 min-w-0 border-0 bg-transparent px-1 text-control-sm shadow-none disabled:opacity-100 pointer-coarse:h-control"
             />
             <span className="ms-auto flex gap-1">
               {(['cc', 'bcc'] as const).map((line) =>
@@ -795,6 +842,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
       ) : null}
       {rich ? (
         <EmailEditor
+          toolbar={{ position: 'bottom', className: cn('border-t border-border px-2 py-1', !tools && 'max-md:pointer-coarse:hidden') }}
           initialText={body}
           label={t('conversations.composer.replyLabel')}
           placeholder={placeholder}
@@ -820,8 +868,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
       />
       )}
       <MediaPicker open={picking} onOpenChange={setPicking} onPick={fromMedia} multiple />
-      {rich && emailEditor ? <EmailToolbar editor={emailEditor} className={cn('border-t border-border px-2 py-1', !tools && 'max-md:pointer-coarse:hidden')} /> : null}
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-2 py-1.5">
+      <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-2 py-1.5" inert={waitingForEditor}>
         {mode === 'reply' ? (
           <div className={cn('me-auto flex min-w-0 flex-wrap items-center gap-0.5', !tools && 'max-md:pointer-coarse:flex-1 max-md:pointer-coarse:flex-nowrap')}>
             <Button
@@ -943,7 +990,7 @@ export function Composer({ conversation, replyTo, onReplyDone, onRepliesWanted }
                 {t('conversations.schedule.when', { zone: prefs.timeZone })}
                 <Input type="datetime-local" value={when} onChange={(e) => setWhen(e.target.value)} data-testid="schedule-at" />
               </label>
-              <Button variant="primary" size="sm" className={TAP_H} disabled={!scheduledAt || busy || held} onClick={() => void send(scheduledAt)} data-testid="schedule-send">
+              <Button variant="primary" size="sm" className={TAP_H} disabled={!scheduledAt || busy || held || waitingForEditor} onClick={() => void send(scheduledAt)} data-testid="schedule-send">
                 {t('conversations.schedule.send')}
               </Button>
             </PopoverContent>

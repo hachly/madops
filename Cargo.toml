@@ -1,0 +1,98 @@
+# Copyright (c) 2026 Hachly Limited and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms: see LICENSE-EXCEPTION.md and NOTICE
+
+[workspace]
+members = [
+  "packages/shared/native",
+  "apps/server",
+  "crates/*",
+  "crates/base/core",
+  "crates/base/schema",
+  "crates/base/shared",
+  "crates/base/roles",
+  "crates/base/identity",
+  "crates/base/record",
+  "crates/base/seams",
+  "crates/base/kit",
+  "crates/base/runtime",
+  "crates/base/front",
+]
+default-members = ["packages/shared/native"]
+resolver = "3"
+
+[workspace.dependencies]
+mimalloc = "=0.1.52"
+chrono = { version = "=0.4.46", default-features = false, features = ["clock", "serde"] }
+form_urlencoded = "=1.2.3"
+unicode-normalization = "=0.1.25"
+indexmap = "=2.15.0"
+icu_collator = "=2.4.1"
+sha1 = "=0.10.7"
+md-5 = "=0.11.0"
+mail-parser = { version = "=1.0.6", features = ["full_encoding"] }
+lopdf = { version = "=0.48.0", default-features = false }
+rsa = { version = "=0.9.10", features = ["sha1", "sha2"] }
+x509-parser = "=0.18.1"
+ed25519-dalek = "=2.2.0"
+url = "=2.5.9"
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
+axum = { version = "=0.8.9", features = ["ws"] }
+serde = { version = "=1.0.230", features = ["derive"] }
+uuid = { version = "=1.29.3", features = ["v4", "v7", "serde"] }
+deadpool-postgres = "=0.14.2"
+tokio-postgres = { version = "=0.7.19", features = ["with-serde_json-1", "with-uuid-1", "with-chrono-0_4"] }
+time = { version = "=0.3.55", features = ["formatting", "parsing", "macros"] }
+jsonwebtoken = { version = "=10.4.0", default-features = false, features = ["rust_crypto"] }
+aes-gcm = "=0.10.3"
+base64 = "=0.23.1"
+sha2 = "=0.11.3"
+tower = { version = "=0.5.3", features = ["util"] }
+serde_json = { version = "=1.0.157", features = ["float_roundtrip", "preserve_order"] }
+brotli = "=9.1.5"
+cw-zlib = "=0.3.0"
+flate2 = "=1.1.11"
+napi = { version = "=3.17.0", default-features = false, features = ["napi9", "dyn-symbols"] }
+napi-derive = { version = "=3.8.0", default-features = false }
+napi-build = "=2.7.0"
+http-body-util = "=0.1.5"
+hyper = { version = "=1.13.1", features = ["http1", "server"] }
+hyper-util = { version = "=0.1.22", features = ["tokio"] }
+tokio = { version = "=1.54.2", features = ["fs", "macros", "net", "rt", "rt-multi-thread", "sync", "time", "process", "signal"] }
+async-trait = "=0.1.92"
+futures = "=0.3.34"
+regex = "=1.13.2"
+fancy-regex = "=0.21.0"
+hmac = "=0.13.0"
+image = { version = "=0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
+rand = "=0.10.5"
+reqwest = { version = "=0.12.28", default-features = false, features = ["rustls-tls", "json"] }
+rustls = { version = "=0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "=0.26.6", default-features = false, features = ["ring", "tls12"] }
+webpki-roots = "=1.0.12"
+oxc_allocator = "=0.163.0"
+oxc_ast = "=0.163.0"
+oxc_parser = "=0.163.0"
+oxc_semantic = "=0.163.0"
+oxc_span = "=0.163.0"
+phonenumber = "=0.3.10"
+bytes = "=1.12.2"
+fallible-iterator = "=0.2.0"
+postgres-protocol = "=0.6.13"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = "symbols"
+
+[profile.server]
+inherits = "release"
+opt-level = 3
+lto = false
+codegen-units = 16
+strip = "none"

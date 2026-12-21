@@ -8,6 +8,7 @@ import { useEffect, useId, useState } from 'react';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import { useApp } from '../../../app-context.tsx';
 import { caretAfter, MergeFieldPicker, textBox, withMergeFieldAt } from '../../../shared/merge-fields.tsx';
+import { useWalletPassChoices } from '../../../shared/wallet-passes.ts';
 import { changeQuestion, filled, useConfirm } from '../confirm.tsx';
 import { Choice, Field, fromLines, lines, obj, str, SwitchRow, TextField, type FormProps } from './fields.tsx';
 
@@ -80,7 +81,7 @@ function Credential({ value, onChange, readOnly }: { value: string; onChange: (i
   const label = t('automation.panel.webhook.credential');
   const now = Date.now();
   return (
-    <Field label={label} hint={t('automation.panel.webhook.credentialHint')}>
+    <Field label={label}>
       {(id) => (
         <Select value={value || NO_CREDENTIAL} disabled={readOnly} onValueChange={(v) => onChange(v === NO_CREDENTIAL ? undefined : v)}>
           <SelectTrigger id={id} aria-label={label} data-testid="webhook-credential">
@@ -108,10 +109,10 @@ export function WebhookForm({ step, set, readOnly }: FormProps) {
   return (
     <>
       <Choice label={t('automation.panel.method')} value={method} options={METHODS} disabled={readOnly} words={(m) => m} onChange={(m) => set({ method: m, ...(m === 'GET' ? { body: undefined } : {}) }, false)} />
-      <TextField label={t('automation.panel.url')} value={str(step['url'])} type="url" hint={t('automation.panel.webhook.urlHint')} readOnly={readOnly} onChange={(url, soon) => set({ url }, soon)} />
+      <TextField label={t('automation.panel.url')} value={str(step['url'])} type="url" readOnly={readOnly} onChange={(url, soon) => set({ url }, soon)} />
       <Headers value={obj(step['headers']) as Record<string, string>} readOnly={readOnly} onChange={(headers, soon) => set({ headers }, soon)} />
       {method !== 'GET' ? (
-        <Field label={t('automation.panel.webhook.body')} hint={t('automation.panel.webhook.bodyHint')}>
+        <Field label={t('automation.panel.webhook.body')}>
           {(id) => (
             <>
               <Textarea
@@ -173,7 +174,7 @@ export function CodeForm({ step, set, readOnly }: FormProps) {
 
 export function ToolForm({ step, definition, set, readOnly }: FormProps) {
   const { t, format } = useApp();
-  const tools = useToolQuery('workflows.tools.list', {}).data?.tools ?? [];
+  const tools = useWalletPassChoices(useToolQuery('workflows.tools.list', {}).data?.tools ?? []);
   const name = str(step['tool']);
   const confirm = useConfirm();
   const choose = async (tool: string) => {

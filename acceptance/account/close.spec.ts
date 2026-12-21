@@ -56,8 +56,8 @@ export default {
     await wallet.waitFor({ state: 'visible', timeout: 10_000 });
     expect.ok(await exportOffer.isVisible(), 'the screen offers the data export');
     expect.ok(await dialog.getByTestId('close-export-start').isVisible(), 'with a button to start it');
-    const said = (await wallet.innerText()).replace(/\s+/g, ' ');
-    expect.ok(/not refunded/i.test(said), `and says the Wallet balance will not be refunded: '${said}'`);
+    const said = (await dialog.innerText()).replace(/\s+/g, ' ');
+    expect.ok(/not refunded/i.test(said) && /holds/.test(await wallet.innerText()), `and says the Wallet balance will not be refunded: '${said}'`);
     const [offerTop, walletTop, submitTop] = [await topOf(exportOffer), await topOf(wallet), await topOf(submit)];
     expect.ok(offerTop < submitTop && walletTop < submitTop, `both come before the confirm button (export ${offerTop}, Wallet ${walletTop}, confirm ${submitTop})`);
     expect.ok(await submit.isDisabled(), 'and the confirm button waits for the name to be typed');

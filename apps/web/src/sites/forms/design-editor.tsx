@@ -113,12 +113,9 @@ export function DesignEditor({ form }: { form: Form }) {
 
   return (
     <section className="flex flex-col gap-4" data-testid="form-design" aria-labelledby="form-design-title">
-      <div className="flex flex-col gap-0.5">
-        <h2 id="form-design-title" className="text-title-sm text-text">
-          {t('sites.design.title')}
-        </h2>
-        <p className="text-body text-text-muted">{t('sites.design.description')}</p>
-      </div>
+      <h2 id="form-design-title" className="text-title-sm text-text">
+        {t('sites.design.title')}
+      </h2>
       {error ? <Notice tone="danger" title={t('sites.form.notSaved')} description={error.message} /> : null}
       <DesignGallery
         busy={busy}
@@ -133,7 +130,6 @@ export function DesignEditor({ form }: { form: Form }) {
       {openAssistant ? (
         <Card title={t('sites.design.askAi')}>
           <div className="flex flex-col gap-2 p-3">
-            <p className="text-body text-text-secondary">{t('sites.design.askDescription')}</p>
             <div className="flex flex-wrap gap-1.5">
               {(['sites.design.idea.calm', 'sites.design.idea.site', 'sites.design.idea.bold'] as const).map((idea) => (
                 <Button key={idea} size="sm" variant="secondary" onClick={() => ask(idea)} data-testid="design-ask-idea">
@@ -145,7 +141,7 @@ export function DesignEditor({ form }: { form: Form }) {
           </div>
         </Card>
       ) : null}
-      <Card title={t('sites.design.layout')}>
+      <Card>
         <div className="flex flex-col gap-1 p-3">
           <FieldRow label={t('sites.design.layout')} htmlFor="design-layout">
             <Select value={layout} onValueChange={setLayout}>
@@ -166,7 +162,7 @@ export function DesignEditor({ form }: { form: Form }) {
           </FieldRow>
           {showTitle ? (
             <FieldRow label={t('sites.design.heading')} htmlFor="design-title" error={fieldError('title')}>
-              <Input id="design-title" value={title} maxLength={200} placeholder={t('sites.design.headingHint')} onChange={(e) => setTitle(e.target.value)} data-testid="design-heading" />
+              <Input id="design-title" value={title} maxLength={200} placeholder={form.name} onChange={(e) => setTitle(e.target.value)} data-testid="design-heading" />
             </FieldRow>
           ) : null}
           <FieldRow label={t('sites.design.intro')} htmlFor="design-intro" error={fieldError('intro')}>
@@ -283,7 +279,6 @@ export function DesignEditor({ form }: { form: Form }) {
           ))}
         </div>
       </Card>
-      <p className="text-small text-text-muted">{t('sites.design.more')}</p>
       <div className="flex flex-wrap justify-end gap-2">
         {form.design ? (
           <Button variant="ghost" disabled={busy} onClick={() => void save(null)} data-testid="design-reset">
@@ -358,7 +353,6 @@ export function FormPreview({ form }: { form: Form }) {
         className={phone ? 'h-160 w-full max-w-sm self-center rounded-lg border border-border bg-surface' : 'h-160 w-full rounded-lg border border-border bg-surface'}
         data-testid="form-preview-frame"
       />
-      <p className="text-small text-text-muted">{t('sites.preview.note')}</p>
     </section>
   );
 }

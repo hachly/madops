@@ -182,14 +182,3 @@ export function parseNotice(payload: string): Notice | null {
     ref: type === 'sent' ? str(body['ref']) : null,
   };
 }
-
-export function parseMailboxNotice(payload: string): { id: string } | null {
-  let body: Json | null;
-  try {
-    body = obj(JSON.parse(payload));
-  } catch {
-    return null;
-  }
-  const id = str(body?.['id']);
-  return body && id && str(body['type']) === 'mailbox.changed' ? { id } : null;
-}

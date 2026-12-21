@@ -3,22 +3,19 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync } from 'node:fs';
-import { brandLinkHost } from '@mados/brands';
-import { GMAIL_SEND_NETWORK, MAILBOX_SEND_SEAM, SENDING_SEAM, SES_EVENTS_PATH, createEmail, createSes, emailRecipientLinks, relayMailboxes, relaySending, signLink, startMailboxSync, type EmailZones, type MailboxService } from '@mados/email';
-import { createSignIn } from '@mados/networks';
+import { GMAIL_SEND_NETWORK, MAILBOX_SEND_SEAM, SENDING_SEAM, relaySending, signLink, type MailboxService } from '@mados/email';
 import { handleOf, relaySignIn } from '@mados/relay';
 import { relaySendProvider, sendSeam, sendThrough, servedSendProvider, type SendProvider } from '@mados/engine';
 import { createMailSync } from '@mados/mail-sync';
 import { defineHarnessModule, type ExampleFill, type ObjectMakerContext } from './define.ts';
-import { NEUTRAL_DOMAIN } from './brands.ts';
+import { moduleTools } from '../rust-tools.ts';
+import { bridged, bridgeMethods, type BridgeHandler } from '../rust-server.ts';
 import { signInConfirmation } from '../seed.ts';
 
 let made = Math.floor(Math.random() * 1_000_000);
 
 const PUSH = 'https://mail-sync.mados.test/push';
 
-const SES_ZONES: EmailZones = { zone: 'mail.example.net', neutralDomain: 'send.mail.example.net', neutralReplyDomain: 'reply.mail.example.net', spfInclude: 'spf.mail.example.net', linkOrigin: 'https://links.mail.example.net' };
 
 const idOf = (data: Record<string, unknown>, field = 'id'): string => {
   const value = data[field];
@@ -54,13 +51,10 @@ async function email(context: ObjectMakerContext): Promise<string> {
 export default defineHarnessModule({
   name: 'email',
   after: ['contacts'],
-  async compose({ pools, sideDb, fakes, now, onError, options, harness }) {
+  async compose({ pools, sideDb, fakes, now, onError, options, harness, rust }) {
     const providers = fakes.mailProviders;
     providers.google.pushTo(`${PUSH}/gmail`);
-    const sync = createMailSync({
-      system: pools.migrator,
-      db: sideDb,
-      fetch: (request) => providers.fetch(request),
+    const config = {
       google: {
         clientId: providers.google.clientId,
         clientSecret: providers.google.clientSecret,
@@ -74,38 +68,64 @@ export default defineHarnessModule({
         notificationUrl: `${PUSH}/graph`,
         lifecycleUrl: `${PUSH}/graph/lifecycle`,
       },
-      noticeKey: randomBytes(32).toString('base64url'),
+      reconcileEveryMs: 2_000,
+      imap: { tlsLoopback: { ca: await fakes.imap.ca(), directPorts: await fakes.imap.directPorts() } },
+    };
+    let noticeKey = randomBytes(32).toString('base64url');
+    let native = false;
+    const sync = createMailSync({
+      system: pools.migrator,
+      db: sideDb,
+      fetch: (request) => providers.fetch(request),
+      ...config,
+      get noticeKey() { return noticeKey; },
       notify: async (body) => {
         await fakes.webhook(sync.name, () => ({ body, headers: { 'content-type': 'application/json' } }));
       },
       now,
-      reconcileEveryMs: 2_000,
-      imap: { tlsLoopback: { ca: await fakes.imap.ca(), directPorts: await fakes.imap.directPorts() } },
       onError: (error) => onError('mail-sync', error),
     });
-    providers.bindReceiver((request) => sync.receive(request));
+    providers.bindReceiver(async (request) => {
+      const url = new URL(request.url);
+      if ((!native && !url.pathname.endsWith('/graph') && !url.searchParams.has('validationToken'))) return sync.receive(request);
+      const headers: [string, string][] = [];
+      request.headers.forEach((value, name) => headers.push([name, value]));
+      const answer = await rust.server().hook('email', 'push', {
+        url: request.url, method: request.method, headers, body: Buffer.from(await request.arrayBuffer()).toString('base64'),
+      }) as { status: number; headers: [string, string][]; body: string };
+      return new Response([204, 205, 304].includes(answer.status) ? null : Buffer.from(answer.body, 'base64'), { headers: answer.headers, status: answer.status });
+    });
 
     const imap = fakes.mailboxService;
     const ours = (ref: string) => ref.startsWith('cred_ms_');
     const held = fakes.mailbox.connections;
+    function connected(provider: 'gmail' | 'outlook' | 'imap', signed: { credentialRef: string; address: string }) {
+      held.push({ credentialRef: signed.credentialRef, provider, address: signed.address, status: 'connected' });
+    }
+    function revoked(ref: string) {
+      for (const c of held) if (c.credentialRef === ref && c.status === 'connected') c.status = 'revoked';
+    }
+    function released(ref: string) {
+      for (const c of held) if (c.credentialRef === ref) c.status = 'released';
+    }
     const mailboxes: MailboxService = {
       name: sync.name,
       async signIn(provider, credentials, place) {
         const signed = await sync.signIn(provider, credentials, place);
-        if (signed.ok) held.push({ credentialRef: signed.credentialRef, provider, address: signed.address, status: 'connected' });
+        if (signed.ok) connected(provider, signed);
         return signed;
       },
       signingSecret: (ref) => (ours(ref) ? sync.signingSecret(ref) : imap.signingSecret(ref)),
       changes: async (ref, cursor) => {
         if (!ours(ref)) return imap.changes(ref, cursor);
         const changed = await sync.changes(ref, cursor);
-        if (!changed.ok && changed.reason === 'revoked') for (const c of held) if (c.credentialRef === ref && c.status === 'connected') c.status = 'revoked';
+        if (!changed.ok && changed.reason === 'revoked') revoked(ref);
         return changed;
       },
       async release(ref) {
         if (!ours(ref)) return imap.release(ref);
         await sync.release(ref);
-        for (const c of held) if (c.credentialRef === ref) c.status = 'released';
+        released(ref);
       },
       async reconcile() {
         await sync.reconcile();
@@ -114,8 +134,6 @@ export default defineHarnessModule({
       backlog: (ref) => (ours(ref) ? sync.backlog(ref) : 0),
     };
     const mailboxHookBase = new URL('https://hooks.harness.example');
-    const mailboxCallbackPath = '/mailboxes/callback';
-    const mailboxSignIn = createSignIn({ key: randomBytes(32), hookBase: mailboxHookBase.origin, now, purpose: 'mailbox', path: mailboxCallbackPath, confirmation: signInConfirmation(pools.migrator) });
     const viaRelay = options.relay?.mailboxes === true;
     const asked = relaySignIn(fakes.relay.connector);
     if (viaRelay) {
@@ -141,35 +159,23 @@ export default defineHarnessModule({
     }
     const throughRelay = relaySendProvider(fakes.relay.connector, 'mailbox', MAILBOX_SEND_SEAM.handles);
     const fakeSend = fakes.sendProviders()['mailbox'];
+    const fallbackLookup = (ref: string) => (viaRelay ? throughRelay : fakeSend)?.lookup(ref) ?? Promise.resolve(false);
+    const lookup: SendProvider['lookup'] = async (ref, options) => {
+      const found = await sync.lookup(ref, options);
+      return found === false ? fallbackLookup(ref) : found;
+    };
     const mailboxSend: SendProvider = viaRelay
       ? sendThrough([sync, throughRelay], {
           send: (request, sendOptions) => {
             const handle = handleOf(request.account);
             return handle === null ? sync.send(request, sendOptions) : throughRelay.send({ ...request, account: handle }, sendOptions);
           },
-          async lookup(ref, lookupOptions) {
-            const found = await sync.lookup(ref, lookupOptions);
-            return found === false ? throughRelay.lookup(ref) : found;
-          },
+          lookup,
         })
       : sendThrough([sync], {
-      send: (request, options) => (request.account !== undefined && ours(request.account) ? sync.send(request, options) : (fakeSend?.send(request, options) ?? Promise.resolve({ status: 'refused', reason: 'No IMAP sending here.' }))),
-      async lookup(ref, lookupOptions) {
-        const found = await sync.lookup(ref, lookupOptions);
-        return found === false && fakeSend ? fakeSend.lookup(ref) : found;
-      },
+          send: (request, options) => (request.account !== undefined && ours(request.account) ? sync.send(request, options) : (fakeSend?.send(request, options) ?? Promise.resolve({ status: 'refused', reason: 'No IMAP sending here.' }))),
+          lookup,
         });
-    const offered: MailboxService = relayMailboxes({
-      own: { ...mailboxes, authorizeUrl: (provider, input) => sync.authorizeUrl(provider, input), oauthClientId: (provider) => sync.oauthClientId(provider), oauthAppName: (provider) => sync.oauthAppName(provider) },
-      through: () => viaRelay,
-      state: (place, origin, userId, provider = 'gmail') => mailboxSignIn.state({ ...place, startedBy: userId ?? null }, provider, origin, userId),
-      checkState: (state, place, userId, provider = 'gmail') => mailboxSignIn.check(state, place, provider, userId),
-      redirectUri: mailboxSignIn.redirectUri('gmail'),
-      redirectUriOf: (provider) => mailboxSignIn.redirectUri(provider),
-      start: (input) => asked.start(input),
-      finish: (code, state) => asked.finish({ code, state }),
-      disconnect: (handle) => asked.disconnect({ handle }),
-    });
 
     const sesSend = options.relay?.email && !options.ses ? fakes.sendProviders()['email'] : undefined;
     if (sesSend) {
@@ -178,26 +184,13 @@ export default defineHarnessModule({
       fakes.relay.events(fakes.ses.name);
     }
     const aws = fakes.aws;
-    const ses = options.ses
-      ? createSes({
-          settings: aws.settings,
-          system: pools.migrator,
-          zones: SES_ZONES,
-          hookBase: aws.hookBase,
-          noticeKey: randomBytes(32),
-          notify: async (body) => {
-            const answered = await fakes.webhook(fakes.ses.name, () => ({ body, headers: { 'content-type': 'application/json' } }));
-            const notice = JSON.parse(body) as { connection: string; payload: string };
-            aws.notices.push({ connection: notice.connection, payload: notice.payload, status: answered.status, answer: answered.body ?? '' });
-            return new Response([204, 205, 304].includes(answered.status) ? null : (answered.body ?? null), { status: answered.status });
-          },
-          now,
-          transport: aws.transport,
-          onError: (error) => aws.refused.push(error instanceof Error ? error.message : String(error)),
-        })
-      : null;
-    if (ses) aws.bindEndpoint((url, init) => harness().fetch(url, init));
-    const hookHost = new URL(aws.hookBase).host;
+    const notify = async (body: string) => {
+      const answered = await fakes.webhook(fakes.ses.name, () => ({ body, headers: { 'content-type': 'application/json' } }));
+      const notice = JSON.parse(body) as { connection: string; payload: string };
+      aws.notices.push({ connection: notice.connection, payload: notice.payload, status: answered.status, answer: answered.body ?? '' });
+      return new Response([204, 205, 304].includes(answered.status) ? null : (answered.body ?? null), { status: answered.status });
+    };
+    if (options.ses) aws.bindEndpoint((url, init) => harness().fetch(url, init));
     const linkKey = randomBytes(32).toString('base64url');
     const recipientToken = (purpose: 'unsubscribe' | 'preferences', subAccountId: string | null): string =>
       signLink(linkKey, { purpose, accountId: harness().world.account('Harbor').id, subAccountId: subAccountId ?? harness().world.subAccount('Acme').id, address: `reader${++made}@example.com`, emailId: null, at: now() });
@@ -212,40 +205,67 @@ export default defineHarnessModule({
         return { provider: 'gmail', credentials: { code: given.gmail.consent(`owner${++made}@harbor.example`), state: new URL(url).searchParams.get('state') ?? '' } };
       },
     };
-    const module = createEmail({
-      pools,
-      linkKey,
-      linkHost: brandLinkHost({ migrator: pools.migrator, neutralDomain: NEUTRAL_DOMAIN }),
-      now,
-      dns: fakes.dns,
-      mailboxes: offered,
-      validation: fakes.validation,
-      sending: ses ? ses.sending : sesSend ? relaySending(fakes.relay.connector, { name: fakes.ses.name, signingSecret: (ref) => fakes.ses.signingSecret(ref), domain: false }) : fakes.ses,
-      rawStore: fakes.email.rawStore,
-      consent: existsSync(new URL('./consent.ts', import.meta.url)),
-    });
-    const worker = () => startMailboxSync(mailboxes, { everyMs: 1_000, onError: (error) => onError('email mailbox sync', error) });
-    let running = worker();
+    const sending = sesSend ? relaySending(fakes.relay.connector, { name: fakes.ses.name, signingSecret: (ref) => fakes.ses.signingSecret(ref), domain: false }) : fakes.ses;
+    const add = (route: string, handler: BridgeHandler) => rust.bridge(route, handler);
+    add('fakes/email/linkKey', bridged(() => linkKey));
+    bridgeMethods(add, 'fakes/email/dns', fakes.dns, ['lookup']);
+    bridgeMethods(add, 'fakes/email/validation', fakes.validation, ['check']);
+    bridgeMethods(add, 'fakes/email/rawStore', fakes.email.rawStore, ['put']);
+    add('fakes/email/aws/config', bridged(() => (options.ses ? { settings: aws.settings, hookBase: aws.hookBase } : null)));
+    if (options.ses) {
+      add('fakes/email/aws/report', bridged((error) => aws.refused.push(String(error))));
+      add('fakes/email/aws/notify', bridged(async (body) => (await notify(String(body))).status));
+      add('fakes/email/aws/send', bridged((input) => {
+        const { body, mayWrite, ...call } = input as Omit<Parameters<typeof aws.transport>[0], 'body' | 'mayWrite'> & { body: string; mayWrite: boolean | null };
+        return aws.transport({ ...call, body: Buffer.from(body, 'base64'), ...(mayWrite === null ? {} : { mayWrite: () => mayWrite }) });
+      }));
+    }
+    const given = sending as { name: string; from?: string; domain?: unknown };
+    add('fakes/email/sending/describe', bridged(() => ({ name: given.name, from: given.from ?? null, domain: typeof given.domain === 'function' })));
+    bridgeMethods(add, 'fakes/email/sending', sending, ['signingSecret', 'domain']);
+    add('fakes/mail-sync/config', bridged(() => {
+      native = true;
+      return config;
+    }));
+    add('fakes/mail-sync/fetch', bridged(async (input) => {
+      const { url, method, headers, body } = input as { url: string; method: string; headers: [string, string][]; body: string | null };
+      const response = await providers.fetch(new Request(url, { method, headers, body: body === null ? null : Buffer.from(body, 'base64') }));
+      const pairs: [string, string][] = [];
+      response.headers.forEach((value, name) => pairs.push([name, value]));
+      return { status: response.status, headers: pairs, body: Buffer.from(await response.arrayBuffer()).toString('base64') };
+    }));
+    const confirmation = signInConfirmation(pools.migrator);
+    add('fakes/email/mailboxes/describe', bridged((key) => {
+      noticeKey = String(key);
+      return { hookBase: mailboxHookBase.origin, viaRelay };
+    }));
+    add('fakes/email/mailboxes/confirmation', bridged((ask) => confirmation(ask as Parameters<typeof confirmation>[0])));
+    add('fakes/email/mailboxes/bound', bridged(() => native));
+    add('fakes/email/mailboxes/fallbackLookup', bridged((ref) => fallbackLookup(String(ref))));
+    add('fakes/email/mailboxes/authorize', bridged((provider, input) => {
+      const name = provider as 'gmail' | 'outlook';
+      const url = sync.authorizeUrl(name, input as Parameters<typeof sync.authorizeUrl>[1]);
+      return url === null ? null : { url, sendOnly: false, clientId: sync.oauthClientId(name), appName: sync.oauthAppName(name) };
+    }));
+    bridgeMethods(add, 'fakes/email/mailboxRelay', asked, ['networks', 'start', 'finish', 'status', 'disconnect']);
+    bridgeMethods(add, 'fakes/email/mailboxes', { connected, revoked, released, reconcileImap: () => imap.reconcile() }, ['connected', 'revoked', 'released', 'reconcileImap']);
+    bridgeMethods(add, 'fakes/email/mailboxes', mailboxes, ['signIn', 'release', 'signingSecret', 'changes', 'reconcile', 'backlog']);
+    add('fakes/platformMail/send', bridged((mail) => fakes.email.send(mail as Parameters<typeof fakes.email.send>[0])));
+    const emailSend = sesSend ? relaySendProvider(fakes.relay.connector, 'email') : undefined;
+    rust.bridge(
+      'fakes/email/restart',
+      bridged(async () => {
+        await sync.stop();
+      }),
+    );
     return {
-      tools: module.tools,
-      undoTargets: module.undoTargets,
+      tools: moduleTools('email'),
       async close() {
-        await running.stop();
         await sync.stop();
         providers.bindReceiver(null);
       },
-      async restart() {
-        await running.stop();
-        await sync.stop();
-        running = worker();
-      },
       webhooks: { [fakes.ses.name]: 'email.events.receive', [sync.name]: 'email.events.receive' },
-      recipientLinks: (api: (request: Request) => Promise<Response>) => emailRecipientLinks(api),
-      sendProviders: { mailbox: mailboxSend, ...(ses ? { email: ses.provider } : sesSend ? { email: relaySendProvider(fakes.relay.connector, 'email') } : {}) },
-      routes: [
-        { path: `${mailboxCallbackPath}/:network`, method: 'GET', host: (host) => host === mailboxHookBase.host, fetch: (request) => mailboxSignIn.callback(request) },
-        ...(ses ? [{ path: SES_EVENTS_PATH, method: 'POST' as const, host: (host: string) => host === hookHost, fetch: (request: Request) => ses.receive(request) }] : []),
-      ],
+      sendProviders: { mailbox: mailboxSend, ...(emailSend ? { email: emailSend } : {}) },
       exampleFills,
       makers: {
         'email-suppressions:suppression': async ({ subAccountId }) => {

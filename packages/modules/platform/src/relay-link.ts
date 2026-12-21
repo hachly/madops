@@ -5,8 +5,6 @@
 import { openSealedSecret } from '@mados/db';
 import { FILES_SEAM, INSTALL_SEAM, RelayRefusal, relayConnector, relaySignIn, type RelayFilesPort, type RelayInstallPort, type RelaySignInPort, type RelayStanding, type TakenEvents } from '@mados/relay';
 import type { Pool } from 'pg';
-
-export const RELAY_BACKUP = 'relay-backup';
 export const RELAY_CONNECTION = 'relay-connection';
 export const RELAY_KEY_PURPOSE = 'platform.relay-key';
 export const RELAY_OWN_PAYMENTS = 'relay-own-payments';

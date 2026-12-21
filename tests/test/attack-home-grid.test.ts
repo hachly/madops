@@ -517,7 +517,7 @@ describe('Roles on Home', () => {
         grid: await p.getByTestId('dashboard-grid').count(),
         picker: await p.getByTestId('dashboard-select').count(),
         alerts: await p.locator('[data-slot="notice"][role="alert"]').count(),
-        readError: (await p.getByTestId('read-no-access').count()) + (await p.getByText('These settings did not load.').count()),
+        readError: (await p.getByTestId('read-no-access').count()) + (await p.getByText("Settings didn't load").count()),
         reportingAnswered: reporting.filter((r) => r.startsWith('2')),
       }).toEqual({ bookings: 1, conversations: 1, tasks: 1, grid: 0, picker: 0, alerts: 0, readError: 0, reportingAnswered: [] });
     });

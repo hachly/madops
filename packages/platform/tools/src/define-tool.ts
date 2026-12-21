@@ -4,7 +4,6 @@
 
 import type { BusinessEventInput, ChangeLine } from '@mados/outbox';
 import type { ClientBase } from 'pg';
-import { isInternalAgent } from '@mados/shared';
 import type * as z from 'zod';
 import type { AttemptLimit, Attempts } from './attempts.ts';
 import type { ToolErrorBody } from './errors.ts';
@@ -57,20 +56,6 @@ export interface CostEstimate {
 }
 
 export type GuidePrice = (item: string, units: number) => number;
-
-export function estimateAt(price: GuidePrice | undefined, asks: readonly (readonly [item: string, units: number])[], guide: CostEstimate): CostEstimate {
-  if (price === undefined) return guide;
-  try {
-    return { ...guide, amountMicros: asks.reduce((n, [item, units]) => n + price(item, units), 0) };
-  } catch {
-    return guide;
-  }
-}
-
-export const atAccountPrice =
-  (asks: readonly (readonly [item: string, units: number])[], guide: CostEstimate) =>
-  (_input: unknown, price?: GuidePrice): CostEstimate =>
-    estimateAt(price, asks, guide);
 
 export interface ReserveRequest {
   item: string;
@@ -292,19 +277,6 @@ export class NeedsPerson extends Error {
   }
 }
 
-export function notByAPerson(context: Pick<ToolContext, 'tenant' | 'throughCode' | 'grantId'>): boolean {
-  return isInternalAgent(context.tenant.principal.kind) || context.throughCode !== undefined || context.grantId !== undefined;
-}
-
-export class CostKnown extends Error {
-  readonly cost: CostEstimate;
-  constructor(cost: CostEstimate) {
-    super(cost.description);
-    this.name = 'CostKnown';
-    this.cost = cost;
-  }
-}
-
 export interface ToolDefinition<I extends z.ZodObject = z.ZodObject, O extends z.ZodObject = z.ZodObject> {
   name: string;
   endsAccess?: { journaled: string } | { none: string };
@@ -377,10 +349,6 @@ export interface ToolNeed<I> {
   when?(input: I): boolean;
 }
 
-export function needsOf(tool: AnyTool, input: unknown): { module: string; action: RoleAction; for: string }[] {
-  return (tool.needs ?? []).filter((need) => need.when?.(input as never) ?? true).map((need) => ({ module: need.module ?? tool.permission.module, action: need.action, for: need.for }));
-}
-
 export interface PerformedAction {
   tool: string;
   input: unknown;
@@ -389,13 +357,6 @@ export interface PerformedAction {
 export type AnyTool = ToolDefinition;
 
 export const OPERATOR_OWN_MODULES: readonly string[] = ['operator-access', 'operations'];
-
-export function mayCall(tool: Pick<ToolDefinition, 'principals'> & Partial<Pick<ToolDefinition, 'actionClass'>>, kind: PrincipalKind, nested = false): boolean {
-  if (tool.principals.includes(kind)) return true;
-  if (kind === 'workflow-ai-step' && tool.principals.includes('workflow')) return true;
-  if (!tool.principals.includes('user')) return false;
-  return kind === 'operator' || (kind === 'import' && nested) || (kind === 'live-ai-agent' && nested && tool.actionClass === 'read');
-}
 
 export function defineTool<I extends z.ZodObject, O extends z.ZodObject>(
   definition: ToolDefinition<I, O>,

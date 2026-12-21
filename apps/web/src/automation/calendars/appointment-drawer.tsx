@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { displayPhone } from '@mados/shared/phone';
 import { Badge, Button, FieldRow, Icon, Input, Mono, Notice, ScopeDialog, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Tabs, TabsList, TabsTrigger, Textarea, cn } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
 import { addressText } from '@mados/shared';
@@ -22,6 +23,7 @@ import { useStaffLine } from './booking-names.ts';
 import { SlotPicker, today } from './booking-parts.tsx';
 import { DateInput } from './date-input.tsx';
 import { LOOK_DOT, lookOf, useCalendarWords } from './calendar-words.ts';
+import { useChannelName } from './extras.tsx';
 import { CANCEL_SCOPES, MOVE_SCOPES, offeredStatuses, statusScopes, type SeriesScope } from './occurrence.ts';
 import type { CalendarRow, Slot } from './types.ts';
 
@@ -185,7 +187,7 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
                         {b.location.videoUrl}
                       </a>
                     ) : (
-                      <span className="truncate">{b.location.address ?? (b.location.phone ? format.phone(b.location.phone) : t(`calendars.location.${b.location.kind}` as MessageKey))}</span>
+                      <span className="truncate">{b.location.address ?? (b.location.phone ? displayPhone(b.location.phone) : t(`calendars.location.${b.location.kind}` as MessageKey))}</span>
                     )}
                   </span>
                 </Fact>
@@ -277,11 +279,6 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
                     </TabsTrigger>
                   </TabsList>
                 </Tabs>
-                {moveScope === 'following' && occurrenceOn ? (
-                  <p className="text-small text-text-muted" data-testid="reschedule-following">
-                    {t('calendars.drawer.followingHint')}
-                  </p>
-                ) : null}
                 {moveMode === 'slots' ? (
                   <SlotPicker calendarId={b.calendarId} date={date} onDate={(d) => { setDate(d); setSlot(null); }} value={slot} onPick={setSlot} />
                 ) : (
@@ -294,7 +291,6 @@ export function AppointmentDetails({ id, occurrenceDate = null, at, calendars, o
                         <Input id="move-time" type="time" step={300} value={moveTime} onChange={(e) => setMoveTime(e.target.value)} data-testid="reschedule-time" />
                       </FieldRow>
                     </div>
-                    <p className="text-small text-text-muted">{t('calendars.dialog.customHint')}</p>
                   </>
                 )}
                 <div className="flex justify-end gap-2">
@@ -453,7 +449,7 @@ function Fact({ label, children }: { label: string; children: ReactNode }) {
 }
 
 function ContactCard({ contactId }: { contactId: string }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const { subAccountId } = useParams({ strict: false });
   const contact = useToolQuery('contacts.get', { id: contactId });
   const row = contact.data;
@@ -481,7 +477,7 @@ function ContactCard({ contactId }: { contactId: string }) {
         {phone ? (
           <a href={`tel:${phone}`} className="flex min-w-0 items-center gap-1.5 text-small text-text-secondary hover:text-text">
             <Icon icon={Phone} size="xs" className="shrink-0 text-text-muted" />
-            <span className="truncate">{format.phone(phone)}</span>
+            <span className="truncate">{displayPhone(phone)}</span>
           </a>
         ) : null}
       </div>
@@ -559,7 +555,7 @@ function Notes({ bookingId, noteIds }: { bookingId: string; noteIds: readonly st
       {[...noteIds].reverse().map((id) => (
         <NoteItem key={id} id={id} />
       ))}
-      <Textarea value={body} onChange={(e) => setBody(e.target.value)} placeholder={t('calendars.dialog.noteHint')} aria-label={t('calendars.drawer.addNote')} data-testid="booking-note-input" />
+      <Textarea value={body} onChange={(e) => setBody(e.target.value)} aria-label={t('calendars.drawer.addNote')} data-testid="booking-note-input" />
       <Button size="sm" className="self-end" disabled={busy || !body.trim()} onClick={() => void add()} data-testid="booking-note-add">
         {t('calendars.drawer.addNote')}
       </Button>
@@ -599,13 +595,38 @@ function occurrencesIn(state: unknown): { originalDate: string; start: string | 
   });
 }
 
+function remindersIn(state: unknown) {
+  const list = state && typeof state === 'object' && 'reminders' in state ? state.reminders : null;
+  if (!Array.isArray(list)) return [];
+  return list.flatMap((r: unknown) => {
+    const id = textOf(r, 'id');
+    const channel = textOf(r, 'channel');
+    return id && channel ? [{ id, channel, status: textOf(r, 'status'), detail: textOf(r, 'detail'), runsAt: textOf(r, 'runsAt') }] : [];
+  });
+}
+
 function History({ bookingId }: { bookingId: string }) {
   const { t, format } = useApp();
   const words = useCalendarWords();
+  const channelName = useChannelName();
   const log = useToolQuery('activity-log.list', { recordId: bookingId, limit: 20 });
   const entries = log.data?.entries ?? [];
   if (log.error) return null;
   const said = (action: string, line: { before: unknown; after: unknown } | undefined): string => {
+    if (action === 'calendars.reminders.send') {
+      const before = new Map(remindersIn(line?.before).map((r) => [r.id, r]));
+      const changes = remindersIn(line?.after).flatMap((r) => {
+        const was = before.get(r.id);
+        if (!was || (was.status === r.status && was.runsAt === r.runsAt)) return [];
+        const channel = channelName(r.channel);
+        if (r.status === 'sent') return [t('calendars.drawer.did.reminderSent', { channel })];
+        if (r.status === 'blocked') return [t('calendars.drawer.did.reminderBlocked', { channel, reason: r.detail || t('calendars.drawer.did.noReason') })];
+        if (r.status === 'dropped') return [t('calendars.drawer.did.reminderDropped', { channel, reason: r.detail || t('calendars.drawer.did.noReason') })];
+        if (r.status === 'queued' && r.runsAt) return [t('calendars.drawer.did.reminderMoved', { channel, time: format.dateTime(new Date(r.runsAt)) })];
+        return [];
+      });
+      return changes.join('\n') || t('calendars.drawer.did.reminders');
+    }
     const tail = action.split('.').at(-1) ?? action;
     if (tail === 'update') {
       const status = textOf(line?.after, 'status');
@@ -630,7 +651,7 @@ function History({ bookingId }: { bookingId: string }) {
       <ol className="flex flex-col gap-2">
         {entries.map((e) => (
           <li key={e.id} className="flex flex-col text-small" data-testid="booking-history-entry">
-            <span className="text-text">{said(e.action, e.lines.find((l) => l.recordId === bookingId))}</span>
+            <span className="whitespace-pre-line text-text">{said(e.action, e.lines.find((l) => l.recordId === bookingId))}</span>
             <span className="text-text-muted">
               {format.dateTime(new Date(e.at))}
               {' · '}

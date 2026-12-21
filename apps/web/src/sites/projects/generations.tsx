@@ -51,10 +51,12 @@ export function Stopped({ g }: { g: Generation }) {
   );
 }
 
-export function GenerationsStrip({ onOpen, heading, className = 'px-4 pb-3 md:px-6' }: { onOpen: (projectId: string, type: Generation['type']) => void; heading?: string; className?: string }) {
+export function GenerationsStrip({ onOpen, heading, run, className = 'px-4 pb-3 md:px-6' }: { run?: string | undefined; onOpen: (projectId: string, type: Generation['type']) => void; heading?: string; className?: string }) {
   const { t } = useApp();
   const query = useToolQuery('sites.generations.list', {});
-  const all = query.data?.generations ?? [];
+  const linked = useToolQuery('sites.generations.get', run ? { id: run } : null);
+  const all = [...(linked.data ? [linked.data] : []), ...(query.data?.generations ?? []).filter((g) => g.id !== linked.data?.id)];
+  useEvery(linked.data?.status === 'running', linked.refresh);
   useEvery(all.some((g) => g.status === 'running'), query.refresh);
   if (all.length === 0) return null;
   return (
@@ -65,7 +67,7 @@ export function GenerationsStrip({ onOpen, heading, className = 'px-4 pb-3 md:px
           <div className="flex items-center justify-between gap-3">
             <p className="text-body-medium text-text">{t(g.status === 'done' ? 'sites.generation.drafted' : 'sites.generation.drafting', { name: g.name })}</p>
             <div className="flex shrink-0 items-center gap-3">
-              <span className="text-small text-text-muted">{g.status === 'running' ? `${g.doing}…` : g.status === 'done' ? t('sites.generation.ready') : g.doing}</span>
+              {g.status === 'done' ? null : <span className="text-small text-text-muted">{g.status === 'running' ? `${g.doing}…` : g.doing}</span>}
               {(g.status === 'done' || g.status === 'running') && g.projectId !== null ? (
                 <Button size="sm" variant="secondary" onClick={() => onOpen(g.projectId ?? '', g.type)} data-testid="generation-open">
                   {t('sites.generation.open')}

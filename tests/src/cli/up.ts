@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { boot } from '../boot.ts';
+import { manifestOf } from '../drivers.ts';
+import { boot, type Harness } from '../boot.ts';
 import { fakesHandler } from './fakes-handler.ts';
 import { serveLiveSocket } from '../fakes-live.ts';
 import { baseName, databaseTarget, dropDatabase, serverUrl } from '../database.ts';
@@ -16,12 +17,26 @@ async function main(): Promise<void> {
   const target = databaseTarget(`${baseName(server)}_e2eup`, server);
   await buildSeededDatabase(target, server);
   const apiPort = worktreePort('PORT_API', 40080);
+  const built = process.argv.includes('--demo') && process.argv.includes('--built');
   const withHistory = process.argv.includes('--history');
   const h = await boot({ database: target, googleAds: true, engine: true, trust: { trustedProxies: ['127.0.0.1', '::1'], peerAddress }, records: { fileOrigin: `http://127.0.0.1:${apiPort}` }, ...(withHistory ? { now: historyClock() } : {}) });
+  const close = async () => {
+    await h.close();
+    await dropDatabase(target, server);
+  };
+  try {
+    await listen(h, target.name, apiPort, built, withHistory, close);
+  } catch (error) {
+    await close();
+    throw error;
+  }
+}
+
+async function listen(h: Harness, database: string, apiPort: number, built: boolean, withHistory: boolean, close: () => Promise<void>): Promise<void> {
   const fakesPort = worktreePort('PORT_FAKES', 40082);
-  const api = await serve(apiPort, (request) => h.api.fetch(request));
-  const stopLive = serveLiveSocket(api, h.fakes.live);
   const fakes = await serve(fakesPort, fakesHandler(h));
+  const api = await serve(apiPort, (request) => h.api.fetch(request));
+  const stopLive = serveLiveSocket(built ? fakes : api, h.fakes.live);
   h.fakes.relay.serveAt(`http://127.0.0.1:${fakesPort}/relay`);
   for (const network of [h.fakes.facebook, h.fakes.instagram]) network.picturesAt(`http://127.0.0.1:${fakesPort}`);
   const history: HistorySummary | null = withHistory ? await seedHistory(h) : null;
@@ -31,9 +46,9 @@ async function main(): Promise<void> {
       up: true,
       api: `http://127.0.0.1:${apiPort}`,
       fakes: `http://127.0.0.1:${fakesPort}`,
-      database: target.name,
+      database,
       hosts: Object.fromEntries(h.world.brands.map((brand) => [brand.name, brand.host])),
-      tools: h.registry.tools.map((tool) => tool.name),
+      tools: manifestOf(h.registry).commands.map((command) => command.tool),
       ...(history ? { history } : {}),
       ...(demo ? { demo } : {}),
     }),
@@ -42,8 +57,7 @@ async function main(): Promise<void> {
     stopLive();
     api.close();
     fakes.close();
-    await h.close();
-    await dropDatabase(target, server);
+    await close();
     process.exit(0);
   };
   process.once('SIGINT', () => void stop());

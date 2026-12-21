@@ -3,12 +3,13 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomUUID } from 'node:crypto';
+import { operationToken } from '../../packages/platform/tools/runtime/operations.ts';
 import type { AttackChecks } from '../../tests/src/acceptance/attacks.ts';
 import type { Expect } from '../../tests/src/acceptance/types.ts';
 import type { Harness } from '../../tests/src/boot.ts';
 import type { Outcome } from '../../tests/src/drivers.ts';
 import { A, brandId, connectAccountPayments, harborPay, kestrelOwner, owner, plan, withRoom } from '../_support/account.ts';
-import { deliver, usd } from '../_support/money.ts';
+import { OWNER, deliver, usd } from '../_support/money.ts';
 import { done } from '../_support/steps.ts';
 
 const MIN = 60_000;
@@ -60,7 +61,8 @@ const checks: AttackChecks = {
     };
     const start = await balance();
     const operationId = randomUUID();
-    const opKey = `client-topup:${h.world.account('Harbor').id}:${client}:${operationId}`;
+    const tenant = await h.tenant(OWNER, null);
+    const opKey = `client-topup:${tenant.accountId}:${client}:${operationToken(tenant, operationId)}`;
     h.fakes.payments.behaveNext('timeout-until-settled');
     const asked = await owner(h).call('wallet.client-topups.create', { subAccountId: client, amount: usd(20) }, { operationId });
     const charge = h.fakes.payments.sent.find((c) => c.idempotencyKey?.endsWith(opKey));

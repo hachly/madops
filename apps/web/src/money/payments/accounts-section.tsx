@@ -22,7 +22,7 @@ import { paymentAccountNames } from '../../shared/payment-account-name.ts';
 
 type Listed = ToolOutput<'payments.accounts.list'>['accounts'][number];
 
-export function PaymentAccountsSection({ description, emptyDescription }: { description?: string; emptyDescription?: string } = {}) {
+export function PaymentAccountsSection() {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const api = useApi();
@@ -34,7 +34,7 @@ export function PaymentAccountsSection({ description, emptyDescription }: { desc
   const [showGone, setShowGone] = useState(false);
   const list = useToolQuery('payments.accounts.list', {});
   const providers = useToolQuery('payments.providers.list', {});
-  const titleOf = (id: string) => providers.data?.providers.find((p) => p.id === id)?.title ?? id;
+  const titleOf = (id: string) => providers.data?.providers.find((p) => p.id === id)?.title ?? id.split(/[-_]/).map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
   const countryName = useCountryName();
   const offered = providers.data?.providers ?? [];
   const noneReady = list.data !== undefined && !list.data.accounts.some((a) => a.status === 'ready');
@@ -64,7 +64,6 @@ export function PaymentAccountsSection({ description, emptyDescription }: { desc
     <SettingsSection data-testid="payment-accounts">
       <SectionHeader
         title={t('settings.section.payment-accounts')}
-        description={description ?? t('settings.section.payment-accounts.description')}
         actions={
           <Button variant="primary" onClick={() => setConnecting('')} data-testid="connect-payment-account">
             <Icon icon={Plus} size="sm" />
@@ -81,7 +80,6 @@ export function PaymentAccountsSection({ description, emptyDescription }: { desc
           empty={(d) => d.accounts.length === 0}
           icon={CreditCard}
           emptyTitle={t('money.accounts.empty')}
-          emptyDescription={emptyDescription ?? t('money.accounts.emptyDescription')}
           testId="payment-accounts"
         >
           {(d) => {
@@ -94,6 +92,7 @@ export function PaymentAccountsSection({ description, emptyDescription }: { desc
                   key={a.id}
                   account={a}
                   name={nameOf(a)}
+                  showId={a.name === null && d.accounts.some((o) => o.id !== a.id && o.provider === a.provider && o.name === null && o.status !== 'disconnected')}
                   provider={titleOf(a.provider)}
                   twinName={twin ? nameOf(twin) : null}
                   continuing={continuing === a.id}
@@ -129,7 +128,7 @@ export function PaymentAccountsSection({ description, emptyDescription }: { desc
           }}
         </ReadState>
       </SettingsList>
-      <h3 className="pt-4 text-heading text-text">{t('money.accounts.providersGroup')}</h3>
+      {(providers.data?.providers.length ?? 0) === 0 && api.accountScope ? null : <h3 className="pt-4 text-heading text-text">{t('money.accounts.providersGroup')}</h3>}
       <SettingsList>
         <ul className="flex flex-col" data-testid="payment-providers">
           {(providers.data?.providers ?? []).map((p) => (
@@ -170,9 +169,10 @@ function standing(a: Listed, provider: string, twinName: string | null, t: Retur
   return { words: t('money.accounts.state.onboarding', { provider }), icon: CircleAlert, tone: 'text-warning' };
 }
 
-function AccountRow({ account: a, name, provider, twinName, continuing, onContinue, onMakeDefault, onDisconnect }: {
+function AccountRow({ account: a, name, showId, provider, twinName, continuing, onContinue, onMakeDefault, onDisconnect }: {
   account: Listed;
   name: string;
+  showId: boolean;
   provider: string;
   twinName: string | null;
   continuing: boolean;
@@ -180,10 +180,10 @@ function AccountRow({ account: a, name, provider, twinName, continuing, onContin
   onMakeDefault: () => void;
   onDisconnect: () => void;
 }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const countryName = useCountryName();
   const state = standing(a, provider, twinName, t);
-  const facts = [a.name === null ? null : provider, a.country ? countryName(a.country) : null, t('money.accounts.connectedOn', { date: format.date(new Date(a.createdAt)) })].filter((f): f is string => f !== null);
+  const facts = [a.name === null ? null : provider, a.country ? countryName(a.country) : null].filter((f): f is string => f !== null);
   const gone = a.status === 'disconnected';
   const menu = (
     <Menu>
@@ -211,10 +211,12 @@ function AccountRow({ account: a, name, provider, twinName, continuing, onContin
           </span>
           {a.isDefault && !gone ? <Badge tone="accent">{t('money.accounts.default')}</Badge> : null}
         </span>
-        <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-small text-text-muted">
-          <span>{facts.join(' · ')}</span>
-          {a.name === null ? <Mono className="min-w-0 break-all text-text-muted">{a.providerAccountId}</Mono> : null}
-        </span>
+        {facts.length > 0 || showId ? (
+          <span className="flex min-w-0 flex-wrap items-baseline gap-x-2 text-small text-text-muted">
+            {facts.length > 0 ? <span>{facts.join(' · ')}</span> : null}
+            {showId ? <Mono className="min-w-0 break-all text-text-muted">{a.providerAccountId}</Mono> : null}
+          </span>
+        ) : null}
         <span className={cn('flex min-w-0 items-start gap-1.5 pt-0.5 text-small', state.tone)} data-testid="payment-account-state">
           <Icon icon={state.icon} size="sm" className="mt-0.5 shrink-0" />
           <span className="min-w-0">{state.words}</span>
@@ -263,7 +265,6 @@ function UnservedNotice({ country }: { country: string }) {
     <Notice
       tone="info"
       title={t('money.accounts.unservedTitle', { country })}
-      description={t('money.accounts.unservedDescription', { country })}
       data-testid="payments-unserved"
       action={
         subAccountId ? (
@@ -279,7 +280,7 @@ function UnservedNotice({ country }: { country: string }) {
 }
 
 function ProviderRow({ provider, country, connected, onConnect }: { provider: Provider; country: string; connected: number; onConnect: () => void }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const outside = provider.servesCountry === false;
   const about = outside
     ? t('money.accounts.notInCountry', { provider: provider.title, country })
@@ -292,8 +293,6 @@ function ProviderRow({ provider, country, connected, onConnect }: { provider: Pr
       <div className="flex min-w-0 flex-1 basis-60 flex-col gap-0.5">
         <span className="flex flex-wrap items-center gap-2">
           <span className="text-body-medium text-text">{provider.title}</span>
-          {connected > 0 ? <Badge tone="success">{t('money.accounts.connectedCount', { count: format.number(connected) })}</Badge> : null}
-          {provider.tapToPay ? <Badge tone="neutral">{t('money.accounts.tapToPay')}</Badge> : null}
           {outside ? <Badge tone="warning">{t('money.accounts.notInCountryBadge', { country })}</Badge> : null}
         </span>
         <span className="text-small text-text-muted">{about}</span>
@@ -320,7 +319,7 @@ function ManualMethodsRow() {
           <span className="text-body-medium text-text">{t('money.accounts.manual')}</span>
           {on.length > 0 ? <Badge tone="success">{t('money.accounts.manualOn', { methods: on.join(', ') })}</Badge> : null}
         </span>
-        <span className="text-small text-text-muted">{t('money.accounts.manualAbout')}</span>
+        {on.length > 0 ? null : <span className="text-small text-text-muted">{t('money.accounts.manualAbout')}</span>}
       </div>
       {subAccountId ? (
         <Button asChild>
@@ -380,7 +379,7 @@ function ConnectDialog({ open, initial, providers, homeCountry, accountScope, on
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : close())}>
-      <DialogContent title={t('money.accounts.connect')} description={t('money.accounts.connectDescription')} closeLabel={t('shell.close')} data-testid="connect-dialog">
+      <DialogContent title={t('money.accounts.connect')} closeLabel={t('shell.close')} data-testid="connect-dialog">
         <div className="flex flex-col gap-3">
           {error ? <Notice tone="danger" title={t('money.accounts.refused')} description={error.message} /> : null}
           {outsideIn && chosenProvider ? (
@@ -413,9 +412,7 @@ function ConnectDialog({ open, initial, providers, homeCountry, accountScope, on
               onChange={setCountry}
               {...(countryNeeded ? {} : { empty: accountScope ? t('shared.country.notGiven') : t('money.accounts.countryFromProfile') })}
             />
-            <p id="connect-country-note" className="pt-1 text-small text-text-muted">
-              {accountScope ? t(countryNeeded ? 'money.accounts.countryNoteAccountNeeded' : 'money.accounts.countryNoteAccount') : t('money.accounts.countryNote')}
-            </p>
+            {accountScope && countryNeeded ? <p className="pt-1 text-small text-text-muted">{t('money.accounts.countryNoteAccountNeeded')}</p> : null}
           </FieldRow>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" onClick={close}>

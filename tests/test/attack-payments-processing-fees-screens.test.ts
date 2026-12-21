@@ -257,7 +257,7 @@ describe('Settings › Processing fees', () => {
     });
   });
   it('switched on at 2.9% and 0.30, the example says a payer paying 100.00 pays 3.20 more, in the muted text token and readable', () => {
-    expect({ example: /100\.00.*pays.*3\.20 more/.test(seen.example), style: seen.exampleStyle }, seen.example).toEqual({ example: true, style: { muted: true, readable: true } });
+    expect({ example: /100\.00.*pay.*3\.20 more/.test(seen.example), style: seen.exampleStyle }, seen.example).toEqual({ example: true, style: { muted: true, readable: true } });
   });
   it('Save sends the fee once, in basis points with the flat amount in millionths, and the account then has it', () => {
     expect({ sent: seen.sent.map((s) => ({ on: s['on'], basisPoints: s['basisPoints'], flat: s['flat'] })), saved: seen.saved }).toEqual({
@@ -281,14 +281,14 @@ describe('Settings › Processing fees', () => {
     expect({
       tooMuch: /percentage from 0 to 10/.test(seen.refusals?.tooMuch ?? ''),
       tooMuchSave: seen.refusals?.tooMuchSave,
-      empty: /needs a percentage or a flat amount/.test(seen.refusals?.empty ?? ''),
+      empty: /Add a percentage or a flat amount/.test(seen.refusals?.empty ?? ''),
       emptySave: seen.refusals?.emptySave,
       requests: seen.refusals?.requests,
     }).toEqual({ tooMuch: true, tooMuchSave: true, empty: true, emptySave: true, requests: 0 });
   });
   it('at 10% and a flat 150.00 the example says the capped fee (a payer paying 100.00 pays 10.00 more), the flat amount is not refused, Save is offered, and the hint says the 10% cap', () => {
     expect(
-      { example: /100\.00.*pays.*\b10\.00 more/.test(seen.cap?.example ?? ''), save: seen.cap?.save, refused: /at most 100/.test(seen.cap?.card ?? ''), cap: /never more than 10% of the amount paid/.test(seen.cap?.card ?? '') },
+      { example: /100\.00.*pay.*\b10\.00 more/.test(seen.cap?.example ?? ''), save: seen.cap?.save, refused: /at most 100/.test(seen.cap?.card ?? ''), cap: /within the 10% cap/.test(seen.cap?.card ?? '') },
       JSON.stringify(seen.cap),
     ).toEqual({ example: true, save: true, refused: false, cap: true });
   });
@@ -406,7 +406,7 @@ describe('the invoice pay page', () => {
     expect(seen.look?.button).toMatch(/103\.20/);
   });
   it('paying confirms that very fee (3.20) and the provider is asked 103.20; the page then says the fee it included', () => {
-    expect({ confirmFee: seen.sent.map((s) => s['confirmFee']), charged: seen.charged, done: /processing fee of \S*3\.20/.test(seen.done) }, seen.done).toEqual({ confirmFee: [{ amountMicros: 3_200_000, currency: 'USD' }], charged: [103_200_000], done: true });
+    expect({ confirmFee: seen.sent.map((s) => s['confirmFee']), charged: seen.charged, done: /Includes a \S*3\.20 processing fee/.test(seen.done) }, seen.done).toEqual({ confirmFee: [{ amountMicros: 3_200_000, currency: 'USD' }], charged: [103_200_000], done: true });
   });
   it("nothing is wider than a phone's screen (390px)", () => {
     expect(seen.phone).toBe(false);
@@ -440,7 +440,7 @@ describe('the invoice pay page', () => {
         button: /110\.00/.test(seen.capped?.look.button ?? ''),
         sent: seen.capped?.sent,
         charged: seen.capped?.charged,
-        done: /processing fee of \S*10\.00/.test(seen.capped?.done ?? ''),
+        done: /Includes a \S*10\.00 processing fee/.test(seen.capped?.done ?? ''),
       },
       JSON.stringify(seen.capped),
     ).toEqual({ fee: true, button: true, sent: [{ amountMicros: 10_000_000, currency: 'USD' }], charged: [110_000_000], done: true });

@@ -98,31 +98,3 @@ export interface SearchPort {
   readonly provider: string;
   search(request: SearchRequest): Promise<{ pages: SearchPage[] }>;
 }
-
-export const COMPUTER_TOOL = 'computer';
-
-export type BrowserAction = { action: 'goto'; url: string } | { action: 'read' } | { action: 'back' };
-
-export interface BrowserView {
-  url: string;
-  status: number;
-  text: string;
-  blocked: boolean;
-}
-
-export type BrowserProxy = (request: Request) => Promise<Response | null>;
-
-export interface BrowserSessionPort {
-  readonly id: string;
-  act(action: BrowserAction): Promise<BrowserView>;
-  close(): Promise<void>;
-}
-
-export interface BrowserPort {
-  open(options: { taskId: string; proxy: BrowserProxy }): Promise<BrowserSessionPort>;
-}
-
-export interface NetworkPort {
-  lookup(host: string): Promise<string[]>;
-  send(address: string, request: Request): Promise<Response>;
-}

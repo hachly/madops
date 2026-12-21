@@ -154,7 +154,7 @@ describe('the web build as it ships', () => {
   });
 
   for (const theme of ['light', 'dark'] as const) {
-    it(`the sign-in page asks for at most ${SIGN_IN_FILES} JavaScript files, with no page error, for a person who chose the ${theme} theme (a public page shows light)`, async () => {
+    it(`the sign-in page asks for at most ${SIGN_IN_FILES} JavaScript files, with no page error, in the ${theme} theme a person chose`, async () => {
       const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme: theme, locale: 'en-GB' });
       try {
         await context.addInitScript({ content: `window.localStorage.setItem('madops.preferences', JSON.stringify({ theme: '${theme}' }));` });
@@ -166,7 +166,7 @@ describe('the web build as it ships', () => {
         await page.screenshot({ path: path.join(SHOTS, `web-build-budget-sign-in-${theme}.png`), fullPage: true });
         expect(seen.errors).toEqual([]);
         expect(await broken(page)).toBeNull();
-        expect(await page.locator('html').getAttribute('class')).toMatch(/\blight\b/);
+        expect(await page.locator('html').getAttribute('class')).toMatch(new RegExp(`\\b${theme}\\b`));
         expect(seen.scripts.size, `the sign-in page's JavaScript files: ${[...seen.scripts].join(', ')}`).toBeLessThanOrEqual(SIGN_IN_FILES);
       } finally {
         await context.close();

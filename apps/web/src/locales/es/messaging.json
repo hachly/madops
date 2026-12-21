@@ -1,6 +1,5 @@
 {
   "conversations.filter.selectedAssignee": "Usuario seleccionado",
-  "conversations.email.imagesHeld": "Las imágenes remotas están desactivadas, así que abrir este correo no avisa al remitente.",
   "conversations.email.loadImages": "Cargar imágenes",
   "conversations.email.bodyTitle": "Correo"
 }

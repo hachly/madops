@@ -6,7 +6,6 @@ import { Badge, Button, Icon, Menu, MenuContent, MenuItem, MenuSeparator, MenuTr
 import { Code, EllipsisVertical, Pencil, Plus, Send, Star, Trash2, Undo2 } from 'lucide-react';
 import type { CSSProperties, ReactNode } from 'react';
 import { useApp } from '../../app-context.tsx';
-import type { MessageKey } from '../../i18n/translator.ts';
 import type { Colors, Layout, ReviewWidget, WidgetTemplate } from './types.ts';
 
 export function Segmented<T extends string>({ value, options, onChange, label, testId }: { value: T; options: readonly { value: T; label: string; icon?: ReactNode }[]; onChange: (next: T) => void; label: string; testId: string }) {
@@ -173,7 +172,7 @@ export function SavedTiles({
                   {t('reputation.widget.default')}
                 </Badge>
               ) : null}
-              <Badge tone={w.status === 'published' ? 'success' : 'neutral'}>{t(`reputation.widget.status.${w.status}` as MessageKey)}</Badge>
+              {w.status === 'published' ? <Badge tone="success">{t('reputation.widget.status.published')}</Badge> : null}
             </span>
           }
           menu={

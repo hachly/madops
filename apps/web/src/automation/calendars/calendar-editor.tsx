@@ -261,7 +261,6 @@ function Basics({ cal }: { cal: Cal }) {
         {cal.customSlug ? (
           <FieldRow label={t('calendars.editor.basics.permanentLink')} htmlFor="cal-permanent-link">
             <LinkRow id="cal-permanent-link" url={pageUrl(cal.link)} testId="cal-permanent-link" />
-            <p className="pt-1 text-small text-text-muted">{t('calendars.editor.basics.permanentHint')}</p>
           </FieldRow>
         ) : null}
         <CustomLinkField id="cal-custom-link" value={value.customSlug} onChange={(customSlug) => set({ ...value, customSlug })} error={error?.fieldMessage('customSlug') ?? null} />
@@ -296,7 +295,7 @@ function Basics({ cal }: { cal: Cal }) {
           </div>
         </FieldRow>
       </EditorGroup>
-      <EditorGroup title={t('calendars.editor.basics.lengths')} description={t('calendars.editor.basics.lengthsHint')}>
+      <EditorGroup title={t('calendars.editor.basics.lengths')}>
         <NumberField id="cal-duration" bare label={t('calendars.settings.duration')} suffix={t('calendars.editor.unit.minutes')} value={value.durationMinutes} min={5} step={5} onChange={(durationMinutes) => set({ ...value, durationMinutes, extra: value.extra.filter((x) => x !== durationMinutes) })} error={error?.fieldMessage('durationMinutes') ?? null} />
         <div className="flex flex-col gap-2">
           <span className="text-body-medium text-text">{t('calendars.editor.basics.more')}</span>
@@ -319,7 +318,7 @@ function Basics({ cal }: { cal: Cal }) {
           </div>
         </div>
       </EditorGroup>
-      <EditorGroup title={t('calendars.settings.active')} description={t('calendars.editor.basics.activeHint')} aside={<Switch id="cal-active" checked={value.active} onCheckedChange={(active) => set({ ...value, active })} aria-label={t('calendars.settings.active')} />} />
+      <EditorGroup title={t('calendars.settings.active')} aside={<Switch id="cal-active" checked={value.active} onCheckedChange={(active) => set({ ...value, active })} aria-label={t('calendars.settings.active')} />} />
     </div>
   );
 }
@@ -386,7 +385,6 @@ function Team({ cal }: { cal: Cal }) {
             </SelectContent>
           </Select>
         </FieldRow>
-        <p className="text-small text-text-muted">{t(`calendars.editor.team.modeHint.${a.mode}` as MessageKey)}</p>
         {a.mode === 'one' ? (
           <PersonPicker label={t('calendars.settings.teamMember')} value={a.userIds[0] ?? null} onChange={(id) => set({ ...value, assignment: { ...a, userIds: id ? [id] : [] } })} />
         ) : (
@@ -396,18 +394,15 @@ function Team({ cal }: { cal: Cal }) {
         )}
         {a.mode === 'round-robin' ? (
           <div className="flex items-center justify-between gap-4">
-            <div className="flex flex-col gap-1">
-              <Label htmlFor="cal-booker-picks">{t('calendars.editor.team.bookerPicks')}</Label>
-              <span className="text-small text-text-muted">{t('calendars.editor.team.bookerPicksHint')}</span>
-            </div>
+            <Label htmlFor="cal-booker-picks">{t('calendars.editor.team.bookerPicks')}</Label>
             <Switch id="cal-booker-picks" checked={a.bookerPicks} onCheckedChange={(bookerPicks) => set({ ...value, assignment: { ...a, bookerPicks } })} />
           </div>
         ) : null}
       </EditorGroup>
-      <EditorGroup title={t('calendars.editor.team.seats')} description={t('calendars.editor.team.seatsHint')}>
+      <EditorGroup title={t('calendars.editor.team.seats')}>
         <NumberField id="cal-seats" bare label={t('calendars.editor.team.seatsLabel')} value={value.seats} min={1} onChange={(seats) => set({ ...value, seats })} error={error?.fieldMessage('seats') ?? null} />
       </EditorGroup>
-      <EditorGroup title={t('calendars.extras.resources')} description={t('calendars.editor.team.resourcesHint')}>
+      <EditorGroup title={t('calendars.extras.resources')}>
         <ResourceNeedPicker value={value.resources} onChange={(resources) => set({ ...value, resources })} />
       </EditorGroup>
     </div>
@@ -431,7 +426,7 @@ function Location({ cal }: { cal: Cal }) {
   return (
     <div data-testid="calendar-location">
       <Refused error={error} />
-      <EditorGroup title={t('calendars.editor.location.where')} description={t('calendars.editor.location.whereHint')}>
+      <EditorGroup title={t('calendars.editor.location.where')}>
         {KINDS.map((k) => {
           const place = has(k);
           return (
@@ -461,7 +456,6 @@ function Location({ cal }: { cal: Cal }) {
                   </Select>
                 </div>
               ) : null}
-              {k !== 'address' ? <span className="ps-6 text-small text-text-muted">{t(`calendars.editor.location.hint.${k}` as MessageKey)}</span> : null}
             </div>
           );
         })}
@@ -481,7 +475,7 @@ function Availability({ cal }: { cal: Cal }) {
   return (
     <div data-testid="availability">
       <Refused error={error} fields={['timeZone']} />
-      <EditorGroup title={t('calendars.hours.zone')} description={t('calendars.editor.availability.zoneHint')}>
+      <EditorGroup title={t('calendars.hours.zone')}>
         <ZonePicker id="cal-zone" value={value.timeZone} onChange={(timeZone) => set({ timeZone, hours: value.hours ? { ...value.hours, timeZone } : null })} label={t('calendars.hours.zone')} testId="cal-zone" />
         {error?.fieldMessage('timeZone') ? (
           <p role="alert" className="text-small text-danger">
@@ -491,20 +485,27 @@ function Availability({ cal }: { cal: Cal }) {
       </EditorGroup>
       <EditorGroup
         title={t('calendars.settings.customHours')}
-        description={t('calendars.settings.customHoursHint')}
         aside={<Switch id="custom-hours" checked={custom} onCheckedChange={(on) => set({ ...value, hours: on ? officeHours(value.timeZone) : null })} aria-label={t('calendars.settings.customHours')} />}
       >
-        {custom ? <WeeklyWindows hours={hours} onChange={setHours} idPrefix="cal-day" /> : null}
+        {custom ? <WeeklyWindows hours={hours} onChange={setHours} schedule={t('calendars.hours.calendar', { name: cal.name })} idPrefix="cal-day" /> : null}
         <HoursNarrowed cal={cal} />
       </EditorGroup>
       {custom ? (
-        <EditorGroup title={t('calendars.availability.overrides')} description={t('calendars.editor.availability.overridesHint')}>
-          <DateOverrides hours={hours} onChange={setHours} idPrefix="cal-date" />
+        <EditorGroup title={t('calendars.availability.overrides')}>
+          <DateOverrides hours={hours} onChange={setHours} schedule={t('calendars.hours.calendar', { name: cal.name })} idPrefix="cal-date" />
         </EditorGroup>
       ) : null}
     </div>
   );
 }
+
+const RULE_WORDS = {
+  slotIntervalMinutes: 'calendars.editor.rules.slotIntervalMinutes',
+  noticeMinutes: 'calendars.editor.rules.noticeMinutes',
+  windowDays: 'calendars.editor.rules.windowDays',
+  bufferBeforeMinutes: 'calendars.editor.rules.bufferBeforeMinutes',
+  bufferAfterMinutes: 'calendars.editor.rules.bufferAfterMinutes',
+} as const satisfies Record<string, MessageKey>;
 
 function Rules({ cal }: { cal: Cal }) {
   const { t } = useApp();
@@ -512,7 +513,7 @@ function Rules({ cal }: { cal: Cal }) {
   const saved = { slotIntervalMinutes: cal.slotIntervalMinutes, noticeMinutes: cal.noticeMinutes, windowDays: cal.windowDays, bufferBeforeMinutes: cal.bufferBeforeMinutes, bufferAfterMinutes: cal.bufferAfterMinutes, selfServiceUntilHours: cal.selfServiceUntilHours, maxPerDay: cal.maxPerDay };
   const { value, set } = useSection('rules', saved, (d) => run('calendars.update', { id: cal.id, ...d }, cal.name));
   const field = (key: Exclude<keyof typeof saved, 'selfServiceUntilHours' | 'maxPerDay'>, suffix: MessageKey) => (
-    <NumberField id={`rule-${key}`} label={t(`calendars.editor.rules.${key}` as MessageKey)} value={value[key]} onChange={(n) => set({ ...value, [key]: n })} suffix={t(suffix)} error={error?.fieldMessage(key) ?? null} />
+    <NumberField id={`rule-${key}`} label={t(RULE_WORDS[key])} value={value[key]} onChange={(n) => set({ ...value, [key]: n })} suffix={t(suffix)} error={error?.fieldMessage(key) ?? null} />
   );
   return (
     <div data-testid="calendar-rules">
@@ -524,13 +525,12 @@ function Rules({ cal }: { cal: Cal }) {
         {field('noticeMinutes', 'calendars.editor.unit.minutes')}
         {field('windowDays', 'calendars.editor.unit.days')}
       </EditorGroup>
-      <EditorGroup title={t('calendars.editor.rules.buffers')} description={t('calendars.editor.rules.buffersHint')}>
+      <EditorGroup title={t('calendars.editor.rules.buffers')}>
         {field('bufferBeforeMinutes', 'calendars.editor.unit.minutes')}
         {field('bufferAfterMinutes', 'calendars.editor.unit.minutes')}
       </EditorGroup>
       <EditorGroup
         title={t('calendars.editor.rules.maxPerDay')}
-        description={t('calendars.editor.rules.maxPerDayHint')}
         aside={<Switch checked={value.maxPerDay !== null} onCheckedChange={(on) => set({ ...value, maxPerDay: on ? 8 : null })} aria-label={t('calendars.editor.rules.maxPerDay')} data-testid="rule-max-per-day" />}
       >
         {value.maxPerDay !== null ? (
@@ -539,7 +539,6 @@ function Rules({ cal }: { cal: Cal }) {
       </EditorGroup>
       <EditorGroup
         title={t('calendars.editor.rules.selfService')}
-        description={t('calendars.editor.rules.selfServiceHint')}
         aside={<Switch checked={value.selfServiceUntilHours !== null} onCheckedChange={(on) => set({ ...value, selfServiceUntilHours: on ? 24 : null })} aria-label={t('calendars.editor.rules.selfService')} data-testid="rule-self-service" />}
       >
         {value.selfServiceUntilHours !== null ? (
@@ -579,15 +578,13 @@ function FormAndPage({ cal }: { cal: Cal }) {
       <Refused error={problems.length > 0 ? null : error} fields={['redirectUrl']} />
       <EditorGroup
         title={t('calendars.settings.published')}
-        description={t('calendars.settings.publishedHint')}
         aside={<Switch id="page-published" checked={value.published} onCheckedChange={(on) => set({ ...value, published: on })} aria-label={t('calendars.settings.published')} data-testid="page-published" />}
       />
-      <EditorGroup title={t('calendars.editor.form.questions')} description={t('calendars.editor.form.questionsHint')}>
+      <EditorGroup title={t('calendars.editor.form.questions')}>
         <ul className="flex flex-col divide-y divide-border border-y border-border" aria-label={t('calendars.editor.form.builtIn')} data-testid="form-built-in">
           {(['name', 'email', 'phone'] as const).map((k) => (
-            <li key={k} className="flex min-h-row items-center justify-between gap-3 py-2">
-              <span className="text-body text-text">{t(`calendars.editor.form.builtIn.${k}` as MessageKey)}</span>
-              <span className="text-small text-text-muted">{t('calendars.editor.form.builtInHint')}</span>
+            <li key={k} className="flex min-h-row items-center py-2 text-body text-text">
+              {t(`calendars.editor.form.builtIn.${k}` as MessageKey)}
             </li>
           ))}
         </ul>
@@ -597,14 +594,13 @@ function FormAndPage({ cal }: { cal: Cal }) {
           types={BOOKING_TYPES}
           features={['key', 'required', 'conditions']}
           problems={problems}
-          words={{ add: t('calendars.editor.form.add'), empty: t('calendars.editor.form.none') }}
+          words={{ add: t('calendars.editor.form.add') }}
           testIds={{ list: 'form-questions', add: 'form-add-question', addType: (type) => `form-add-${type}`, row: (i) => `form-question-${i}` }}
           idPrefix="booking-question"
         />
       </EditorGroup>
       <EditorGroup
         title={t('calendars.editor.form.consent')}
-        description={t('calendars.editor.form.consentHint')}
         aside={<Switch checked={consent !== null} onCheckedChange={(on) => set({ ...value, form: { ...value.form, consent: on ? { wording: t('calendars.editor.form.consentDefault'), purpose: 'marketing' } : null } })} aria-label={t('calendars.editor.form.consent')} data-testid="form-consent" />}
       >
         {consent ? (
@@ -620,7 +616,6 @@ function FormAndPage({ cal }: { cal: Cal }) {
       />
       <EditorGroup
         title={t('calendars.editor.form.redirect')}
-        description={t('calendars.editor.form.redirectHint')}
         aside={<Switch checked={value.redirectUrl !== null} onCheckedChange={(on) => set({ ...value, redirectUrl: on ? (cal.redirectUrl ?? '') : null })} aria-label={t('calendars.editor.form.redirect')} data-testid="form-redirect" />}
       >
         {value.redirectUrl !== null ? (
@@ -631,7 +626,6 @@ function FormAndPage({ cal }: { cal: Cal }) {
       </EditorGroup>
       <EditorGroup
         title={t('calendars.editor.form.fixedZone')}
-        description={t('calendars.editor.form.fixedZoneHint', { zone: cal.timeZone.replace(/_/g, ' ') })}
         aside={<Switch checked={value.fixedTimeZone} onCheckedChange={(fixedTimeZone) => set({ ...value, fixedTimeZone })} aria-label={t('calendars.editor.form.fixedZone')} data-testid="form-fixed-zone" />}
       />
     </div>
@@ -672,7 +666,6 @@ function Payments({ cal }: { cal: Cal }) {
       <Refused error={error} fields={rental ? [RENTAL] : []} />
       <EditorGroup
         title={t('calendars.editor.payments.take')}
-        description={t('calendars.editor.payments.takeHint')}
         aside={<Switch checked={value !== null} disabled={value === null && (!first || !fresh)} onCheckedChange={(on) => set(on ? start() : null)} aria-label={t('calendars.editor.payments.take')} data-testid="pay-on" />}
       >
         {accounts.error ? <ReadError error={accounts.error} onRetry={() => void accounts.refresh()} /> : null}
@@ -714,11 +707,10 @@ function Payments({ cal }: { cal: Cal }) {
             <FieldRow label={t('calendars.editor.payments.deposit')} htmlFor="pay-deposit">
               <MoneyInput id="pay-deposit" className="w-40" value={value.deposit?.amountMicros ?? null} currency={currency} onChange={(m) => set({ ...value, deposit: m === null ? null : { amountMicros: m, currency } })} />
             </FieldRow>
-            <p className="text-small text-text-muted">{t('calendars.editor.payments.depositHint')}</p>
           </>
         ) : null}
       </EditorGroup>
-      <EditorGroup title={t('calendars.editor.payments.product')} description={t('calendars.editor.payments.productHint')}>
+      <EditorGroup title={t('calendars.editor.payments.product')}>
         {products.error ? <ReadError error={products.error} onRetry={() => void products.refresh()} /> : null}
         <Select value={draft.productId ?? NO_PRODUCT} onValueChange={(v) => setDraft({ ...draft, productId: v === NO_PRODUCT ? null : v })}>
           <SelectTrigger className="w-full sm:w-96" aria-label={t('calendars.editor.payments.product')} data-testid="pay-product">
@@ -739,7 +731,6 @@ function Payments({ cal }: { cal: Cal }) {
       </EditorGroup>
       <EditorGroup
         title={t('calendars.editor.payments.rental')}
-        description={t('calendars.editor.payments.rentalHint')}
         aside={
           <Switch
             checked={rental !== null}
@@ -797,6 +788,11 @@ function reminderAccount(r: Cal['reminders'][number]): string | null {
 }
 
 const CALENDAR_SENDS = [{ channel: 'email' }, { channel: 'sms' }] as const;
+
+const NOTIFY_WORDS = {
+  cancellations: { title: 'calendars.editor.notify.cancelled', body: 'calendars.editor.notify.cancelledBody' },
+  reschedules: { title: 'calendars.editor.notify.rescheduled', body: 'calendars.editor.notify.rescheduledBody' },
+} as const satisfies Record<string, Record<'title' | 'body', MessageKey>>;
 
 function Notifications({ cal }: { cal: Cal }) {
   return (
@@ -908,14 +904,11 @@ function Messages({ cal, children }: { cal: Cal; children: ReactNode }) {
   const unit = follow ? unitOf(follow.minutesAfter) : 'days';
   return (
     <>
-      <EditorGroup title={t('calendars.editor.notify.booked')} description={t('calendars.editor.notify.bookedHint')}>
+      <EditorGroup title={t('calendars.editor.notify.booked')}>
         <Refused error={error} />
         <MessageList messages={value.confirmations} onChange={(confirmations) => set({ ...value, confirmations })} idPrefix="confirmation" defaultBody={t('calendars.editor.notify.defaultBody')} empty={t('calendars.editor.notify.noBooked')} />
         <div className="flex items-center justify-between gap-4 border-t border-border pt-4">
-          <div className="flex flex-col gap-1">
-            <Label htmlFor="notify-staff">{t('calendars.editor.notify.staff')}</Label>
-            <span className="text-small text-text-muted">{t('calendars.editor.notify.staffHint')}</span>
-          </div>
+          <Label htmlFor="notify-staff">{t('calendars.editor.notify.staff')}</Label>
           <Switch id="notify-staff" checked={value.notifyStaff} onCheckedChange={(notifyStaff) => set({ ...value, notifyStaff })} />
         </div>
         <FieldRow label={t('calendars.editor.notify.emails')} htmlFor="notify-emails" error={error?.fieldMessage('notifyEmails') ?? null}>
@@ -925,22 +918,22 @@ function Messages({ cal, children }: { cal: Cal; children: ReactNode }) {
       </EditorGroup>
       {(['cancellations', 'reschedules'] as const).map((key) => {
         const list = value[key];
-        const name = key === 'cancellations' ? 'cancelled' : 'rescheduled';
+        const words = NOTIFY_WORDS[key];
+        const title = t(words.title);
         return (
           <EditorGroup
             key={key}
-            title={t(`calendars.editor.notify.${name}` as MessageKey)}
-            description={t(list === null ? (`calendars.editor.notify.${name}Hint` as MessageKey) : (`calendars.editor.notify.${name}Own` as MessageKey))}
-            aside={<Switch checked={list !== null} onCheckedChange={own(key, t(`calendars.editor.notify.${name}Body` as MessageKey))} aria-label={t('calendars.editor.notify.writeOwn', { name: t(`calendars.editor.notify.${name}` as MessageKey) })} data-testid={`notify-own-${key}`} />}
+            title={title}
+            {...(list === null ? { description: t('calendars.editor.notify.cancelledHint') } : {})}
+            aside={<Switch checked={list !== null} onCheckedChange={own(key, t(words.body))} aria-label={title} data-testid={`notify-own-${key}`} />}
           >
-            {list !== null ? <MessageList messages={list} onChange={(next) => set({ ...value, [key]: next })} idPrefix={key === 'cancellations' ? 'cancellation' : 'reschedule'} defaultBody={t(`calendars.editor.notify.${name}Body` as MessageKey)} empty={t('calendars.editor.notify.noneOwn')} /> : null}
+            {list !== null ? <MessageList messages={list} onChange={(next) => set({ ...value, [key]: next })} idPrefix={key === 'cancellations' ? 'cancellation' : 'reschedule'} defaultBody={t(words.body)} empty={t('calendars.editor.notify.noneOwn')} /> : null}
           </EditorGroup>
         );
       })}
       {children}
       <EditorGroup
         title={t('calendars.editor.notify.followUp')}
-        description={t('calendars.editor.notify.followUpHint')}
         aside={<Switch checked={follow !== null} onCheckedChange={(on) => set({ ...value, followUp: on ? { minutesAfter: 1440, messages: [{ channel: 'email', channelAccountId: null, from: null, subject: null, body: t('calendars.editor.notify.followUpBody') }] } : null })} aria-label={t('calendars.editor.notify.followUp')} data-testid="notify-follow-up" />}
       >
         {follow ? (
@@ -1007,7 +1000,6 @@ function RemindersGroup({ cal }: { cal: Cal }) {
   return (
     <EditorGroup title={t('calendars.extras.reminders')} description={t('calendars.extras.mergeHint')}>
       <Refused error={error} />
-      {value.reminders.length === 0 ? <p className="text-body text-text-muted">{t('calendars.extras.noReminders')}</p> : null}
       <div className="flex flex-col divide-y divide-border">
         {value.reminders.map((r, i) => {
           const unit = unitOf(r.minutesBefore);
@@ -1069,10 +1061,9 @@ function Sync({ cal }: { cal: Cal }) {
     <Refused error={error} />
     <EditorGroup
       title={t('calendars.editor.sync.busy')}
-      description={t('calendars.editor.sync.busyHint')}
       aside={<Switch checked={value.outsideTitle === 'busy'} onCheckedChange={(on) => set({ outsideTitle: on ? 'busy' : 'calendar' })} aria-label={t('calendars.editor.sync.busy')} data-testid="sync-busy" />}
     />
-    <EditorGroup title={t('calendars.editor.sync.title')} description={t('calendars.editor.sync.hint')}>
+    <EditorGroup title={t('calendars.editor.sync.title')}>
       <Button
         variant="secondary"
         className="self-start"

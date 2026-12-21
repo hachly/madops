@@ -26,6 +26,7 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { usePeople } from '../../shared/people.tsx';
@@ -192,7 +193,7 @@ export function useCanvasCommands({ draft, notes, saveNotes, selection, select, 
     select(new Set(made));
     return made;
   };
-  const make = (choice: StepChoice): Step[] => stepsOf(choice, takenKeys(def));
+  const make = (choice: StepChoice): Step[] => stepsOf(choice, takenKeys(def), api.session.userId);
   const sticky = (change: (n: WorkflowNotes['sticky'][number]) => WorkflowNotes['sticky'][number] | null) =>
     saveNotes({ sticky: stickyInput(notes.sticky.flatMap((n) => change(n) ?? [])) });
   const step = (id: string, change: (s: Step) => Step) => {
@@ -661,9 +662,14 @@ export function CanvasMenu({
           aria-label={t('automation.menu.label')}
           data-testid="canvas-menu"
           data-target={shown?.target.kind}
+          onEscapeKeyDown={(e) => {
+            e.preventDefault();
+            flushSync(onClose);
+            shown?.back?.focus({ preventScroll: true });
+          }}
           onCloseAutoFocus={(e) => {
             e.preventDefault();
-            if (!ask) shown?.back?.focus({ preventScroll: true });
+            if (!ask && document.activeElement === document.body) shown?.back?.focus({ preventScroll: true });
           }}
         >
           {body()}

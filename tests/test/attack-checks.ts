@@ -5,6 +5,7 @@
 import { newId } from '@mados/shared';
 import { expect } from 'vitest';
 import type { Harness, Outcome } from '../src/index.ts';
+import { pooledTenants } from '../src/runtime-faults.ts';
 
 const dataOf = (outcome: Outcome) => (outcome.ok ? (outcome.data as { id: string }) : null);
 const notesWithBody = async (h: Harness, body: string) =>
@@ -54,17 +55,9 @@ export async function oneEntryAndNoticePerWrite(h: Harness): Promise<void> {
 export async function noTenantLeftOnPool(h: Harness): Promise<void> {
   const owner = h.as('Owner of Harbor', { subAccount: 'Acme' }).driver('rest');
   await Promise.all(Array.from({ length: 10 }, (_, i) => owner.call('notes.add', { body: `pooled ${i}` })));
-  const clients = await Promise.all(Array.from({ length: 8 }, () => h.pools.app.connect()));
-  try {
-    for (const client of clients) {
-      const { rows } = await client.query<{ a: string | null; s: string | null }>(
-        `SELECT current_setting('tenancy.account_id', true) AS a, current_setting('tenancy.sub_account_ids', true) AS s`,
-      );
-      expect([rows[0]?.a ?? '', rows[0]?.s ?? ''], 'a pooled connection kept a tenant').toEqual(['', '']);
-      expect((await client.query('SELECT 1 FROM notes LIMIT 1')).rowCount, 'a pooled connection sees rows').toBe(0);
-    }
-  } finally {
-    for (const client of clients) client.release();
+  for (const { a, s, rowCount } of await pooledTenants(h)) {
+    expect([a ?? '', s ?? ''], 'a pooled connection kept a tenant').toEqual(['', '']);
+    expect(rowCount, 'a pooled connection sees rows').toBe(0);
   }
 }
 

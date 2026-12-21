@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button } from '@mados/ui';
-import { useNavigate } from '@tanstack/react-router';
+import { useNavigate, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState } from 'react';
 import { ApiProvider, useApi, useSession } from '../../api/api-context.tsx';
 import { visitorClient } from '../../api/visitor.ts';
@@ -11,7 +11,7 @@ import { useApp } from '../../app-context.tsx';
 import { asToolError } from '../../settings/access.tsx';
 import { SignInFrame } from './frame.tsx';
 
-type State = { kind: 'checking' } | { kind: 'done'; email: string } | { kind: 'gone'; why: string | null };
+type State = { kind: 'checking' } | { kind: 'done' } | { kind: 'gone'; why: string | null };
 
 export function EmailConfirmOpen({ token }: { token: string }) {
   const { session } = useSession();
@@ -34,7 +34,7 @@ function SignedOut({ token }: { token: string }) {
       (done) => {
         if (!live) return;
         if (done.next) window.location.assign(done.next);
-        else setState({ kind: 'done', email: done.email });
+        else setState({ kind: 'done' });
       },
       (error: unknown) => {
         if (!live) return;
@@ -56,7 +56,7 @@ function SignedIn({ token }: { token: string }) {
     if (token === '') return;
     let live = true;
     api.change('auth.email-confirmation.complete', { token }).then(
-      ({ data }) => live && setState({ kind: 'done', email: data.email }),
+      () => live && setState({ kind: 'done' }),
       (error: unknown) => {
         const refused = asToolError(error);
         if (live) setState({ kind: 'gone', why: refused.code === 'forbidden' ? refused.message : null });
@@ -78,7 +78,7 @@ function Shown({ state }: { state: State }) {
         <p className="text-body text-text-secondary" data-testid="email-confirm-gone">
           {state.why ?? t('emailConfirm.goneBody')}
         </p>
-        <Button asChild variant="secondary" className="self-start">
+        <Button asChild variant="secondary" size="lg" className="w-full text-heading">
           <a href="/">{t('emailConfirm.open')}</a>
         </Button>
       </SignInFrame>
@@ -86,12 +86,14 @@ function Shown({ state }: { state: State }) {
   }
   return (
     <SignInFrame title={t('emailConfirm.title')} testId="email-confirm">
-      <p className="text-body text-text-secondary" data-testid="email-confirm-done">
-        {t('emailConfirm.body', { email: state.email })}
-      </p>
-      <Button asChild variant="primary" className="self-start">
+      <Button asChild variant="primary" size="lg" className="w-full text-heading">
         <a href="/">{t('emailConfirm.open')}</a>
       </Button>
     </SignInFrame>
   );
+}
+
+export function EmailConfirmScreen() {
+  const { token } = useSearch({ from: '/auth/email/confirm' });
+  return <EmailConfirmOpen token={token} />;
 }

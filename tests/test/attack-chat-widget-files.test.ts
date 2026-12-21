@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { serve } from '../src/cli/serve.ts';
 import { request as httpRequest, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
-import { join, resolve } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { acceptanceTemplate } from '../src/acceptance/index.ts';
 import { boot, type Driver, type Harness, type Outcome } from '../src/index.ts';
 
-const ROOT = resolve(import.meta.dirname, '../..');
 
 let h: Harness;
 let server: Server | undefined;
@@ -48,19 +47,11 @@ beforeAll(async () => {
       return (url, init) => (viaFront ? overFront(url, init) : Promise.resolve(app.request(url, init)));
     },
   });
-  const { startHttp } = (await import(join(ROOT, 'apps/api/src/http.ts'))) as { startHttp: (options: Record<string, unknown>) => Promise<Server> };
-  server = await startHttp({
-    port: 0,
-    role: 'api',
-    version: 'test',
-    webRoot: null,
-    database: { query: () => Promise.resolve({ rows: [] }) },
-    fetch: async (request: Request) => {
+  server = await serve(0, async (request) => {
       const url = new URL(request.url);
       const body = request.method === 'GET' || request.method === 'HEAD' ? undefined : await request.text();
       if (!api) throw new Error('the harness is not booted');
       return api.request(`https://${url.host}${url.pathname}${url.search}`, { method: request.method, headers: request.headers, ...(body === undefined ? {} : { body }) });
-    },
   });
   frontPort = (server.address() as AddressInfo).port;
 }, 10 * 60_000);

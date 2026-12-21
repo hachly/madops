@@ -2,29 +2,41 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon, Mono, Sheet, SheetContent } from '@mados/ui';
+import { Button, Icon, Mono, Notice, Sheet, SheetContent } from '@mados/ui';
 import { ArrowDown, ArrowUp, Copy, FileText, Plus, Settings2, Trash2 } from 'lucide-react';
-import { useEffect, useState } from 'react';
-import { useApi } from '../../api/api-context.tsx';
+import { useEffect, useEffectEvent, useState } from 'react';
+import { useApi, type Query } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import { useAct } from '../../money/common.tsx';
 import { PROJECT_READS } from '../common.tsx';
 import { AddPageDialog, PageSettings } from '../project/page-detail.tsx';
-import type { Project } from '../types.ts';
+import type { Project, SitePage } from '../types.ts';
 
-export function PagesSheet({ open, onOpenChange, project: given, pageId, onOpen, onChanged: told }: { open: boolean; onOpenChange: (open: boolean) => void; project: Project; pageId: string; onOpen: (pageId: string) => void; onChanged: () => void }) {
+export type ProjectRead = Pick<Query<Project>, 'refresh' | 'refreshing' | 'error'>;
+
+export function PagesSheet({ open, onOpenChange, project, pageId, onOpen, onChanged, read, saveFirst }: { read: ProjectRead; saveFirst: () => Promise<void>; open: boolean; onOpenChange: (open: boolean) => void; project: Project; pageId: string; onOpen: (pageId: string) => void; onChanged: () => void }) {
   const { t } = useApp();
   const act = useAct();
-  const api = useApi();
-  const [project, setProject] = useState<Project>(given);
-  const refresh = () => void api.call('sites.projects.get', { id: given.id }).then((now) => setProject(now as Project), () => undefined);
+  const { cache } = useApi();
+  const [ready, setReady] = useState(false);
+  const { refresh, refreshing, error } = read;
+  // Only flush when opening. A page change replaces the editor session while the drawer stays open.
+  const flush = useEffectEvent(saveFirst);
   useEffect(() => {
-    if (open) refresh();
-  }, [open, given.id]);
-  const onChanged = () => {
-    refresh();
-    told();
-  };
+    if (!open) return;
+    let active = true;
+    void flush().then(async () => {
+      if (!active) return;
+      cache.invalidate('sites.projects.get');
+      await refresh();
+      if (active) setReady(true);
+    });
+    return () => {
+      active = false;
+      setReady(false);
+    };
+  }, [open, refresh, cache]);
+  const pending = !ready || refreshing;
   const [adding, setAdding] = useState(false);
   const [settingsOf, setSettingsOf] = useState<string | null>(null);
   const steps = project.type === 'funnel';
@@ -34,15 +46,16 @@ export function PagesSheet({ open, onOpenChange, project: given, pageId, onOpen,
     <>
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent title={steps ? t('sites.project.steps') : t('sites.project.pages')} closeLabel={t('shell.close')} className="w-110" data-testid="editor-pages">
-          {shown ? (
+          {error ? <Notice tone="danger" title={t('sites.project.notFound')} description={error.message} /> : null}
+          {shown && ready ? (
             <div className="flex flex-col gap-3">
               <Button variant="ghost" size="sm" className="self-start" onClick={() => setSettingsOf(null)}>
                 {t('sites.editor.allPages')}
               </Button>
-              <PageSettings key={`${shown.id}:${project.version}`} project={project} page={shown} onSaved={onChanged} />
+              <EditorPageSettings key={shown.id} project={project} shown={shown} onChanged={onChanged} />
             </div>
           ) : (
-            <div className="flex flex-col gap-2">
+            <fieldset className="flex min-w-0 flex-col gap-2" disabled={pending || error !== null} aria-busy={pending}>
               <ol className="flex flex-col gap-1">
                 {project.pages.map((p, i) => {
                   const before = i > 1 ? (project.pages[i - 2]?.id ?? null) : null;
@@ -85,7 +98,7 @@ export function PagesSheet({ open, onOpenChange, project: given, pageId, onOpen,
                 <Icon icon={Plus} size="sm" />
                 {steps ? t('sites.page.addStep') : t('sites.page.add')}
               </Button>
-            </div>
+            </fieldset>
           )}
         </SheetContent>
       </Sheet>
@@ -100,5 +113,26 @@ export function PagesSheet({ open, onOpenChange, project: given, pageId, onOpen,
         }}
       />
     </>
+  );
+}
+
+// Advance the version only if no one else edited these settings.
+function EditorPageSettings({ project, shown, onChanged }: { project: Project; shown: SitePage; onChanged: () => void }) {
+  const [base, setBase] = useState(project);
+  const page = base.pages.find((p) => p.id === shown.id);
+  if (!page) return null;
+  const unchanged =
+    page.name === shown.name && page.path === shown.path && page.notFound === shown.notFound &&
+    page.seo.title === shown.seo.title && page.seo.description === shown.seo.description &&
+    page.seo.image === shown.seo.image && page.seo.canonical === shown.seo.canonical && page.seo.noindex === shown.seo.noindex;
+  return (
+    <PageSettings
+      project={unchanged && project.version > base.version ? project : base}
+      page={page}
+      onSaved={(saved) => {
+        setBase(saved);
+        onChanged();
+      }}
+    />
   );
 }

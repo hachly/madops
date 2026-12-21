@@ -109,10 +109,10 @@ describe("the held calls in an agent step's test", () => {
     const sendCard = cards.nth(0);
     const tagCard = cards.nth(1);
     await sendCard.getByTestId('test-step-held-approve').dblclick({ timeout: WAIT });
-    await sendCard.getByText('Approved and done as you.').waitFor({ state: 'visible', timeout: WAIT });
+    await sendCard.getByText('Approved and done as you').waitFor({ state: 'visible', timeout: WAIT });
     await until(() => Promise.resolve(sent() > 0 ? true : null), 'the approved email to go', WAIT);
     await tagCard.getByTestId('test-step-held-reject').click({ timeout: WAIT });
-    await tagCard.getByText('Rejected: not done.').waitFor({ state: 'visible', timeout: WAIT });
+    await tagCard.getByText('Rejected: not done').waitFor({ state: 'visible', timeout: WAIT });
     await h.engine?.settle();
     await pause(2_000);
     expect({

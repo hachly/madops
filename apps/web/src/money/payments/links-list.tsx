@@ -70,7 +70,6 @@ export function PaymentLinksList({ creating, onNew, onClosed }: { creating: bool
           empty={(d) => d.links.length === 0}
           icon={Link2}
           emptyTitle={view !== 'all' || state.narrowed ? t('money.payments.noMatch') : t('money.link.empty')}
-          emptyDescription={view !== 'all' || state.narrowed ? t('money.payments.noMatchDescription') : t('money.link.emptyDescription')}
           emptyAction={view !== 'all' || state.narrowed ? undefined : <Button variant="primary" onClick={onNew}>{t('money.link.new')}</Button>}
           testId="payment-links"
         >
@@ -131,10 +130,7 @@ export function PaymentLinksList({ creating, onNew, onClosed }: { creating: bool
                     </TableCell>
                     <TableCell>{format.date(new Date(l.createdAt))}</TableCell>
                     <TableCell onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                      <span className="flex items-center gap-2">
-                        <Switch checked={l.active} onCheckedChange={(v) => turn(l, v)} aria-label={t('money.link.activeLabel')} data-testid="payment-link-active" />
-                        <span className={l.active ? 'text-text' : 'text-text-muted'}>{t(l.active ? 'money.link.view.on' : 'money.link.view.off')}</span>
-                      </span>
+                      <Switch checked={l.active} onCheckedChange={(v) => turn(l, v)} aria-label={t('money.link.activeLabel')} data-testid="payment-link-active" />
                     </TableCell>
                   </TableRow>
                 ))}
@@ -221,13 +217,13 @@ function LinkDialog({ open, link, onClose }: { open: boolean; link: PaymentLink 
           }}
         >
           {error ? <Notice tone="danger" title={t('money.link.refused')} description={error.message} /> : null}
-          {products.length === 0 ? <Notice tone="warning" title={t('money.link.noProducts')} description={t('money.link.noProductsDescription')} /> : null}
+          {products.length === 0 ? <Notice tone="warning" title={t('money.link.noProducts')} /> : null}
           <FieldRow label={t('money.link.name')} htmlFor="link-name">
-            <Input id="link-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('money.link.namePlaceholder')} data-testid="payment-link-name-input" />
+            <Input id="link-name" value={name} onChange={(e) => setName(e.target.value)} data-testid="payment-link-name-input" />
           </FieldRow>
           {items.map((item, i) => (
             <fieldset key={item.key} className="flex flex-col gap-2 rounded-md border border-border p-3" data-testid={`payment-link-item-${i}`}>
-              <legend className="px-1 text-small text-text-muted">{t('money.link.itemN', { n: i + 1 })}</legend>
+              <legend className={items.length === 1 ? 'sr-only' : 'px-1 text-small text-text-muted'}>{t('money.link.itemN', { n: i + 1 })}</legend>
               <div className="flex items-center gap-2">
                 <Select value={item.priceId ?? ''} onValueChange={(v) => set(item.key, { priceId: v })}>
                   <SelectTrigger className="min-w-0 flex-1" aria-label={t('money.link.priceN', { n: i + 1 })} data-testid={`payment-link-price-${i}`}>

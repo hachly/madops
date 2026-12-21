@@ -127,7 +127,7 @@ async function openNew(page: BrowserPage, list: string, broken: string[]): Promi
   if (!(await shows(own, 2_000))) broken.push(`${list}: no line offers building it through one's own assistant`);
   else {
     const line = (await own.innerText()).replace(/\s+/g, ' ');
-    if (!/MCP/.test(line)) broken.push(`${list}: the own-assistant line names no MCP server: ${line}`);
+    if (!/\/mcp\b/.test(line)) broken.push(`${list}: the own-assistant line shows no MCP server address: ${line}`);
     const address = (await dialog.getByTestId('create-mcp-address').innerText().catch(() => '')).trim();
     if (!/\/mcp$/.test(address)) broken.push(`${list}: the MCP server address offered is "${address}"`);
   }
@@ -206,10 +206,10 @@ export async function sitesNewOffersBothWays(ctx: Ctx, looks: readonly Look[], c
     try {
       if (await openNew(page, at('the whole Sites list, with AI'), broken)) {
         const label = await pick(page, 'ai');
-        if (label !== 'Continue in AI Studio') broken.push(`${at('the whole Sites list')}: with AI the button reads "${label}", not Continue in AI Studio`);
-        const studio = page.getByTestId('ai-studio');
-        if (!(await shows(studio))) broken.push(`${at('the whole Sites list')}: Create with AI opened no AI Studio (${page.url()}); the page says ${await words(page, 300)}`);
-        else if ((await studio.getAttribute('data-type')) !== 'website') broken.push(`${at('the whole Sites list')}: the AI Studio opened on ${await studio.getAttribute('data-type')}, not a website`);
+        if (label !== 'Describe your Site') broken.push(`${at('the whole Sites list')}: with AI the button reads "${label}", not Describe your Site`);
+        const studio = page.getByRole('dialog').getByTestId('ai-studio');
+        if (!(await shows(studio))) broken.push(`${at('the whole Sites list')}: Create with AI did not open a Site description dialog (${page.url()}); the page says ${await words(page, 300)}`);
+        else if ((await studio.getAttribute('data-type')) !== 'website') broken.push(`${at('the whole Sites list')}: the Site description dialog opened on ${await studio.getAttribute('data-type')}, not a website`);
       }
     } finally {
       await close(page);
@@ -247,9 +247,9 @@ export async function sitesNewOffersBothWays(ctx: Ctx, looks: readonly Look[], c
       try {
         if (await openNew(page, at(`${tab}, with AI`), broken)) {
           await pick(page, 'ai');
-          const studio = page.getByTestId('ai-studio');
-          if (!(await shows(studio))) broken.push(`${at(tab)}: Create with AI opened no AI Studio (${page.url()})`);
-          else if ((await studio.getAttribute('data-type')) !== type) broken.push(`${at(tab)}: the AI Studio opened on ${await studio.getAttribute('data-type')}, not ${type}s`);
+          const studio = page.getByRole('dialog').getByTestId('ai-studio');
+          if (!(await shows(studio))) broken.push(`${at(tab)}: Create with AI did not open a Site description dialog (${page.url()})`);
+          else if ((await studio.getAttribute('data-type')) !== type) broken.push(`${at(tab)}: the Site description dialog opened on ${await studio.getAttribute('data-type')}, not ${type}s`);
           else await shot(page, `sites-new-${type}-studio`, look);
         }
       } finally {

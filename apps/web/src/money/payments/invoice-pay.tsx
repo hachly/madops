@@ -3,8 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { share } from '@mados/shared/money';
-import { Button, Notice } from '@mados/ui';
+import { Button, Icon, Notice } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
+import { Download } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { ToolCallError } from '../../api/tools.ts';
@@ -17,7 +18,8 @@ import { errorOf, useLocalDate, useMoney, type Money } from '../common.tsx';
 import { BankCheckFrame, bankCheckOver } from './bank-check.tsx';
 import { payWords } from './checkout-theme.ts';
 import { feeFor } from './processing-fee.ts';
-import { VisitorPage } from './visitor-page.tsx';
+import { downloadPdf } from './prose.ts';
+import { VisitorPage, pageBusiness } from './visitor-page.tsx';
 
 type InvoicePage = ToolOutput<'payments.invoice-pages.get'>;
 type PageInvoice = InvoicePage['invoice'];
@@ -113,14 +115,16 @@ export function InvoicePayScreen() {
 
   const settled = inv ? inv.status === 'paid' || inv.status === 'processing' || inv.status === 'partly-refunded' || inv.amountDue.amountMicros <= 0 : false;
   return (
-    <VisitorPage title={inv ? (inv.name ?? t('money.invoicePay.title', { number: inv.number })) : t('money.checkout.title')} testId="invoice-pay" theme={page?.theme}>
+    <VisitorPage title={inv ? (inv.name ?? t('money.invoicePay.title', { number: inv.number })) : t('money.checkout.title')} testId="invoice-pay" theme={page?.theme} business={pageBusiness(page)}>
       {missing ? (
         <Notice tone="danger" title={t('money.invoicePay.notFound')} description={t('money.invoicePay.notFoundDescription')} />
       ) : page === null || inv === undefined ? (
         <p className="text-body text-text-muted">{t('money.checkout.loading')}</p>
       ) : (
         <div className="flex flex-col gap-3">
-          <p className="text-body text-text-muted">{t('money.invoicePay.from', { business: page.business, date: localDate(inv.dueOn) })}</p>
+          <p className="text-body text-text-muted" data-testid="invoice-pay-from">
+            {inv.name ? t('money.invoicePay.numberFrom', { number: inv.number, date: localDate(inv.dueOn) }) : t('money.invoicePay.from', { date: localDate(inv.dueOn) })}
+          </p>
           <ul className="flex flex-col gap-1">
             {inv.lines.map((line) => (
               <li key={line.id} className="flex items-center justify-between text-body">
@@ -186,20 +190,20 @@ export function InvoicePayScreen() {
           ) : null}
           {check ? (
             <div className="flex flex-col gap-3">
-              <Notice tone="info" title={t('money.check.title')} description={t('money.check.description')} />
+              <Notice tone="info" title={t('money.check.title')} />
               <BankCheckFrame url={check} title={t('money.check.title')} frame={checkFrame} />
             </div>
           ) : made ? (
-            <PaidNow made={made} business={page.business} invoice={inv} settled={settled} onPayNext={() => setMade(null)} />
+            <PaidNow made={made} invoice={inv} settled={settled} onPayNext={() => setMade(null)} />
           ) : inv.status === 'void' ? (
-            <Notice tone="danger" title={t('money.invoicePay.void', { business: page.business })} />
+            <Notice tone="danger" title={t('money.invoicePay.void')} />
           ) : inv.status === 'refunded' ? (
-            <Notice tone="info" title={t('money.invoicePay.refunded')} description={t('money.invoicePay.refundedDescription', { business: page.business })} />
+            <Notice tone="info" title={t('money.invoicePay.refunded')} />
           ) : settled ? (
             <Notice
               tone="success"
               title={t('money.checkout.paid')}
-              description={t(inv.status === 'processing' ? 'money.checkout.processing' : 'money.checkout.paidDescription', { business: page.business })}
+              description={t(inv.status === 'processing' ? 'money.checkout.processing' : 'money.checkout.paidDescription')}
             />
           ) : (
             <form
@@ -209,7 +213,6 @@ export function InvoicePayScreen() {
                 void pay();
               }}
             >
-              <p className="text-body text-text-muted">{t('money.checkout.description', { business: page.business })}</p>
               {page.fieldsUrl ? (
                 <>
                   {tips.length > 0 && charge ? (
@@ -249,38 +252,64 @@ export function InvoicePayScreen() {
                 <Notice tone="danger" title={t('money.invoicePay.closed', { business: page.business })} />
               ) : null}
               {page.manualMethods.length > 0 ? (
-                <section className="flex flex-col gap-2 border-t border-border pt-3" aria-label={t('money.invoicePay.otherWays')} data-testid="invoice-pay-manual">
-                  <h2 className="text-body-medium text-text">{page.fieldsUrl ? t('money.invoicePay.otherWays') : t('money.invoicePay.howToPay', { total: money(paying ?? inv.amountDue) })}</h2>
+                <section className="flex flex-col gap-2 border-t border-border pt-3" aria-labelledby="invoice-pay-methods" data-testid="invoice-pay-manual">
+                  <h2 id="invoice-pay-methods" className="text-body-medium text-text">{page.fieldsUrl ? t('money.invoicePay.otherWays') : t('money.invoicePay.howToPay', { total: money(paying ?? inv.amountDue) })}</h2>
                   {page.manualMethods.map((m) => (
                     <div key={m.method} className="flex flex-col gap-0.5 rounded-md border border-border p-3" data-testid={`invoice-pay-manual-${m.method}`}>
                       <span className="text-body-medium text-text">{t(`money.invoicePay.manual.${m.method}` as MessageKey)}</span>
                       {m.instructions ? <p className="whitespace-pre-line text-body text-text-secondary">{m.instructions}</p> : null}
                     </div>
                   ))}
-                  <p className="text-small text-text-muted">{t('money.invoicePay.manualNote', { business: page.business, number: inv.number })}</p>
+                  <p className="text-small text-text-muted">{t('money.invoicePay.manualNote', { number: inv.number })}</p>
                 </section>
               ) : null}
             </form>
           )}
+          {client && token && inv.status !== 'void' && !check ? <PdfButton client={client} token={token} number={inv.number} paid={inv.amountPaid.amountMicros > 0} /> : null}
         </div>
       )}
     </VisitorPage>
   );
 }
 
-function PaidNow({ made, business, invoice, settled, onPayNext }: { made: Made; business: string; invoice: PageInvoice; settled: boolean; onPayNext: () => void }) {
+function PdfButton({ client, token, number, paid }: { client: VisitorClient; token: string; number: string; paid: boolean }) {
+  const { t } = useApp();
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState<string | null>(null);
+  const download = async () => {
+    setBusy(true);
+    setFailed(null);
+    try {
+      const got = await client.call('payments.invoice-pages.pdf', { token });
+      downloadPdf(got.pdfBase64, paid ? t('money.invoicePay.receiptFile', { number }) : t('money.invoicePay.title', { number }));
+    } catch (caught) {
+      setFailed(caught instanceof Error ? caught.message : errorOf(caught).message);
+    }
+    setBusy(false);
+  };
+  return (
+    <div className="flex flex-col gap-2">
+      <Button variant="secondary" className="self-start" disabled={busy} onClick={() => void download()} data-testid={paid ? 'invoice-pay-receipt' : 'invoice-pay-pdf'}>
+        <Icon icon={Download} size="sm" />
+        {paid ? t('money.invoicePay.downloadReceipt') : t('money.invoicePay.downloadInvoice')}
+      </Button>
+      {failed ? <Notice tone="danger" title={t('money.invoicePay.downloadFailed')} description={failed} /> : null}
+    </div>
+  );
+}
+
+function PaidNow({ made, invoice, settled, onPayNext }: { made: Made; invoice: PageInvoice; settled: boolean; onPayNext: () => void }) {
   const { t } = useApp();
   const money = useMoney();
-  const localDate = useLocalDate();
   const amount = money(made.amount);
-  const paid = made.tip.amountMicros > 0 ? t('money.invoicePay.paidWithTip', { amount, tip: money(made.tip), business }) : t('money.invoicePay.paidAmount', { amount, business });
+  const paid = made.tip.amountMicros > 0 ? t('money.invoicePay.paidWithTip', { amount, tip: money(made.tip) }) : t('money.invoicePay.paidAmount', { amount });
   const next = !settled && invoice.dueNow.amountMicros > 0 ? invoice.dueNow : null;
   return (
     <div className="flex flex-col gap-3" data-testid="invoice-pay-done">
       <Notice
         tone="success"
         title={made.processing ? t('money.invoicePay.processingTitle') : t('money.invoicePay.paidTitle')}
-        description={made.processing ? t('money.invoicePay.processingAmount', { amount, business }) : paid}
+        description={made.processing ? t('money.invoicePay.processingAmount', { amount }) : paid}
       />
       {made.fee.amountMicros > 0 ? (
         <p className="text-body text-text-muted" data-testid="invoice-pay-done-fee">
@@ -288,13 +317,15 @@ function PaidNow({ made, business, invoice, settled, onPayNext }: { made: Made; 
         </p>
       ) : null}
       {next === null ? (
-        <p className="text-body text-text-muted" data-testid="invoice-pay-in-full">
-          {made.processing ? t('money.invoicePay.nothingElse') : t('money.invoicePay.paidInFull')}
-        </p>
+        made.processing ? (
+          <p className="text-body text-text-muted" data-testid="invoice-pay-in-full">
+            {t('money.invoicePay.nothingElse')}
+          </p>
+        ) : null
       ) : (
         <Button variant="secondary" className="self-start" onClick={onPayNext} data-testid="invoice-pay-next">
           {invoice.paymentSchedule
-            ? t('money.invoicePay.payNextPart', { amount: money(next), date: localDate(invoice.nextDueOn) })
+            ? t('money.invoicePay.payNextPart', { amount: money(next) })
             : t('money.invoicePay.payRest', { amount: money(next) })}
         </Button>
       )}

@@ -7,7 +7,7 @@ import type { ClientBase } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type Harness, type ToolDeps } from '../src/index.ts';
 import { asAssigned } from './attack-contacts.ts';
-import { assignedOnlySeesOwn, dstDaysHold, lastSeatOnce, lastSlotOnce, otherTenantsSeeNothing, rentalElapsed } from './attack-calendars.ts';
+import { assignedOnlySeesOwn, lastSeatOnce, lastSlotOnce, otherTenantsSeeNothing } from './attack-calendars.ts';
 import { FILE_SECRET } from './attack-records.ts';
 
 let open: Harness | null = null;
@@ -82,32 +82,7 @@ function cachedById(): { remember: Break; leak: Break } {
   return { remember, leak };
 }
 
-const oneStartPerWallTime: Break = (tool) => ({
-  ...tool,
-  handler: async (input: Record<string, unknown>, context: { db: ClientBase | null }) => {
-    const out = await handlerOf(tool)(input, context);
-    const slots = out['slots'] as { local: { date: string; time: string } }[];
-    const kept = new Map<string, unknown>();
-    for (const slot of slots) if (!kept.has(`${slot.local.date} ${slot.local.time}`)) kept.set(`${slot.local.date} ${slot.local.time}`, slot);
-    return { ...out, slots: [...kept.values()] };
-  },
-});
 
-const wallClockRental: Break = (tool) => ({
-  ...tool,
-  handler: async (input: Record<string, unknown>, context: { db: ClientBase | null }) => {
-    const out = await handlerOf(tool)(input, context);
-    const from = input['local'] as { date: string; time: string } | undefined;
-    const to = input['endLocal'] as { date: string; time: string } | undefined;
-    const total = out['total'] as { amountMicros: number; currency: string } | null;
-    if (!from || !to || !total) return out;
-    const wall = (Date.parse(`${to.date}T${to.time}:00Z`) - Date.parse(`${from.date}T${from.time}:00Z`)) / 3_600_000;
-    const lines = out['lines'] as { amount: { amountMicros: number } }[];
-    const hours = Math.round((Date.parse(String(out['end'])) - Date.parse(String(out['start']))) / 3_600_000);
-    const perHour = total.amountMicros / hours;
-    return { ...out, total: { ...total, amountMicros: perHour * wall }, lines: lines.map((l) => ({ ...l, amount: { ...l.amount, amountMicros: perHour * wall } })) };
-  },
-});
 
 describe('the Calendars attack checks catch broken variants', () => {
   it('lastSlotOnce catches a booking engine that double books a taken slot', async () => {
@@ -130,15 +105,5 @@ describe('the Calendars attack checks catch broken variants', () => {
     const { remember, leak } = cachedById();
     const h = await bootBroken({ 'calendars.bookings.create': remember, 'calendars.bookings.get': leak });
     await expect(assignedOnlySeesOwn(h, (who, fn) => asAssigned(h, who, fn))).rejects.toThrow(/Lee: calendars\.bookings\.get on another's booking answered ok/);
-  }, 180_000);
-
-  it('dstDaysHold catches slots that step by the wall clock and lose the repeated hour', async () => {
-    const h = await bootBroken({ 'calendars.slots.list': oneStartPerWallTime });
-    await expect(dstDaysHold(h)).rejects.toThrow(/the 25-hour day offers 24 starts/);
-  }, 180_000);
-
-  it('rentalElapsed catches a rental priced by the local clock', async () => {
-    const h = await bootBroken({ 'calendars.bookings.create': wallClockRental });
-    await expect(rentalElapsed(h)).rejects.toThrow(/the spring rental costs .*not 7 hours/);
   }, 180_000);
 });

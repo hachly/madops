@@ -2,9 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import type { TenantDatabase } from '@mados/db';
 import type { AnyTool, PermissionCheck } from '@mados/tools';
-import type { ClientBase } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { BootOptions } from '../src/index.ts';
 import type { AccessHarness } from './access/support.ts';
@@ -39,26 +37,6 @@ const everyVisitorCallListed = (check: PermissionCheck): PermissionCheck => ({
     request.tenant.principal.kind === 'visitor' && (request.via?.length ?? 0) > 0 ? check.check({ ...request, visitorMayCall: true }) : check.check(request),
 });
 
-const reachesEverything = (db: TenantDatabase): Pick<TenantDatabase, 'withTenantClient'> => ({
-  withTenantClient: (tenant, fn) =>
-    db.withTenantClient(tenant, (client) => {
-      const query = client.query.bind(client) as (...args: unknown[]) => unknown;
-      const wrapped = new Proxy(client, {
-        get(target, prop, receiver) {
-          if (prop === 'query') {
-            return (...args: unknown[]) => {
-              const first = args[0];
-              const named = typeof first === 'object' && first !== null ? (first as { name?: unknown }).name : undefined;
-              return named === 'tools.nested_reach' ? Promise.resolve({ rows: [{ ok: true }], rowCount: 1 }) : query(...args);
-            };
-          }
-          const value: unknown = Reflect.get(target, prop, receiver);
-          return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
-        },
-      }) as ClientBase;
-      return fn(wrapped as Parameters<typeof fn>[0]);
-    }),
-});
 
 const undoNeverAsks: NonNullable<BootOptions['records']> = {
   wrap: (module) => ({
@@ -79,7 +57,7 @@ describe('the platform attack checks catch broken stacks', () => {
   });
 
   it('nestedCallsStayInReach catches a runtime that runs a nested call in any Sub-account named', async () => {
-    const h = await broken({ runtimeDatabase: reachesEverything });
+    const h = await broken({ runtimeFault: 'allow-nested-reach' });
     await expect(nestedCallsStayInReach(h)).rejects.toThrow(/Kim's nested call in Birch: \{"ok":true/);
   });
 

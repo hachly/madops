@@ -2,18 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { screens } from '../routes/screens.ts';
 import { createRoute, lazyRouteComponent, redirect } from '@tanstack/react-router';
 import { subAccountRoute } from '../routes/base.tsx';
 import { validateAgentsSearch } from './search.ts';
 
-const screens = () => import('./screens.ts');
-
 const parent = () => subAccountRoute;
 
-const list = createRoute({ getParentRoute: parent, path: 'ai-agents', validateSearch: validateAgentsSearch, component: lazyRouteComponent(screens, 'AgentsScreen') });
-const agent = createRoute({ getParentRoute: parent, path: 'ai-agents/agents/$agentId', staticData: { focus: true }, component: lazyRouteComponent(screens, 'AgentScreen') });
-const knowledgeBase = createRoute({ getParentRoute: parent, path: 'ai-agents/knowledge/$knowledgeBaseId', component: lazyRouteComponent(screens, 'KnowledgeBaseScreen') });
-const routine = createRoute({ getParentRoute: parent, path: 'ai-agents/routines/$routineId', component: lazyRouteComponent(screens, 'RoutineScreen') });
+const list = createRoute({ getParentRoute: parent, path: 'ai-agents', validateSearch: validateAgentsSearch, component: lazyRouteComponent(screens['ai-agents'], 'AgentsScreen') });
+const agent = createRoute({ getParentRoute: parent, path: 'ai-agents/agents/$agentId', staticData: { focus: true }, component: lazyRouteComponent(() => import('./agents/builder-page.tsx'), 'AgentScreen') });
+const knowledgeBase = createRoute({ getParentRoute: parent, path: 'ai-agents/knowledge/$knowledgeBaseId', component: lazyRouteComponent(() => import('./knowledge/knowledge-page.tsx'), 'KnowledgeBaseScreen') });
+const routine = createRoute({ getParentRoute: parent, path: 'ai-agents/routines/$routineId', component: lazyRouteComponent(() => import('./routines/routine-page.tsx'), 'RoutineScreen') });
 const assistant = createRoute({
   getParentRoute: parent,
   path: 'ai-agents/assistant',

@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Card, Icon } from '@mados/ui';
-import { Circle, CircleCheck, ListChecks } from 'lucide-react';
+import { Circle, CircleCheck } from 'lucide-react';
 import { useLocation } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useAllowed } from '../api/boot.ts';
@@ -79,8 +79,8 @@ function OwnNumber({ session, subAccountId, onRead }: { session: Session; subAcc
   return null;
 }
 
-export function AgencySetupGuide({ clients, ownBusiness = null }: { clients: number | null; ownBusiness?: string | null }) {
-  const { t, format } = useApp();
+export function AgencySetupGuide({ clients, ownBusiness = null, onWatchVideo }: { clients: number | null; ownBusiness?: string | null; onWatchVideo?: (() => void) | undefined }) {
+  const { t } = useApp();
   const { session } = useSession();
   const returningTo = useLocation({ select: (location) => location.state.onboardingStep });
   const key = hiddenKey(session?.userId ?? '');
@@ -99,14 +99,14 @@ export function AgencySetupGuide({ clients, ownBusiness = null }: { clients: num
   const planFirst = ownBusinessOnly(billing.data);
   const steps: Step[] = [
     { id: 'logo', done: brand ? brand.logoUrl !== null : null, href: '/agency/settings/brands' },
-    { id: 'domain', done: brands.data ? brands.data.brands.some((b) => b.domains.some((d) => d.purpose === 'app' && d.status === 'verified')) : null, href: '/agency/settings/brands' },
-    { id: 'email', done: brand ? !brand.email.neutral : null, href: '/agency/settings/brands' },
+    { id: 'domain', done: brands.data ? brands.data.brands.some((b) => b.domains.some((d) => d.purpose === 'app' && d.status === 'verified')) : null, href: '/agency/settings/brands#brand-domains' },
+    { id: 'email', done: brand ? !brand.email.neutral : null, href: '/agency/settings/brands#brand-email' },
     { id: 'card', done: billing.data ? billing.data.card !== null : null, href: '/agency/settings/billing' },
     { id: 'phone', done: ownBusiness === null ? null : hasNumber, href: `/s/${ownBusiness ?? ''}/settings/phone-numbers` },
     { id: 'team', done: users.data && invitations.data ? users.data.users.length > 1 || invitations.data.invitations.length > 0 : null, href: '/agency/settings/staff' },
     { id: 'payments', done: brands.data ? brands.data.brands.some((b) => b.paymentAccountId !== null) : null, href: '/agency/settings/payment-accounts' },
     { id: 'snapshot', done: snapshots.data ? snapshots.data.snapshots.length > 0 : null, href: '/agency/snapshots' },
-    { id: 'client', done: clients === null ? null : clients > 0, href: planFirst ? CHOOSE_PLAN_HREF : '/agency/clients?create=1' },
+    { id: 'client', done: clients === null ? null : clients > 0, href: planFirst ? CHOOSE_PLAN_HREF : '/agency/sub-accounts?create=1' },
   ];
   const known = steps.filter((s) => s.done !== null && ACTIONS[s.id].every((tool) => allowed?.has(tool)));
   const reader = session !== null && ownBusiness !== null && hasNumber === null ? <OwnNumber session={session} subAccountId={ownBusiness} onRead={setHasNumber} /> : null;
@@ -121,17 +121,18 @@ export function AgencySetupGuide({ clients, ownBusiness = null }: { clients: num
   const guide = (
     <Card
       data-testid="agency-setup"
-      title={
-        <span className="inline-flex items-center gap-2">
-          <Icon icon={ListChecks} size="sm" className="text-text-muted" />
-          {t('agency.setup.title')}
-          <span className="text-small text-text-muted">{t('onboarding.home.progress', { done: format.number(known.filter((s) => s.done).length), total: format.number(known.length) })}</span>
-        </span>
-      }
+      title={t('agency.setup.title')}
       actions={
-        <Button size="sm" variant="ghost" onClick={hide} data-testid="agency-setup-hide">
-          {t('onboarding.home.hide')}
-        </Button>
+        <div className="flex items-center gap-1">
+          {onWatchVideo ? (
+            <Button size="sm" variant="ghost" onClick={onWatchVideo} data-testid="agency-setup-watch">
+              {t('onboarding.video.watch')}
+            </Button>
+          ) : null}
+          <Button size="sm" variant="ghost" onClick={hide} data-testid="agency-setup-hide">
+            {t('onboarding.home.hide')}
+          </Button>
+        </div>
       }
     >
       <ul className="flex flex-col px-3 pb-2">

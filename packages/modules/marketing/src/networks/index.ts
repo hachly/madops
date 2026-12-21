@@ -31,9 +31,6 @@ import { imageVariants, type FileLinkIssuer } from './variants.ts';
 import { createSignIn, relayAuthorize, type SignInConfirmation } from '@mados/networks';
 import { handleOf, relaySignIn, type RelayConnector } from '@mados/relay';
 
-export const CALLBACK_PATH = '/social/callback/:network';
-export type { AppCredentials } from './live.ts';
-
 export interface SocialApps {
   facebook?: AppCredentials;
   googleBusiness?: AppCredentials;
@@ -45,37 +42,6 @@ export interface SocialApps {
   tiktok?: AppCredentials;
   x?: AppCredentials;
   youtube?: AppCredentials;
-}
-
-export function socialAppsFromEnv(env: Readonly<Record<string, string | undefined>>): SocialApps {
-  const pair = (id: string, secret: string, comments?: string): AppCredentials | undefined => {
-    const clientId = env[id]?.trim();
-    const clientSecret = env[secret]?.trim();
-    const commenting = comments === undefined ? {} : env[comments]?.trim().toLowerCase() === 'on' ? { comments: true } : {};
-    return clientId && clientSecret ? { clientId, clientSecret, ...commenting } : undefined;
-  };
-  const apps: SocialApps = {};
-  const fb = pair('MADOS_FACEBOOK_APP_ID', 'MADOS_FACEBOOK_APP_SECRET', 'MADOS_FACEBOOK_COMMENTS');
-  if (fb) apps.facebook = fb;
-  const th = pair('MADOS_THREADS_APP_ID', 'MADOS_THREADS_APP_SECRET');
-  if (th) apps.threads = th;
-  const li = pair('MADOS_LINKEDIN_CLIENT_ID', 'MADOS_LINKEDIN_CLIENT_SECRET');
-  if (li) apps.linkedin = li;
-  const lp = pair('MADOS_LINKEDIN_PAGES_CLIENT_ID', 'MADOS_LINKEDIN_PAGES_CLIENT_SECRET');
-  if (lp) apps.linkedinPages = lp;
-  const pn = pair('MADOS_PINTEREST_APP_ID', 'MADOS_PINTEREST_APP_SECRET');
-  if (pn) apps.pinterest = pn;
-  const gb = pair('MADOS_GOOGLE_BUSINESS_CLIENT_ID', 'MADOS_GOOGLE_BUSINESS_CLIENT_SECRET');
-  if (gb) apps.googleBusiness = gb;
-  const ig = pair('MADOS_INSTAGRAM_CLIENT_ID', 'MADOS_INSTAGRAM_CLIENT_SECRET', 'MADOS_INSTAGRAM_COMMENTS');
-  if (ig) apps.instagram = ig;
-  const tt = pair('MADOS_TIKTOK_CLIENT_KEY', 'MADOS_TIKTOK_CLIENT_SECRET');
-  if (tt) apps.tiktok = tt;
-  const xa = pair('MADOS_X_CLIENT_ID', 'MADOS_X_CLIENT_SECRET');
-  if (xa) apps.x = xa;
-  const yt = pair('MADOS_YOUTUBE_CLIENT_ID', 'MADOS_YOUTUBE_CLIENT_SECRET', 'MADOS_YOUTUBE_COMMENTS');
-  if (yt) apps.youtube = yt;
-  return apps;
 }
 
 export function socialAvailabilityFromEnv(env: Readonly<Record<string, string | undefined>>): readonly string[] | null {
@@ -91,22 +57,6 @@ export function socialAvailabilityFromEnv(env: Readonly<Record<string, string | 
 export interface AdApps {
   meta?: MetaAdsApp;
   google?: GoogleAdsApp;
-}
-
-export function adAppsFromEnv(env: Readonly<Record<string, string | undefined>>): AdApps {
-  const value = (key: string) => env[key]?.trim() || undefined;
-  const createPaused = value('MADOS_ADS_CREATE_PAUSED')?.toLowerCase() !== 'off';
-  const apps: AdApps = {};
-  const metaId = value('MADOS_META_ADS_APP_ID');
-  const metaSecret = value('MADOS_META_ADS_APP_SECRET');
-  const configId = value('MADOS_META_ADS_CONFIG_ID');
-  if (metaId && metaSecret) apps.meta = { clientId: metaId, clientSecret: metaSecret, sharedMessagingApp: metaId === (value('MADOS_META_APP_ID') ?? value('MADOS_FACEBOOK_APP_ID')), createPaused, ...(configId ? { configId } : {}) };
-  const googleId = value('MADOS_GOOGLE_ADS_CLIENT_ID');
-  const googleSecret = value('MADOS_GOOGLE_ADS_CLIENT_SECRET');
-  const loginCustomerId = value('MADOS_GOOGLE_ADS_LOGIN_CUSTOMER_ID')?.replace(/-/g, '');
-  const managerId = loginCustomerId !== undefined && /^\d{10}$/.test(loginCustomerId) ? loginCustomerId : undefined;
-  if (googleId && googleSecret) apps.google = { clientId: googleId, clientSecret: googleSecret, createPaused, ...(managerId ? { loginCustomerId: managerId } : {}) };
-  return apps;
 }
 
 export interface LiveSocialOptions {

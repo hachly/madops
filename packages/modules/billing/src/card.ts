@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { ProviderRefusal, type FoundCharge, type FoundRefund, type PaymentProvider } from '@mados/payment-providers';
+import { ProviderRefusal, type FoundCharge, type FoundRefund, type PaymentMatch, type PaymentProvider } from '@mados/payment-providers';
 import type { Pool } from 'pg';
 import { CHECK_NEEDED, CHECK_NEEDED_WORDS, PLATFORM_ACCOUNT } from './core.ts';
 
@@ -12,9 +12,9 @@ export interface CardOnFile {
   readonly provider: string;
   charge(o: { amountMicros: number; currency: string; customer: string; description: string; subAccountId?: string; idempotencyKey: string; savedToken?: string }): Promise<{ id: string; status: 'succeeded' | 'processing' }>;
   savedCard(customer: string): Promise<string | null>;
-  find?(o: { idempotencyKey: string; paymentId?: string }): Promise<FoundCharge | null>;
+  find?(o: PaymentMatch & { idempotencyKey: string; paymentId?: string }): Promise<FoundCharge | null>;
   refund(paymentId: string, amountMicros: number, idempotencyKey: string): Promise<{ id: string; status?: 'succeeded' | 'pending' }>;
-  findRefund?(paymentId: string, idempotencyKey: string): Promise<FoundRefund | null>;
+  findRefund?(paymentId: string, idempotencyKey: string, expected: PaymentMatch): Promise<FoundRefund | null>;
   card(customer: string): Promise<{ onFile: boolean; changedAt: number | null }>;
 }
 
@@ -29,11 +29,11 @@ export function cardOnFile(options: { pools: { migrator: Pool }; provider: Payme
   return {
     provider: provider.id,
     savedCard,
-    ...(findRefund ? { findRefund: (paymentId: string, idempotencyKey: string) => findRefund({ providerAccountId: PLATFORM_ACCOUNT, paymentId, idempotencyKey }) } : {}),
+    ...(findRefund ? { findRefund: (paymentId: string, idempotencyKey: string, expected: PaymentMatch) => findRefund({ providerAccountId: PLATFORM_ACCOUNT, paymentId, idempotencyKey, ...expected }) } : {}),
     ...(findCharge
       ? {
-          find: async (o: { idempotencyKey: string; paymentId?: string }): Promise<FoundCharge | null> => {
-            const found = await findCharge({ providerAccountId: PLATFORM_ACCOUNT, idempotencyKey: o.idempotencyKey, ...(o.paymentId === undefined ? {} : { paymentId: o.paymentId }) });
+          find: async (o: PaymentMatch & { idempotencyKey: string; paymentId?: string }): Promise<FoundCharge | null> => {
+            const found = await findCharge({ providerAccountId: PLATFORM_ACCOUNT, ...o });
             return found?.status === 'action_required' ? { id: found.id, status: 'failed', reason: CHECK_NEEDED_WORDS } : found;
           },
         }

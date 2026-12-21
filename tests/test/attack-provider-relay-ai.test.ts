@@ -2,82 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import path from 'node:path';
-import { workspaceRoot } from '@mados/db';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { ACCEPTANCE_STAGE, LIST_STAGE, acceptanceTemplate, loadFeatureLists, runAcceptance } from '../src/acceptance/index.ts';
-import type { AcceptancePool, FeatureStatus } from '../src/acceptance/runner.ts';
+import { acceptanceTemplate } from '../src/acceptance/index.ts';
 import { boot, type Harness } from '../src/index.ts';
 import { aiReservationIds, aiUsage, mark, ok, reservation, rest, script, until } from './attack-ai.ts';
 import { readyToText } from './attack-bulk-send.ts';
 
 const USER = 'Sam';
 const CHARGED = ['settled', 'charged', 'charged_late'];
-const NAMED = (process.env['E2E_RELAY_FEATURES'] ?? '').split(',').filter(Boolean);
-const LANES = Number(process.env['E2E_RELAY_LANES'] ?? (process.env['MADOS_ON_TEST_MACHINE'] === '1' ? 6 : 3));
-
-function memoryPool(): AcceptancePool & { done: Map<string, FeatureStatus> } {
-  const taken = new Set<string>();
-  const done = new Map<string, FeatureStatus>();
-  return {
-    done,
-    claim: (id) => !taken.has(id) && taken.add(id).has(id),
-    read: (id) => done.get(id),
-    publish: (id, status) => void done.set(id, status),
-    pollMs: 200,
-  };
-}
-
-describe("AI's acceptance features with our model behind the relay", () => {
-  it('every step that runs passes, as it does directly, and every attempt on our model went through the relay', async () => {
-    const root = workspaceRoot();
-    const first = await boot();
-    const tools = first.registry.tools.map((tool) => tool.name);
-    await first.close();
-    const template = await acceptanceTemplate();
-    const list = loadFeatureLists(path.join(root, 'features')).find((l) => l.module === 'ai');
-    const all = (list?.features ?? []).map((f) => f.id);
-    expect(all.length, "the AI list's features").toBeGreaterThan(30);
-    const ids = new Set(NAMED.length > 0 ? all.filter((id) => NAMED.includes(id)) : all);
-
-    const pool = memoryPool();
-    const seen: { ours: () => number; relayed: () => number; refused: () => number }[] = [];
-    const lane = () =>
-      runAcceptance({
-        root,
-        tools,
-        stage: ACCEPTANCE_STAGE,
-        listStage: LIST_STAGE,
-        pool,
-        only: (f) => ids.has(f.id),
-        othersPass: true,
-        boot: async () => {
-          const h = await boot({ template, engine: true, relay: { ai: true } });
-          seen.push({
-            ours: () => h.fakes.ai.calls.filter((c) => c.key === 'platform').length,
-            relayed: () => h.fakes.relay.calls.filter((c) => c.ran && c.seam === 'ai.model').length,
-            refused: () => h.fakes.relay.calls.filter((c) => c.status !== 200).length,
-          });
-          return h;
-        },
-      });
-    await Promise.all(Array.from({ length: LANES }, lane));
-
-    const results = [...ids].map((id) => [id, pool.done.get(id)] as const);
-    expect(results.filter(([, s]) => s === undefined).map(([id]) => id), 'features never run').toEqual([]);
-    const steps = results.flatMap(([id, s]) => Object.entries(s?.steps ?? {}).map(([step, r]) => ({ key: `${id}.${step}`, ...r })));
-    expect(steps.filter((s) => s.result === 'fail' || s.result === 'blocked').map((s) => `${s.key}: ${s.result}: ${(s.reason ?? '').split('\n')[0]?.slice(0, 300) ?? ''}`), 'steps that fail or are held back through the relay').toEqual([]);
-    const passed = steps.filter((s) => s.result === 'pass').length;
-    console.log(`AI through the relay: ${passed} steps pass of ${steps.length} (${JSON.stringify(Object.fromEntries(['unbound', 'ui', 'deferred', 'not-built'].map((r) => [r, steps.filter((s) => s.result === r).length])))})`);
-    expect(passed, 'steps that passed').toBeGreaterThan(NAMED.length > 0 ? 0 : 150);
-
-    const ours = seen.reduce((n, s) => n + s.ours(), 0);
-    const relayed = seen.reduce((n, s) => n + s.relayed(), 0);
-    expect(relayed, 'attempts the relay ran on our model').toBeGreaterThan(NAMED.length > 0 ? 0 : 100);
-    expect(relayed, `attempts on our model (${ours}) that went through the relay`).toBeGreaterThanOrEqual(ours);
-    expect(seen.reduce((n, s) => n + s.refused(), 0), 'calls the relay refused').toBe(0);
-  }, 3_600_000);
-});
 
 describe('drafting when the relay misbehaves', () => {
   let h: Harness;

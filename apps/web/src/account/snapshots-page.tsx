@@ -30,7 +30,7 @@ import {
   fold,
 } from '@mados/ui';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Camera, Download, History, Layers, Link2, MoreHorizontal, Plus, RefreshCw, Send, Sparkles, Trash2 } from 'lucide-react';
+import { Camera, Download, History, Layers, Link2, MoreHorizontal, Plus, RefreshCw, Send, Trash2 } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import { useBoot } from '../api/boot.ts';
@@ -147,7 +147,7 @@ function JobView({ started, name, allowed, testId }: { started: Job; name: (id: 
           <li key={r.subAccountId} className="flex flex-col gap-0.5 py-2">
             <span className="flex items-center gap-2 text-body-medium text-text">
               {name(r.subAccountId)}
-              <Badge tone={r.status === 'done' ? 'success' : r.status === 'failed' ? 'danger' : 'neutral'}>{r.status}</Badge>
+              {r.status === 'done' ? null : <Badge tone={r.status === 'failed' ? 'danger' : 'neutral'}>{r.status}</Badge>}
             </span>
             <span className="text-small text-text-muted">{t('snapshots.copiedKept', { copied: r.copied.length, kept: r.kept.length })}</span>
             {r.warnings.map((w) => (
@@ -216,7 +216,6 @@ function CreateDialog({ open, onClose, from, clients }: { open: boolean; onClose
       onClose={onClose}
       testId="snapshot-create"
       title={t('snapshots.create')}
-      description={t('snapshots.createDescription')}
       submit={t('snapshots.createSubmit')}
       disabled={!name.trim() || !source || listed.data === undefined || items.length === 0}
       fields={['name', 'items']}
@@ -248,7 +247,6 @@ function CreateDialog({ open, onClose, from, clients }: { open: boolean; onClose
           </FieldRow>
           <fieldset className="flex flex-col gap-1">
             <legend className="pb-1 text-body-medium text-text">{t('snapshots.items')}</legend>
-            <p className="text-small text-text-muted">{t('snapshots.pick.createNote')}</p>
             {error?.fieldMessage('items') ? <p className="pb-1 text-small text-danger">{error.fieldMessage('items')}</p> : null}
             <Loaded query={listed}>
               {() =>
@@ -390,7 +388,6 @@ function PushDialog({ target, onClose, clients, allowed }: { target: { snapshot?
             </>
           ) : picked ? (
             <>
-              <p className="text-body text-text-muted">{t('snapshots.pick.description')}</p>
               <div className="max-h-96 overflow-y-auto">
                 <ItemsPicker kinds={picked} off={off} onChange={setOff} testId="snapshot-items" />
               </div>
@@ -405,7 +402,6 @@ function PushDialog({ target, onClose, clients, allowed }: { target: { snapshot?
             </>
           ) : (
             <>
-              <p className="text-body text-text-muted">{t('snapshots.pushPick')}</p>
               <Input value={filter} onChange={(event) => setFilter(event.target.value)} aria-label={t('menuLayouts.find')} placeholder={t('menuLayouts.find')} />
               <div className="flex max-h-72 flex-col gap-1 overflow-y-auto" role="group" aria-label={t('snapshots.pushPick')}>
                 {matches.slice(offset, offset + pageSize).map((c) => (
@@ -489,10 +485,9 @@ function UpdateDialog({ snapshot, onClose, clients, allowed }: { snapshot: Snaps
             <Loaded query={preview}>
               {(data) =>
                 data.results.length === 0 ? (
-                  <EmptyState icon={RefreshCw} title={t('snapshots.update.nothing')} description={t('snapshots.update.nothingDescription', { version: snapshot?.latestVersion ?? '' })} />
+                  <EmptyState icon={RefreshCw} title={t('snapshots.update.nothing')} />
                 ) : (
                   <>
-                    <p className="text-body text-text-muted">{t('snapshots.update.description')}</p>
                     {data.results.map((r) => {
                       const edited = new Set(r.editedLocally.map((c) => keyOf(r.subAccountId, c)));
                       const added = new Set(r.added.map((c) => keyOf(r.subAccountId, c)));
@@ -523,7 +518,6 @@ function UpdateDialog({ snapshot, onClose, clients, allowed }: { snapshot: Snaps
                                     <label key={key} className="flex items-center gap-2 text-text-secondary">
                                       <Checkbox checked={replace.includes(key)} onCheckedChange={(on) => setReplace((all) => (on === true ? [...all, key] : all.filter((x) => x !== key)))} />
                                       {t('snapshots.replace', { name: c.name, kind: t(kindWord(c.kind)) })}
-                                      <Badge tone="warning">{t('snapshots.editedLocally')}</Badge>
                                     </label>
                                   );
                                 })}
@@ -695,7 +689,7 @@ function ShareDialog({ snapshot, onClose, allowed }: { snapshot: Snapshot | null
                       <span className="flex items-center gap-2 text-small text-text-muted">
                         {l.price ? format.micros(l.price.amountMicros, l.price.currency) : t('snapshots.links.free')}
                         {l.protected ? <Badge>{t('snapshots.protectedBadge')}</Badge> : null}
-                        <Badge tone={l.status === 'active' ? 'success' : 'neutral'}>{t(`snapshots.links.status.${l.status}`)}</Badge>
+                        {l.status === 'active' ? null : <Badge>{t(`snapshots.links.status.${l.status}`)}</Badge>}
                         <span>{t('snapshots.links.created', { date: format.date(new Date(l.createdAt)) })}</span>
                       </span>
                     </span>
@@ -831,7 +825,6 @@ function ImportDialog({ open, onClose, filled = '' }: { open: boolean; onClose: 
       onClose={onClose}
       testId="snapshot-import"
       title={t('snapshots.import')}
-      description={t('snapshots.importDescription')}
       submit={t('snapshots.import')}
       disabled={!link.trim()}
       fields={['token']}
@@ -850,7 +843,7 @@ function ImportDialog({ open, onClose, filled = '' }: { open: boolean; onClose: 
     >
       {(error) => (
         <>
-          {forSale(error) ? <Notice tone="warning" title={t('snapshots.forSale')} description={t('snapshots.forSaleDescription')} data-testid="snapshot-import-for-sale" /> : null}
+          {forSale(error) ? <Notice tone="warning" title={t('snapshots.forSale')} data-testid="snapshot-import-for-sale" /> : null}
           <FieldRow label={t('snapshots.link')} htmlFor="import-link" error={forSale(error) ? null : (error?.fieldMessage('token') ?? null)}>
             <Input id="import-link" autoFocus value={link} onChange={(e) => setLink(e.target.value)} />
           </FieldRow>
@@ -877,7 +870,7 @@ function HistoryDialog({ snapshot, onClose, names, allowed }: { snapshot: Snapsh
                   <li key={j.jobId} className="flex flex-col gap-0.5 py-2" data-job-status={j.status}>
                     <span className="flex items-center gap-2 text-body text-text">
                       {j.kind === 'apply' ? t('snapshots.pushedJob', { version: j.version ?? '' }) : t('snapshots.updatedJob', { version: j.version ?? '' })}
-                      <Badge>{t(`snapshots.status.${j.status}`)}</Badge>
+                      {j.status === 'finished' ? null : <Badge>{t(`snapshots.status.${j.status}`)}</Badge>}
                       <PauseButton job={j} allowed={allowed} />
                     </span>
                     <span className="text-small text-text-muted">
@@ -926,7 +919,6 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
       {probe}
       <PageHeader
         title={t('snapshots.title')}
-        description={t('snapshots.description')}
         actions={
           <>
             <Button onClick={() => setImporting(true)} data-testid="snapshot-import-open">
@@ -944,7 +936,7 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
         <Loaded query={list}>
           {() =>
             live.length === 0 ? (
-              <EmptyState icon={Camera} title={t('snapshots.empty')} description={t('snapshots.emptyDescription')} />
+              <EmptyState icon={Camera} title={t('snapshots.empty')} />
             ) : (
               <Table data-testid="snapshots-table">
                 <TableHeader>
@@ -1046,19 +1038,12 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
         </Loaded>
 
         <section className="flex flex-wrap items-center justify-between gap-3 border-t border-border pt-4" aria-label={t('snapshots.starters')} data-testid="snapshot-starters">
-          <div className="flex min-w-0 flex-col gap-1">
-            <h2 className="flex items-center gap-2 text-heading text-text">
-              <Icon icon={Sparkles} size="sm" className="text-text-accent" />
-              {t('snapshots.starters')}
-            </h2>
-            <p className="text-body text-text-muted">{t('snapshots.starters.line')}</p>
-          </div>
           <TemplatePickerButton
             type="snapshot-starter"
             label={t('snapshots.starters.browse')}
             title={t('snapshots.starters.title')}
             chooseLabel={t('snapshots.starters.choose')}
-            empty={{ title: t('snapshots.starters.empty'), description: t('snapshots.starters.line') }}
+            empty={{ title: t('snapshots.starters.empty') }}
             onChoose={(card) => setStarting(starters.data?.starters.find((s) => s.id === card.id) ?? null)}
             testPrefix="snapshot-starter"
             testId="snapshot-starters-browse"
@@ -1066,7 +1051,7 @@ export function SnapshotsPage({ from = null }: { from?: string | null }) {
         </section>
       </div>
       <Dialog open={starting !== null} onOpenChange={(next) => (next ? null : setStarting(null))}>
-        <DialogContent title={starting?.name ?? ''} description={starting ? t('snapshots.starters.chosen', { type: starting.businessType }) : undefined} closeLabel={t('shell.close')} data-testid="snapshot-starter-chosen">
+        <DialogContent title={starting?.name ?? ''} closeLabel={t('shell.close')} data-testid="snapshot-starter-chosen">
           <div className="flex justify-end gap-2">
             <Button
               onClick={() => {

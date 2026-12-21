@@ -86,7 +86,6 @@ export function SubscriptionsList({ creating, onNew, onClosed }: { creating: boo
           empty={(d) => d.subscriptions.length === 0}
           icon={Repeat}
           emptyTitle={filtered ? t('money.payments.noMatch') : t('money.subscription.empty')}
-          emptyDescription={filtered ? t('money.payments.noMatchDescription') : t('money.subscription.emptyDescription')}
           emptyAction={filtered ? undefined : <Button variant="primary" onClick={onNew}>{t('money.subscription.new')}</Button>}
           testId="subscriptions"
         >
@@ -258,7 +257,6 @@ export function TransactionsList({ subAccountId }: { subAccountId: string }) {
           empty={(d) => d.transactions.length === 0}
           icon={ArrowLeftRight}
           emptyTitle={filtered ? t('money.payments.noMatch') : t('money.transaction.empty')}
-          emptyDescription={filtered ? t('money.payments.noMatchDescription') : t('money.transaction.emptyDescription')}
           testId="transactions"
         >
           {(d) => (

@@ -1257,7 +1257,7 @@ describe('takeAgain end to end: nested in contacts.create and an import, many wr
     });
   }, LONG);
 
-  it('fired at once, over rounds: three patients’ conversations merged into one kept patient while a Ticket opens on each (sent once): every Ticket opens on the kept patient, answered ok at once, nothing on a merged-away one; no deadlock broken', async () => {
+  it('fired at once, over rounds: three patients’ conversations merged into one kept patient while a Ticket opens on each (sent once): the conversations fold into one on the kept patient and every Ticket opened lands there, answered ok at once (or not_found on a conversation already folded), nothing on a merged-away one; no deadlock broken', async () => {
     const before = await deadlocks();
     const once = (conversationId: string): Send => () => sentOnce(ADMIN, 'tickets.create', { conversationId }, randomUUID());
     for (let round = 0; round < 4; round++) {
@@ -1269,11 +1269,23 @@ describe('takeAgain end to end: nested in contacts.create and an import, many wr
       for (const p of others) conversations.push(await callIn(p));
       const [a = 0, b = 0] = offsets(round);
       const out = await burst([...others.map((p) => merge(keep.id, p.id)), ...conversations.map(once)], [a, a, a, b, b, b]);
-      expect(out.map(code), out.map(said).join(' / ')).toEqual(['ok', 'ok', 'ok', 'ok', 'ok', 'ok']);
+      const folded = await Promise.all(conversations.map(async (c) => (await conversationRow(c)).trashed));
+      const opens = out.slice(3);
+      const opened = new Set(opens.map(idOf).filter((id) => id !== null));
       const onMerged = (await Promise.all(others.map((p) => rowsOn('tickets', p.id)))).reduce((x, y) => x + y, 0);
-      expect({ round, tickets: await Promise.all(conversations.map(ticketsOf)), onMerged }).toEqual({
+      expect({
         round,
-        tickets: conversations.map(() => [{ contactId: keep.id, trashed: false }]),
+        merged: out.slice(0, 3).map(code),
+        opens: opens.map((o, i) => (code(o) === 'ok' || (code(o) === 'not_found' && folded[i]) ? 'as allowed' : said(o))),
+        kept: folded.filter((f) => !f).length,
+        tickets: await ticketsOf(conversations[folded.indexOf(false)] ?? ''),
+        onMerged,
+      }).toEqual({
+        round,
+        merged: ['ok', 'ok', 'ok'],
+        opens: ['as allowed', 'as allowed', 'as allowed'],
+        kept: 1,
+        tickets: [...opened].map(() => ({ contactId: keep.id, trashed: false })),
         onMerged: 0,
       });
     }

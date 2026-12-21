@@ -63,6 +63,7 @@ async function pair(): Promise<{ keep: Patient; gone: Patient; conversation: str
 
 type Shape = 'merged-away Contact' | 'kept Contact' | "merged-away Contact's conversation";
 const SHAPES: readonly Shape[] = ['merged-away Contact', 'kept Contact', "merged-away Contact's conversation"];
+const MERGED_AWAY: readonly Shape[] = ['merged-away Contact', "merged-away Contact's conversation"];
 const target = (shape: Shape, p: { keep: Patient; gone: Patient; conversation: string }) =>
   shape === 'merged-away Contact' ? { contactId: p.gone.id } : shape === 'kept Contact' ? { contactId: p.keep.id } : { conversationId: p.conversation };
 
@@ -84,7 +85,7 @@ describe('1. a send made directly against a merge of its Contact', () => {
     expect(out).toEqual(Object.fromEntries(SHAPES.map((s) => [s, { sent: 'ok', messages: 1 }])));
   }, LONG);
 
-  it('fired at once with the merge, over rounds and for each shape: the merge applies; the send goes once to the kept Contact, or (naming the merged-away Contact by id) answers not_found and sends nothing; nothing is left on the merged-away Contact; no deadlock broken', async () => {
+  it('fired at once with the merge, over rounds and for each shape: the merge applies; the send goes once to the kept Contact, or (naming the merged-away Contact or its conversation, which the merge folds into the kept one) answers not_found and sends nothing; nothing is left on the merged-away Contact; no deadlock broken', async () => {
     const closed = await deadlockWindow(h);
     const seen: Record<string, string[]> = {};
     for (let round = 0; round < 4; round++) {
@@ -94,7 +95,7 @@ describe('1. a send made directly against a merge of its Contact', () => {
         const [a = 0, b = 0] = offsets(round);
         const [merged, sent] = (await burst(tally, [merge(h, p.keep.id, p.gone.id), email(target(shape, p), mark)], [a, b])) as [Outcome, Outcome];
         (seen[shape] ??= []).push(code(sent));
-        const allowed = shape === 'merged-away Contact' ? ['ok', 'not_found'] : ['ok'];
+        const allowed = MERGED_AWAY.includes(shape) ? ['ok', 'not_found'] : ['ok'];
         expect({ round, shape, merged: code(merged), sent: allowed.includes(code(sent)) ? 'as allowed' : said(sent), landed: await landed(p, mark) }).toEqual({
           round,
           shape,
@@ -108,7 +109,7 @@ describe('1. a send made directly against a merge of its Contact', () => {
     expect({ deadlocks: await closed() }).toEqual({ deadlocks: 0 });
   }, LONG);
 
-  it('driven: the merge parked holding both Contacts and the moved conversation; the send is sent then: it waits for the merge; naming the merged-away Contact it answers not_found and sends nothing, otherwise it goes once to the kept Contact; nothing is left on the merged-away Contact; no deadlock broken', async () => {
+  it('driven: the merge parked holding both Contacts and the moved conversation; the send is sent then: it waits for the merge; naming the merged-away Contact or its conversation it answers not_found and sends nothing, otherwise it goes once to the kept Contact; nothing is left on the merged-away Contact; no deadlock broken', async () => {
     const closed = await deadlockWindow(h);
     const out: Record<string, unknown> = {};
     for (const shape of SHAPES) {
@@ -120,7 +121,7 @@ describe('1. a send made directly against a merge of its Contact', () => {
     expect({ ...out, deadlocks: await closed() }).toEqual({
       'merged-away Contact': { waited: true, merged: 'ok', sent: 'not_found', landed: NOWHERE },
       'kept Contact': { waited: true, merged: 'ok', sent: 'ok', landed: ONCE_ON_KEPT },
-      "merged-away Contact's conversation": { waited: true, merged: 'ok', sent: 'ok', landed: ONCE_ON_KEPT },
+      "merged-away Contact's conversation": { waited: true, merged: 'ok', sent: 'not_found', landed: NOWHERE },
       deadlocks: 0,
     });
   }, LONG);
@@ -137,7 +138,7 @@ describe('1. a send made directly against a merge of its Contact', () => {
     expect({ ...out, deadlocks: await closed() }).toEqual({
       'merged-away Contact': { waited: true, merged: 'ok', sent: 'not_found', landed: NOWHERE },
       'kept Contact': { waited: true, merged: 'ok', sent: 'ok', landed: ONCE_ON_KEPT },
-      "merged-away Contact's conversation": { waited: true, merged: 'ok', sent: 'ok', landed: ONCE_ON_KEPT },
+      "merged-away Contact's conversation": { waited: true, merged: 'ok', sent: 'not_found', landed: NOWHERE },
       deadlocks: 0,
     });
   }, LONG);

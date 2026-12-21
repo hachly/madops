@@ -93,5 +93,3 @@ export async function attentionLacks(expect: Expect, h: Harness, who: string, wo
 export const NO_EMAIL_LINK = 'needs the link inside a sent email or text to be followed as a browser would, and the harness drives no browser yet';
 export const WEB_ONLY = 'checks what a web page shows (a screen, a menu or a page on its next load), and the harness drives no browser yet';
 export const NO_DNS = 'needs a domain\'s DNS records and certificate to be checked, and the harness has no fake DNS or certificate issuer yet';
-export const NO_MOBILE = 'needs the team app on a phone, and the harness drives no mobile app';
-export const LATER_STAGE = (what: string) => `needs ${what}, which is not built`;

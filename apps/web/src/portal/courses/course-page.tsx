@@ -92,7 +92,6 @@ function CoursePage({ subAccountId, courseId }: { subAccountId: string; courseId
       </div>
       <PageHeader
         title={c?.name ?? t('portal.part.courses')}
-        description={c ? t('portal.course.summary', { modules: c.modules.length, lessons: c.lessonCount }) : undefined}
         actions={
           c ? (
             <>
@@ -142,7 +141,6 @@ function CoursePage({ subAccountId, courseId }: { subAccountId: string; courseId
           {(d) => (
             <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
               <div className="flex min-w-0 flex-col gap-3 lg:col-span-2" data-testid="course-outline">
-                {d.modules.length === 0 ? <Notice title={t('portal.course.noModules')} description={t('portal.course.noModulesHint')} /> : null}
                 {d.modules.map((m, i) => (
                   <ModuleCard key={m.id} subAccountId={subAccountId} course={d} module={m} index={i} />
                 ))}
@@ -199,7 +197,7 @@ function ModuleCard({ subAccountId, course, module, index }: { subAccountId: str
       data-testid={`module-${index}`}
       actions={
         <>
-          <span className="hidden text-small text-text-muted sm:inline">{releaseText(module.release, course)}</span>
+          {module.release.kind !== 'immediate' ? <span className="hidden text-small text-text-muted sm:inline">{releaseText(module.release, course)}</span> : null}
           <Menu>
             <MenuTrigger asChild>
               <Button size="icon-sm" variant="ghost" aria-label={t('portal.module.actions', { name: module.name })} data-testid={`module-${index}-menu`}>
@@ -224,7 +222,7 @@ function ModuleCard({ subAccountId, course, module, index }: { subAccountId: str
         </>
       }
     >
-      <p className="px-3 pt-2 text-small text-text-muted sm:hidden">{releaseText(module.release, course)}</p>
+      {module.release.kind !== 'immediate' ? <p className="px-3 pt-2 text-small text-text-muted sm:hidden">{releaseText(module.release, course)}</p> : null}
       <ol className="flex flex-col">
         {module.lessons.map((l, j) => (
           <li key={l.id} className="flex items-center gap-2 border-b border-border px-3 py-2 last:border-b-0" data-testid="lesson-row">
@@ -238,10 +236,7 @@ function ModuleCard({ subAccountId, course, module, index }: { subAccountId: str
               >
                 {l.name}
               </Link>
-              <span className="truncate text-small text-text-muted">
-                {t(`portal.lesson.kind.${l.kind}` as MessageKey)}
-                {l.release.kind !== 'immediate' ? ` · ${releaseText(l.release, course)}` : ''}
-              </span>
+              {l.release.kind !== 'immediate' ? <span className="truncate text-small text-text-muted">{releaseText(l.release, course)}</span> : null}
             </div>
             <Menu>
               <MenuTrigger asChild>
@@ -290,7 +285,7 @@ function ModuleCard({ subAccountId, course, module, index }: { subAccountId: str
           return refused;
         }}
       />
-      <ScheduleDialog open={scheduling} course={course} target={{ id: module.id, name: module.name, release: module.release }} earlier={earlier} onClose={() => setScheduling(false)} />
+      <ScheduleDialog open={scheduling} target={{ id: module.id, name: module.name, release: module.release }} earlier={earlier} onClose={() => setScheduling(false)} />
       <AddLessonDialog
         open={adding}
         onClose={() => setAdding(false)}
@@ -313,7 +308,7 @@ function ModuleCard({ subAccountId, course, module, index }: { subAccountId: str
   );
 }
 
-function ScheduleDialog({ open, course, target, earlier, onClose }: { open: boolean; course: Course; target: { id: string; name: string; release: Release }; earlier: readonly Lesson[]; onClose: () => void }) {
+function ScheduleDialog({ open, target, earlier, onClose }: { open: boolean; target: { id: string; name: string; release: Release }; earlier: readonly Lesson[]; onClose: () => void }) {
   const { t } = useApp();
   const act = useAct();
   const [seen, setSeen] = useState(false);
@@ -341,10 +336,9 @@ function ScheduleDialog({ open, course, target, earlier, onClose }: { open: bool
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('portal.module.scheduleTitle', { name: target.name })} description={t('portal.release.hint')} closeLabel={t('shell.close')} data-testid="schedule-dialog">
+      <DialogContent title={t('portal.module.scheduleTitle', { name: target.name })} closeLabel={t('shell.close')} data-testid="schedule-dialog">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
         <ReleaseEditor value={release} onChange={setRelease} before={earlier} idPrefix="module" />
-        <p className="text-small text-text-muted">{course.status === 'published' ? t('portal.release.liveHint') : null}</p>
         <div className="flex justify-end gap-2">
           <Button variant="ghost" onClick={onClose}>
             {t('records.cancel')}
@@ -408,7 +402,7 @@ export function UnlockDialog({ target, onClose }: { target: { id: string; name: 
   };
   return (
     <Dialog open={target !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('portal.lesson.unlockTitle', { name: target?.name ?? '' })} description={t('portal.lesson.unlockHint')} closeLabel={t('shell.close')} data-testid="unlock-dialog">
+      <DialogContent title={t('portal.lesson.unlockTitle', { name: target?.name ?? '' })} closeLabel={t('shell.close')} data-testid="unlock-dialog">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
         <RecordPicker kind={contactKind} value={contactId} onChange={(id) => setContactId(id)} label={t('portal.member')} id="unlock-contact" />
         <div className="flex justify-end gap-2">

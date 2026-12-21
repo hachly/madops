@@ -3,8 +3,8 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Icon, Input, Notice, Skeleton, cn } from '@mados/ui';
-import { useParams } from '@tanstack/react-router';
-import { ImagePlus, Lock } from 'lucide-react';
+import { Link, useParams } from '@tanstack/react-router';
+import { Check, Copy, ImagePlus } from 'lucide-react';
 import { useId, useState, type FormEvent } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput } from '../api/tools.generated.ts';
@@ -12,11 +12,9 @@ import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { officeHours, WeeklyHours } from '../automation/calendars/parts.tsx';
 import type { BusinessHours } from '../automation/calendars/types.ts';
-import { SettingSource } from '../messaging/settings/tracking.tsx';
 import { MediaPicker } from '../money/media-picker.tsx';
 import { ReadError, SectionHeader, useSettingsAccess, useSettingsChange } from '../settings/access.tsx';
-import { DuplicateRulesCard } from '../settings/contacts.tsx';
-import { CopyValue, SettingsCard, SettingsCardBody, SettingsColumns, SettingsField, SettingsSection } from '../settings/section.tsx';
+import { SettingsCard, SettingsCardBody, SettingsColumns, SettingsField, SettingsSection } from '../settings/section.tsx';
 import { CountryPicker } from '../shared/country-picker.tsx';
 import { IfMay } from '../shared/may.tsx';
 import { ZonePicker } from '../shared/zone-picker.tsx';
@@ -26,7 +24,7 @@ import { CurrencyPicker } from './currency-picker.tsx';
 
 type Lockable = 'name' | 'address' | 'logo' | 'timeZone' | 'brand';
 
-interface Address {
+export interface Address {
   lines: string[];
   city: string;
   region?: string | null;
@@ -58,14 +56,16 @@ export function BusinessProfileSection() {
   const waiting = p === undefined && !profile.error;
   return (
     <SettingsSection data-testid="settings-business-profile">
-      <SectionHeader title={t('settings.section.business-profile')} description={t('profile.description')} />
+      <SectionHeader title={t('settings.section.business-profile')} />
       {profile.error ? <ReadError error={profile.error} onRetry={() => void profile.refresh()} /> : null}
       <SettingsColumns>
         <div className="flex min-w-0 flex-col gap-6">
           {p ? <GeneralCard key={`${p.name}|${p.currency}`} profile={p} /> : waiting ? <SkeletonRows rows={5} /> : null}
-          <IfMay tool="contacts.settings.get">
-            <DuplicateRulesCard />
-          </IfMay>
+          {subAccountId ? (
+            <IfMay tool="contacts.settings.get">
+              <DuplicateRulesLink subAccountId={subAccountId} />
+            </IfMay>
+          ) : null}
         </div>
         <div className="flex min-w-0 flex-col gap-6">
           {p ? <AddressCard key={`${p.timeZone}|${JSON.stringify(p.address)}`} profile={p} /> : waiting ? <SkeletonRows rows={5} /> : null}
@@ -78,13 +78,20 @@ export function BusinessProfileSection() {
   );
 }
 
-function LockedNote() {
+function DuplicateRulesLink({ subAccountId }: { subAccountId: string }) {
   const { t } = useApp();
   return (
-    <span className="inline-flex items-center gap-1 text-small text-text-muted">
-      <Icon icon={Lock} size="xs" />
-      {t('profile.locked')}
-    </span>
+    <SettingsCard
+      title={t('settings.section.contacts')}
+      data-testid="profile-duplicate-rules"
+      aside={
+        <Button variant="secondary" size="sm" asChild>
+          <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: 'contacts' }} data-testid="profile-duplicate-rules-open">
+            {t('profile.duplicateRules.open')}
+          </Link>
+        </Button>
+      }
+    />
   );
 }
 
@@ -119,6 +126,28 @@ function Refused({ error, fields }: { error: ToolCallError | null; fields: reado
   return <Notice tone="danger" className="sm:col-span-2" title={t('account.refused')} description={error.message} data-testid="profile-refused" />;
 }
 
+function CopyId({ value }: { value: string }) {
+  const { t } = useApp();
+  const [copied, setCopied] = useState(false);
+  return (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={() =>
+        void navigator.clipboard.writeText(value).then(
+          () => setCopied(true),
+          () => undefined,
+        )
+      }
+      onBlur={() => setCopied(false)}
+      data-testid="profile-id"
+    >
+      <Icon icon={copied ? Check : Copy} size="sm" />
+      {copied ? t('profile.id.copied') : t('profile.id.copy')}
+    </Button>
+  );
+}
+
 function GeneralCard({ profile }: { profile: Profile }) {
   const { t } = useApp();
   const [name, setName] = useState(profile.name);
@@ -138,12 +167,7 @@ function GeneralCard({ profile }: { profile: Profile }) {
     <form onSubmit={submit} className="contents">
       <SettingsCard
         title={t('profile.general')}
-        aside={
-          <span className="flex min-w-0 items-center gap-2 text-small text-text-muted">
-            {t('profile.id')}
-            <CopyValue className="max-w-48" value={profile.id} copyLabel={t('profile.id.copy')} copiedLabel={t('profile.id.copied')} data-testid="profile-id" />
-          </span>
-        }
+        aside={<CopyId value={profile.id} />}
         footer={
           <Button type="submit" variant="primary" size="lg" disabled={!dirty || busy || !name.trim() || nameLocked} data-testid="profile-save">
             {t('profile.save')}
@@ -153,7 +177,7 @@ function GeneralCard({ profile }: { profile: Profile }) {
       >
         <SettingsCardBody>
           <LogoField profile={profile} />
-          <SettingsField label={t('profile.name')} htmlFor="profile-name" error={fieldError('name')} aside={nameLocked ? <LockedNote /> : null}>
+          <SettingsField label={t('profile.name')} htmlFor="profile-name" error={fieldError('name')}>
             <Input id="profile-name" value={name} onChange={(e) => setName(e.target.value)} disabled={nameLocked} autoComplete="organization" />
           </SettingsField>
           <SettingsField label={t('profile.currency')} htmlFor="profile-currency" hint={t('profile.currencyHint')} error={fieldError('currency')}>
@@ -191,13 +215,7 @@ function LogoField({ profile }: { profile: Profile }) {
         )}
       </label>
       <div className="flex min-w-0 flex-1 basis-48 flex-col gap-3">
-        <div className="flex flex-col gap-1">
-          <span className="flex items-center gap-2 text-body-medium text-text">
-            {t('profile.logo.title')}
-            {locked ? <LockedNote /> : null}
-          </span>
-          <span className="text-small text-text-muted">{t('profile.logo.hint')}</span>
-        </div>
+        <span className="text-body-medium text-text">{t('profile.logo.title')}</span>
         <div className="flex flex-wrap gap-2">
           <Button id={chooseId} variant="secondary" disabled={locked} aria-label={chooseLabel} onClick={() => setPicking(true)} data-testid="profile-logo-choose">
             {chooseLabel}
@@ -214,25 +232,76 @@ function LogoField({ profile }: { profile: Profile }) {
   );
 }
 
+export interface AddressDraft {
+  line1: string;
+  line2: string;
+  city: string;
+  region: string;
+  postal: string;
+  country: string;
+}
+
+export const addressDraftOf = (address: Address | null, country: string | null): AddressDraft => ({
+  line1: address?.lines[0] ?? '',
+  line2: laterLines(address?.lines),
+  city: address?.city ?? '',
+  region: address?.region ?? '',
+  postal: address?.postalCode ?? '',
+  country: address?.country ?? country ?? '',
+});
+
+export const addressFrom = (d: AddressDraft, had: Address | null): Address | null =>
+  [d.line1, d.line2, d.city, d.region, d.postal].some((v) => v.trim())
+    ? { lines: linesFrom(d.line1, d.line2, had?.lines), city: d.city.trim(), region: d.region.trim() || null, postalCode: d.postal.trim() || null, country: d.country.trim().toUpperCase() }
+    : null;
+
+export const ADDRESS_FIELDS = ['address', 'address.lines', 'address.city', 'address.country', 'country'] as const;
+
+export function AddressFields({ value, onChange, fieldError, idPrefix = 'profile' }: { value: AddressDraft; onChange: (next: AddressDraft) => void; fieldError: (path: string) => string | null; idPrefix?: string }) {
+  const { t } = useApp();
+  const set = (change: Partial<AddressDraft>) => onChange({ ...value, ...change });
+  return (
+    <>
+      <SettingsField label={t('profile.street')} htmlFor={`${idPrefix}-line1`} error={fieldError('address.lines')}>
+        <Input id={`${idPrefix}-line1`} value={value.line1} onChange={(e) => set({ line1: e.target.value })} autoComplete="address-line1" />
+      </SettingsField>
+      <SettingsField label={t('account.billing.details.line2')} htmlFor={`${idPrefix}-line2`}>
+        <Input id={`${idPrefix}-line2`} value={value.line2} onChange={(e) => set({ line2: e.target.value })} autoComplete="address-line2" />
+      </SettingsField>
+      <SettingsField half label={t('account.billing.details.city')} htmlFor={`${idPrefix}-city`} error={fieldError('address.city')}>
+        <Input id={`${idPrefix}-city`} value={value.city} onChange={(e) => set({ city: e.target.value })} autoComplete="address-level2" />
+      </SettingsField>
+      <SettingsField half label={t('account.billing.details.postalCode')} htmlFor={`${idPrefix}-postal`}>
+        <Input id={`${idPrefix}-postal`} value={value.postal} onChange={(e) => set({ postal: e.target.value })} autoComplete="postal-code" />
+      </SettingsField>
+      <SettingsField half label={t('account.billing.details.region')} htmlFor={`${idPrefix}-region`}>
+        <Input id={`${idPrefix}-region`} value={value.region} onChange={(e) => set({ region: e.target.value })} autoComplete="address-level1" />
+      </SettingsField>
+      <SettingsField half label={t('account.billing.details.country')} htmlFor={`${idPrefix}-country`} error={fieldError('address.country') ?? fieldError('country')}>
+        <CountryPicker id={`${idPrefix}-country`} value={value.country} onChange={(country) => set({ country })} />
+      </SettingsField>
+    </>
+  );
+}
+
+export const addressChanges = (draft: AddressDraft, profile: { address: Address | null; country: string | null }) => {
+  const address = addressFrom(draft, profile.address);
+  const country = draft.country.trim().toUpperCase();
+  if (address !== null) return sameAddress(address, profile.address) ? {} : { address, country: address.country };
+  return country && country !== (profile.address?.country ?? profile.country ?? '') ? { country } : {};
+};
+
 function AddressCard({ profile }: { profile: Profile }) {
   const { t } = useApp();
   const [zone, setZone] = useState(profile.timeZone);
-  const [line1, setLine1] = useState(profile.address?.lines[0] ?? '');
-  const [line2, setLine2] = useState(laterLines(profile.address?.lines));
-  const [city, setCity] = useState(profile.address?.city ?? '');
-  const [region, setRegion] = useState(profile.address?.region ?? '');
-  const [postal, setPostal] = useState(profile.address?.postalCode ?? '');
-  const [country, setCountry] = useState(profile.address?.country ?? profile.country ?? '');
+  const [draft, setDraft] = useState(() => addressDraftOf(profile.address, profile.country));
   const { save, busy, error, fieldError } = useProfileSave(profile);
   const addressLocked = profile.locked.includes('address');
   const zoneLocked = profile.locked.includes('timeZone');
 
-  const address: Address | null = [line1, line2, city, region, postal, country].some((v) => v.trim())
-    ? { lines: linesFrom(line1, line2, profile.address?.lines), city: city.trim(), region: region.trim() || null, postalCode: postal.trim() || null, country: country.trim().toUpperCase() }
-    : null;
   const changes = {
     ...(zone !== profile.timeZone ? { timeZone: zone } : {}),
-    ...(address && sameAddress(address, profile.address) === false ? { address, country: address.country } : {}),
+    ...addressChanges(draft, profile),
   };
   const dirty = Object.keys(changes).length > 0;
   const submit = (e: FormEvent) => {
@@ -244,7 +313,6 @@ function AddressCard({ profile }: { profile: Profile }) {
     <form onSubmit={submit} className="contents">
       <SettingsCard
         title={t('profile.addressCard')}
-        aside={addressLocked ? <LockedNote /> : null}
         footer={
           <Button type="submit" variant="primary" size="lg" disabled={!dirty || busy} data-testid="profile-address-save">
             {t('profile.save')}
@@ -255,34 +323,16 @@ function AddressCard({ profile }: { profile: Profile }) {
         <SettingsCardBody>
           <fieldset className="contents" disabled={addressLocked}>
             <legend className="sr-only">{t('profile.address')}</legend>
-            <SettingsField label={t('profile.street')} htmlFor="profile-line1" error={fieldError('address.lines')}>
-              <Input id="profile-line1" value={line1} onChange={(e) => setLine1(e.target.value)} autoComplete="address-line1" />
-            </SettingsField>
-            <SettingsField label={t('account.billing.details.line2')} htmlFor="profile-line2">
-              <Input id="profile-line2" value={line2} onChange={(e) => setLine2(e.target.value)} autoComplete="address-line2" />
-            </SettingsField>
-            <SettingsField half label={t('account.billing.details.city')} htmlFor="profile-city" error={fieldError('address.city')}>
-              <Input id="profile-city" value={city} onChange={(e) => setCity(e.target.value)} autoComplete="address-level2" />
-            </SettingsField>
-            <SettingsField half label={t('account.billing.details.postalCode')} htmlFor="profile-postal">
-              <Input id="profile-postal" value={postal} onChange={(e) => setPostal(e.target.value)} autoComplete="postal-code" />
-            </SettingsField>
-            <SettingsField half label={t('account.billing.details.region')} htmlFor="profile-region">
-              <Input id="profile-region" value={region} onChange={(e) => setRegion(e.target.value)} autoComplete="address-level1" />
-            </SettingsField>
-            <SettingsField half label={t('account.billing.details.country')} htmlFor="profile-country" error={fieldError('address.country') ?? fieldError('country')}>
-              <CountryPicker id="profile-country" value={country} onChange={setCountry} />
-            </SettingsField>
+            <AddressFields value={draft} onChange={setDraft} fieldError={fieldError} />
           </fieldset>
           <SettingsField
             label={t('profile.timeZone')}
             htmlFor="profile-zone"
-            hint={zoneLocked ? t('profile.locked') : t('profile.timeZoneHint')}
             error={fieldError('timeZone')}
           >
             <ZonePicker id="profile-zone" value={zone} onChange={setZone} disabled={zoneLocked} label={t('profile.timeZone')} testId="profile-zone" />
           </SettingsField>
-          <Refused error={error} fields={['timeZone', 'address', 'address.lines', 'address.city', 'address.country', 'country']} />
+          <Refused error={error} fields={['timeZone', ...ADDRESS_FIELDS]} />
         </SettingsCardBody>
       </SettingsCard>
     </form>
@@ -301,7 +351,6 @@ function BusinessHoursCard({ timeZone }: { timeZone: string | null }) {
   const data = read.data;
   const held = data?.hours ?? null;
   const shown = draft ?? held;
-  const source = data && data.source !== 'default' ? data.source : null;
   const dirty = draft !== null && (held === null || !sameWeek(draft.weekly, held.weekly));
   const exceptions = held?.exceptions ?? [];
   const save = async () => {
@@ -317,8 +366,7 @@ function BusinessHoursCard({ timeZone }: { timeZone: string | null }) {
   return (
     <SettingsCard
       title={t('profile.hours.title')}
-      description={data?.text ?? t('profile.hours.description')}
-      aside={source ? <SettingSource source={source} locked={false} /> : null}
+      description={data?.text ?? null}
       footer={
         shown ? (
           <>

@@ -40,6 +40,7 @@ export const SitePage = z.object({
 export const Project = z.object({
   id: Id,
   type: ProjectType,
+  source: z.enum(['rendered', 'static']),
   name: z.string(),
   status: z.enum(['draft', 'published']),
   version: z.number().int().positive(),
@@ -60,6 +61,7 @@ export const Project = z.object({
 export const ListItem = z.object({
   id: Id,
   type: z.enum(LIST_TYPES),
+  source: z.enum(['rendered', 'static']),
   name: z.string(),
   status: z.enum(['draft', 'published', 'active', 'off']),
   domain: z.string().nullable(),

@@ -5,14 +5,16 @@
 import { Badge, Button, EmptyState, Icon, Popover, PopoverContent, PopoverTrigger, Sheet, SheetContent, SheetTrigger, Skeleton, Tooltip, cn } from '@mados/ui';
 import { useNavigate, useParams } from '@tanstack/react-router';
 import { Bell, CheckCheck, CircleAlert } from 'lucide-react';
-import { useMemo, useState } from 'react';
-import { useApi, useSession, useToolQuery, type Query } from '../api/api-context.tsx';
+import { useMemo, useRef, useState } from 'react';
+import { forgetUnobservedEverywhere, useApi, useSession, useToolQuery, type Query } from '../api/api-context.tsx';
 import { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import { AppLink } from '../account/parts.tsx';
-import { routeOfKind } from '../records/kinds.ts';
+import { routeOfKind } from '../records/routes.ts';
 import { IfMay } from '../shared/may.tsx';
 import { SelectionOf } from '../shared/approval-selection.tsx';
+import { googleFeatureOf } from '../shared/google-disclosure.tsx';
+import { META_SIGN_IN, useMetaSignIn, useSocialSignIn, type Waiting } from '../shared/reconnect.tsx';
 import { useToast } from './toasts.tsx';
 
 export interface AttentionItem {
@@ -28,6 +30,7 @@ export interface AttentionItem {
 }
 
 interface NotificationAbout {
+  page?: string;
   kind: string;
   id: string;
   name: string;
@@ -36,9 +39,13 @@ interface NotificationAbout {
 
 interface Notification {
   id: string;
+  ids: string[];
+  count: number;
   kind: string;
   recordId: string | null;
+  subAccountId: string | null;
   about: NotificationAbout | null;
+  url: string | null;
   at: string;
   title: string;
   body: string;
@@ -54,6 +61,7 @@ const OTHER_PAGES: Readonly<Record<string, string>> = {
 
 export function pageOfNotification(about: NotificationAbout | null): string | null {
   if (about === null) return null;
+  if ((about.kind === 'sites-generation' || about.kind === 'sites-work') && about.page?.startsWith(`/s/${about.subAccountId}/sites`)) return about.page;
   const route = routeOfKind(about.kind) ?? OTHER_PAGES[about.kind] ?? null;
   return route === null ? null : route.replace('$subAccountId', about.subAccountId).replace('$recordId', about.id);
 }
@@ -63,14 +71,36 @@ const COUNT = 'max-md:pointer-events-none max-md:absolute max-md:-end-0.5 max-md
 
 const errorOf = (caught: unknown) => (caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
 
-export function useAttentionFix(onNavigate?: () => void): { busy: string | null; fix: (item: AttentionItem) => Promise<void> } {
+const inputOf = (item: AttentionItem): Record<string, unknown> => (typeof item.fix.input === 'object' && item.fix.input !== null ? (item.fix.input as Record<string, unknown>) : {});
+
+export function useAttentionFix(onNavigate?: () => void): { busy: string | null; fix: (item: AttentionItem) => Promise<void>; signingIn: { item: string; waiting: Waiting } | null } {
   const api = useApi();
   const toast = useToast();
   const { t } = useApp();
   const navigate = useNavigate();
+  const { subAccountId } = useParams({ strict: false });
+  const elsewhere = useRef<string | null>(null);
+  const meta = useMetaSignIn(() => {
+    if (elsewhere.current) void navigate({ href: elsewhere.current });
+  });
+  const social = useSocialSignIn();
   const [busy, setBusy] = useState<string | null>(null);
+  const [active, setActive] = useState<string | null>(null);
   const fix = async (item: AttentionItem) => {
-    if (item.fix.url) {
+    const here = item.subAccountId !== null && item.subAccountId === subAccountId;
+    const input = inputOf(item);
+    const go = () => {
+      onNavigate?.();
+      if (item.fix.url) void navigate({ href: item.fix.url });
+    };
+    if (here && typeof input['channelAccountId'] === 'string' && typeof input['channel'] === 'string' && META_SIGN_IN.has(input['channel'])) {
+      elsewhere.current = item.fix.url;
+      setActive(item.id);
+      meta.start(input['channel']);
+    } else if (here && item.kind === 'social-account-reconnect' && typeof input['network'] === 'string' && googleFeatureOf(input['network']) === null) {
+      setActive(item.id);
+      social.start(input['network'], go);
+    } else if (item.fix.url) {
       onNavigate?.();
       if (/^https?:\/\//.test(item.fix.url)) window.open(item.fix.url, '_blank', 'noopener');
       else void navigate({ href: item.fix.url });
@@ -88,12 +118,15 @@ export function useAttentionFix(onNavigate?: () => void): { busy: string | null;
       }
     }
   };
-  return { busy, fix };
+  const waiting = meta.waiting ?? social.waiting;
+  return { busy, fix, signingIn: waiting && active ? { item: active, waiting } : null };
 }
 
 export function AttentionList({ items, compact = false, names, onNavigate }: { items: readonly AttentionItem[]; compact?: boolean; names?: ReadonlyMap<string, string>; onNavigate?: () => void }) {
   const { t, format } = useApp();
-  const { busy, fix } = useAttentionFix(onNavigate);
+  const { busy, fix, signingIn } = useAttentionFix(onNavigate);
+  const metaOf = (item: AttentionItem) =>
+    [item.subAccountId ? names?.get(item.subAccountId) : undefined, item.deadline ? t('shell.needsAttention.decideBy', { date: format.dateTime(new Date(item.deadline)) }) : undefined].filter((part) => part !== undefined).join(' · ');
   return (
     <ul className="flex flex-col divide-y divide-border" data-testid="needs-attention-list">
       {items.map((item) => (
@@ -103,10 +136,12 @@ export function AttentionList({ items, compact = false, names, onNavigate }: { i
             <span className="text-body-medium text-text">{item.title}</span>
             {item.detail ? <span className={compact ? 'line-clamp-2 text-small text-text-muted' : 'text-small text-text-muted'}>{item.detail}</span> : null}
             {item.about?.kind === 'approval' ? <SelectionOf id={item.about.id} fallbackAction={item.title} compact /> : null}
-            <span className="text-small text-text-muted">
-              {item.subAccountId && names?.get(item.subAccountId) ? `${names.get(item.subAccountId) ?? ''} · ` : ''}
-              {item.deadline ? t('shell.needsAttention.decideBy', { date: format.dateTime(new Date(item.deadline)) }) : format.dateTime(new Date(item.createdAt))}
-            </span>
+            {signingIn?.item === item.id ? (
+              <span className={signingIn.waiting.problem ? 'text-small text-danger' : 'text-small text-text-muted'} data-testid="attention-signing-in">
+                {signingIn.waiting.problem ?? t('messaging.channels.signingInHint')}
+              </span>
+            ) : null}
+            {metaOf(item) ? <span className="text-small text-text-muted">{metaOf(item)}</span> : null}
           </div>
           {item.fix.tool || item.fix.url ? (
             <Button size="sm" variant="secondary" className="pointer-coarse:h-control" disabled={busy === item.id} onClick={() => void fix(item)}>
@@ -163,7 +198,7 @@ function NeedsAttentionPopover({ list, names, decided }: { list: Shown<{ items: 
         ) : list.error ? (
           <p className="py-3 text-body text-danger">{list.error.message}</p>
         ) : items.length === 0 ? (
-          <EmptyState className="py-6" icon={CircleAlert} title={t('shell.needsAttention.emptyTitle')} description={t('shell.needsAttention.emptyDescription')} />
+          <EmptyState className="py-6" icon={CircleAlert} title={t('shell.needsAttention.emptyTitle')} />
         ) : (
           <div className="max-h-96 overflow-y-auto">
             <AttentionList items={items} compact onNavigate={() => setOpen(false)} {...(names ? { names } : {})} />
@@ -199,25 +234,29 @@ function LiveNotifications() {
   const api = useApi();
   const toast = useToast();
   const list = useToolQuery('notifications.list', { limit: 50 });
+  const { session } = useSession();
+  const { subAccountId } = useParams({ strict: false });
+  const places = useMemo(() => (subAccountId || !session ? undefined : new Map(session.subAccounts.map((s) => [s.id, s.name]))), [subAccountId, session]);
   const markRead: MarkRead = async (input) => {
     try {
       await api.change('notifications.read', input);
       api.cache.invalidate('notifications.list');
+      forgetUnobservedEverywhere('notifications.list');
     } catch (caught) {
       toast({ message: errorOf(caught).message, tone: 'danger' });
     }
   };
-  return <NotificationsSheet list={list} onRead={markRead} />;
+  return <NotificationsSheet list={list} onRead={markRead} {...(places ? { places } : {})} />;
 }
 
-function NotificationsSheet({ list, onRead }: { list: Shown<NotificationsPage>; onRead?: MarkRead }) {
+function NotificationsSheet({ list, onRead, places }: { list: Shown<NotificationsPage>; onRead?: MarkRead; places?: ReadonlyMap<string, string> }) {
   const { t, format } = useApp();
   const navigate = useNavigate();
   const [open, setOpen] = useState(false);
   const unread = list.data?.unread ?? 0;
   const notifications = list.data?.notifications ?? [];
   const openOne = (n: Notification, page: string | null) => {
-    if (!n.read) void onRead?.({ ids: [n.id] });
+    if (!n.read) void onRead?.({ ids: n.ids.length > 0 ? n.ids : [n.id] });
     if (page === null) return;
     setOpen(false);
     void navigate({ href: page });
@@ -253,13 +292,14 @@ function NotificationsSheet({ list, onRead }: { list: Shown<NotificationsPage>; 
         ) : list.error ? (
           <p className="text-body text-danger">{list.error.message}</p>
         ) : notifications.length === 0 ? (
-          <EmptyState icon={Bell} title={t('shell.notifications.emptyTitle')} description={t('shell.notifications.emptyDescription')} />
+          <EmptyState icon={Bell} title={t('shell.notifications.emptyTitle')} />
         ) : (
           <ul className="flex flex-col divide-y divide-border" data-testid="notifications-list">
             {notifications.map((n) => {
-              const page = pageOfNotification(n.about);
+              const page = pageOfNotification(n.about) ?? n.url;
+              const place = n.subAccountId ? places?.get(n.subAccountId) : undefined;
               return (
-                <li key={n.id} data-testid="notification" data-about={n.about?.kind} data-page={page ?? undefined}>
+                <li key={n.id} data-testid="notification" data-about={n.about?.kind} data-page={page ?? undefined} data-count={n.count}>
                   <button
                     type="button"
                     className="flex w-full items-start gap-2 py-2.5 text-start hover:bg-hover"
@@ -275,7 +315,16 @@ function NotificationsSheet({ list, onRead }: { list: Shown<NotificationsPage>; 
                         </span>
                       ) : null}
                       {n.body ? <span className="text-small text-text-muted">{n.body}</span> : null}
-                      <span className="text-small text-text-muted">{format.dateTime(new Date(n.at))}</span>
+                      <span className="text-small text-text-muted">
+                        {place ? `${place} · ` : ''}
+                        {format.dateTime(new Date(n.at))}
+                        {n.count > 1 ? ` · ${t('shell.notifications.times', { count: format.number(n.count) })}` : ''}
+                      </span>
+                      {n.kind === 'grant.revoked' && page ? (
+                        <span className="text-small text-text-accent" data-testid="notification-action">
+                          {t('shell.notifications.reconnect')}
+                        </span>
+                      ) : null}
                     </span>
                   </button>
                 </li>

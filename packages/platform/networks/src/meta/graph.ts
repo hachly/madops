@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac } from 'node:crypto';
 import type { Network } from '@mados/code-runtime';
 import { Trouble, callerFor, kindOfStatus, num, obj, retryAfter, str, type Answer, type Call } from '../http.ts';
 
@@ -146,28 +146,4 @@ export async function grantedScopes(graph: Graph, app: MetaApp, token: string, l
   const out = granular.map((g) => ({ scope: str(g['scope']) ?? '', targets: Array.isArray(g['target_ids']) ? g['target_ids'].filter((t): t is string => typeof t === 'string') : [] }));
   for (const scope of scopes) if (!out.some((g) => g.scope === scope)) out.push({ scope, targets: [] });
   return out;
-}
-
-const same = (a: string, b: string): boolean => {
-  const x = Buffer.from(a, 'utf8');
-  const y = Buffer.from(b, 'utf8');
-  return x.length === y.length && timingSafeEqual(x, y);
-};
-
-export function hubSignatureMatches(secrets: readonly string[], body: string, header: string | null): boolean {
-  if (header === null || !/^sha256=[0-9a-f]{64}$/i.test(header)) return false;
-  const given = header.slice('sha256='.length).toLowerCase();
-  return secrets.some((secret) => secret !== '' && same(createHmac('sha256', secret).update(body, 'utf8').digest('hex'), given));
-}
-
-export function hubSignature(secret: string, body: string): string {
-  return `sha256=${createHmac('sha256', secret).update(body, 'utf8').digest('hex')}`;
-}
-
-export function handshake(url: URL, verifyToken: string): string | null {
-  const mode = url.searchParams.get('hub.mode');
-  const token = url.searchParams.get('hub.verify_token');
-  const challenge = url.searchParams.get('hub.challenge');
-  if (mode !== 'subscribe' || token === null || challenge === null || verifyToken === '' || !same(token, verifyToken)) return null;
-  return /^[A-Za-z0-9_-]{1,128}$/.test(challenge) ? challenge : null;
 }

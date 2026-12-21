@@ -4,14 +4,13 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { createHmac } from 'node:crypto';
-import { brandLinkHost, brandPaymentAccount } from '@mados/brands';
-import { postgresFileStore } from '@mados/records';
 import { newId } from '@mados/shared';
 import type pg from 'pg';
-import { FAKE_SECRET, PAYMENT_EVENT, ProviderRefusal, createPayments, fakeProvider, ownBusinessPayments, paymentsSeam, relayPaymentEvents, relayPaymentProvider, servedPayments, type FakeCardSaved, type FakeCharged, type FakePayoutAsked, type PaymentProvider } from '@mados/payments';
+import { FAKE_SECRET, PAYMENT_EVENT, ProviderRefusal, fakeProvider, ownBusinessPayments, paymentsSeam, relayPaymentEvents, relayPaymentProvider, servedPayments, type FakeCardSaved, type FakeCharged, type FakePayoutAsked, type PaymentProvider } from '@mados/payments';
 import { readOwnPayments } from '@mados/platform-module';
-import { defineHarnessModule, type ExampleFill, type ObjectMakerContext } from './define.ts';
-import { NEUTRAL_DOMAIN } from './brands.ts';
+import { defineHarnessModule, type ExampleFill, type ObjectMakerContext, type RustSeam } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
+import { bridged, bridgeMethods } from '../rust-server.ts';
 import type { FakeProviders } from '../fakes.ts';
 
 async function readySeller(migrator: pg.Pool): Promise<string> {
@@ -49,7 +48,6 @@ function throughRelay(fakes: FakeProviders, provider: PaymentProvider): PaymentP
       id: provider.id,
       title: provider.title,
       methods: provider.methods,
-      tapToPay: provider.tapToPay,
       ...(provider.chargeKeepsCard === undefined ? {} : { chargeKeepsCard: provider.chargeKeepsCard }),
       ...(provider.needsCountry === undefined ? {} : { needsCountry: provider.needsCountry }),
       subscriptions: provider.subscriptions !== undefined,
@@ -75,7 +73,7 @@ export function relayStripeOf(fakes: FakeProviders): PaymentProvider {
   const platform = fakeProvider(fakes.payments, { id: 'stripe', title: "Stripe (the test relay's platform)" });
   fakes.relay.serve(paymentsSeam('stripe'), servedPayments(platform));
   const provider = relayPaymentProvider(fakes.relay.connector, {
-    shape: { id: RELAY_STRIPE, title: 'Stripe (through the relay)', methods: platform.methods, tapToPay: platform.tapToPay, ...(platform.chargeKeepsCard === undefined ? {} : { chargeKeepsCard: platform.chargeKeepsCard }), subscriptions: platform.subscriptions !== undefined },
+    shape: { id: RELAY_STRIPE, title: 'Stripe (through the relay)', methods: platform.methods, ...(platform.chargeKeepsCard === undefined ? {} : { chargeKeepsCard: platform.chargeKeepsCard }), subscriptions: platform.subscriptions !== undefined },
     provider: 'stripe',
     signingSecret: relayPaymentSecret,
     cardFields: (o) => platform.cardFields(o),
@@ -100,10 +98,62 @@ export function ownBusinessOf(fakes: FakeProviders, migrator: pg.Pool): PaymentP
   });
 }
 
+const PROVIDER_METHODS = ['connect', 'countries', 'onboardingLink', 'charge', 'refund', 'saveCard', 'startCardSetup', 'confirmCardSetup', 'currencies', 'profile', 'tax', 'recordTax', 'reverseTax', 'checkTaxId', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'listProducts'] as const;
+const OPTIONAL_METHODS = ['offered', 'countries', 'onboardingLink', 'wallets', 'profile', 'tax', 'recordTax', 'reverseTax', 'checkTaxId', 'payout', 'findCharge', 'cancelCharge', 'detachCard', 'findRefund', 'subscriptions', 'listProducts'] as const;
+const CHECKOUT_METHODS = ['pageExpired', 'start', 'end', 'change', 'resume'] as const;
+const OPTIONAL_CHECKOUT_METHODS = ['pageExpired', 'change', 'resume'] as const;
+
+function bridgeProviders(rust: RustSeam, providers: readonly PaymentProvider[], own: PaymentProvider | null, settle: () => Promise<void>): void {
+  const add = (route: string, handler: Parameters<RustSeam['bridge']>[1]) => rust.bridge(route, handler);
+  const shape = (p: PaymentProvider) => {
+    const reach = p as unknown as Record<string, unknown>;
+    const checkouts = (p.subscriptions ?? {}) as Record<string, unknown>;
+    return {
+      id: p.id,
+      title: p.title,
+      methods: p.methods,
+      ...(p.offered ? { offered: p.offered() } : {}),
+      ...(p.needsCountry === undefined ? {} : { needsCountry: p.needsCountry }),
+      ...(p.chargeKeepsCard === undefined ? {} : { chargeKeepsCard: p.chargeKeepsCard }),
+      offers: OPTIONAL_METHODS.filter((m) => reach[m] !== undefined),
+      checkoutOffers: OPTIONAL_CHECKOUT_METHODS.filter((m) => checkouts[m] !== undefined),
+      cardFieldsUrl: p.cardFields({ providerAccountId: '{providerAccountId}', setupId: '{setupId}' }).url,
+      signingSecret: p.signingSecret(null),
+      ...(p.wallets ? { wallets: p.wallets() } : {}),
+    };
+  };
+  let bound = false;
+  add('fakes/payment-providers/shapes', bridged(() => {
+    if (!bound) {
+      const server = rust.server();
+      const each = server.each.bind(server);
+      // Card delivery needs its AsyncLocalStorage context to skip only its own nested settle.
+      server.each = async (name, input) => {
+        const result = await each(name, input);
+        if (name === 'settle') await settle();
+        return result;
+      };
+      bound = true;
+    }
+    return providers.map(shape);
+  }));
+  add('fakes/payment-providers/own', () => Promise.resolve(own ? shape(own) : null));
+  for (const provider of own ? new Set([...providers, own]) : providers) {
+    const reach = provider as unknown as Record<string, unknown>;
+    bridgeMethods(add, `fakes/payment-providers/${provider.id}`, provider, PROVIDER_METHODS.filter((m) => typeof reach[m] === 'function'));
+    const checkouts = provider.subscriptions as unknown as Record<string, unknown> | undefined;
+    if (!checkouts) continue;
+    for (const method of CHECKOUT_METHODS) {
+      const run = checkouts[method];
+      if (typeof run === 'function') add(`fakes/payment-providers/${provider.id}/subscriptions.${method}`, bridged((...args) => (run as (...a: unknown[]) => unknown).apply(checkouts, args)));
+    }
+  }
+}
+
 export default defineHarnessModule({
   name: 'payments',
   after: ['contacts'],
-  compose({ pools, fakes, onError, options, harness }) {
+  compose({ pools, fakes, onError, options, harness, rust }) {
     const sold: (FakeCharged & { provider: string })[] = [];
     const held: (FakeCharged & { provider: string })[] = [];
     const unsettledCharges: (FakeCharged & { provider: string })[] = [];
@@ -205,20 +255,13 @@ export default defineHarnessModule({
         }));
       }
     };
-    const payments = createPayments({
-      pools,
-      linkHost: brandLinkHost({ migrator: pools.migrator, neutralDomain: NEUTRAL_DOMAIN }),
-      sellingAccount: brandPaymentAccount({ migrator: pools.migrator }),
-      files: postgresFileStore(pools.migrator),
-      providers: [
-        unsettled(fakeProvider(fakes.payments, { onCharged: reports('fake'), onCardSaved: cardSaved('fake'), onPayout: payoutAsked('fake') })),
-        unsettled(fakeProvider(fakes.payments, { id: 'fake-b', title: 'Second fake provider', countries: SECOND_PROVIDER_COUNTRIES, onCharged: reports('fake-b'), onCardSaved: cardSaved('fake-b'), onPayout: payoutAsked('fake-b') })),
-      ]
-        .map(pagesAsAsked)
-        .map((provider) => (options.relay?.payments ? throughRelay(fakes, provider) : provider))
-        .concat(options.relay?.payments ? [relayStripeOf(fakes)] : []),
-    });
-    const pages = payments.pages;
+    const providers = [
+      unsettled(fakeProvider(fakes.payments, { onCharged: reports('fake'), onCardSaved: cardSaved('fake'), onPayout: payoutAsked('fake') })),
+      unsettled(fakeProvider(fakes.payments, { id: 'fake-b', title: 'Second fake provider', countries: SECOND_PROVIDER_COUNTRIES, onCharged: reports('fake-b'), onCardSaved: cardSaved('fake-b'), onPayout: payoutAsked('fake-b') })),
+    ]
+      .map(pagesAsAsked)
+      .map((provider) => (options.relay?.payments ? throughRelay(fakes, provider) : provider))
+      .concat(options.relay?.payments ? [relayStripeOf(fakes)] : []);
     const deliverSold = async () => {
       for (let i = held.length - 1; i >= 0; i--) {
         const charge = held[i];
@@ -257,6 +300,12 @@ export default defineHarnessModule({
         }));
       }
     };
+    const settle = async () => {
+      await deliverSold();
+      await drainCards();
+      await deliverPayouts();
+    };
+    bridgeProviders(rust, providers, options.relay?.ownPayments ? relayStripeOf(fakes) : null, settle);
     const readyAccount = (context: Pick<ObjectMakerContext, 'call' | 'subAccountId'>): Promise<void> => readyPaymentAccount(pools.migrator, fakes, context);
     const payer = async (context: Pick<ObjectMakerContext, 'call' | 'subAccountId'>): Promise<string> => {
       await readyAccount(context);
@@ -364,9 +413,7 @@ export default defineHarnessModule({
       },
     };
     return {
-      tools: payments.tools,
-      undoTargets: payments.undoTargets,
-      fileOwners: payments.fileOwners,
+      tools: moduleTools('payments'),
       exampleFills,
       webhooks: { fake: 'payments.events.receive', 'fake-b': 'payments.events.receive' },
       ...(options.relay?.payments
@@ -387,22 +434,9 @@ export default defineHarnessModule({
             },
           }
         : {}),
-      routes: pages ? [{ path: '/invoices/*', fetch: (request) => pages.fetch(request) }] : [],
-      settle: async () => {
-        await deliverSold();
-        await drainCards();
-        await deliverPayouts();
-      },
-      drain: () => drainCards(),
       close: () => {
         closed = true;
         if (cardTimer !== null) clearTimeout(cardTimer);
-      },
-      advance: async (ms) => {
-        await pools.migrator.query("UPDATE payments.checkouts SET created_at = created_at - make_interval(secs => $1::double precision / 1000) WHERE status = 'open'", [ms]);
-        await pools.migrator.query('UPDATE payments.charge_looks SET first_seen = first_seen - make_interval(secs => $1::double precision / 1000), next_at = next_at - make_interval(secs => $1::double precision / 1000)', [ms]);
-        await pools.migrator.query('UPDATE payments.refund_looks SET first_seen = first_seen - make_interval(secs => $1::double precision / 1000), next_at = next_at - make_interval(secs => $1::double precision / 1000)', [ms]);
-        await pools.migrator.query('UPDATE payments.cards SET detach_queued_at = detach_queued_at - make_interval(secs => $1::double precision / 1000), detach_next_at = detach_next_at - make_interval(secs => $1::double precision / 1000) WHERE detach_token IS NOT NULL', [ms]);
       },
       makers: {
         'payments.account-sales:sellerAccount': () => readySeller(pools.migrator),

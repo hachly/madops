@@ -5,6 +5,6 @@
   "money.report.arrange.narrower": "Hacer más estrecho",
   "money.report.arrange.wider": "Hacer más ancho",
   "money.report.arrange.help": "Para ordenar un widget sin arrastrar, enfócalo y pulsa Alt con una flecha para moverlo, o Alt y Mayús con una flecha para cambiar su ancho.",
-  "money.report.arrange.moved": "{title} se movió al puesto {place} de {count}.",
-  "money.report.arrange.resized": "{title} ocupa ahora {width} de 12 columnas."
+  "money.report.arrange.moved": "{title} se movió al puesto {place} de {count}",
+  "money.report.arrange.resized": "{title} ocupa ahora {width} de 12 columnas"
 }

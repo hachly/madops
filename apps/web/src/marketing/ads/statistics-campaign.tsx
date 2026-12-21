@@ -105,10 +105,10 @@ export function CampaignStatistics({ search, set, campaignId }: AdTabProps & { c
         <Fact icon={Target} label={t('ads.statistics.fact.objective')}>
           {c ? objective(c.objective) : <Skeleton className="h-5 w-24" />}
         </Fact>
-        <Fact icon={CalendarClock} label={t('ads.statistics.fact.started')} hint={t('ads.statistics.fact.datesHint')}>
+        <Fact icon={CalendarClock} label={t('ads.statistics.fact.started')}>
           {sets.data === undefined ? <Skeleton className="h-5 w-24" /> : started ? when(started) : t('ads.statistics.fact.notStarted')}
         </Fact>
-        <Fact icon={CalendarCheck} label={t('ads.statistics.fact.ends')} hint={t('ads.statistics.fact.datesHint')}>
+        <Fact icon={CalendarCheck} label={t('ads.statistics.fact.ends')}>
           {sets.data === undefined ? <Skeleton className="h-5 w-24" /> : openEnded ? t('ads.statistics.fact.noEnd') : ended ? when(ended) : '—'}
         </Fact>
       </dl>
@@ -154,10 +154,10 @@ export function CampaignStatistics({ search, set, campaignId }: AdTabProps & { c
   );
 }
 
-function Fact({ icon, label, hint, children }: { icon: typeof CircleDot; label: string; hint?: string; children: ReactNode }) {
+function Fact({ icon, label, children }: { icon: typeof CircleDot; label: string; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-1">
-      <dt className="inline-flex items-center gap-1.5 text-small text-text-muted" title={hint}>
+      <dt className="inline-flex items-center gap-1.5 text-small text-text-muted">
         <Icon icon={icon} size="sm" />
         {label}
       </dt>

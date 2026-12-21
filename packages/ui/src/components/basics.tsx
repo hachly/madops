@@ -16,7 +16,7 @@ export function Input({ className, type = 'text', ...props }: ComponentProps<'in
       data-slot="input"
       type={type}
       className={cn(
-        'h-control w-full min-w-0 rounded-sm border border-border-strong bg-surface px-3 text-body text-text shadow-xs transition-colors focus-visible:border-accent focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 readonly:bg-chip readonly:not-focus-visible:border-border readonly:not-focus-visible:shadow-none aria-invalid:border-danger',
+        'h-control w-full min-w-0 rounded-md border border-border-strong bg-surface px-3 text-body text-text shadow-xs transition-colors focus-visible:border-accent focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 readonly:bg-chip readonly:not-focus-visible:border-border readonly:not-focus-visible:shadow-none aria-invalid:border-danger',
         className,
         type === 'time' && 'min-w-32',
       )}
@@ -54,7 +54,7 @@ export function Kbd({ className, ...props }: ComponentProps<'kbd'>) {
   );
 }
 
-export const badgeStyles = cva('inline-flex h-badge min-w-badge max-w-full shrink-0 items-center justify-center gap-1 overflow-hidden whitespace-nowrap rounded-full px-1.5 font-mono text-mono-badge', {
+export const badgeStyles = cva('inline-flex h-badge min-w-badge max-w-full shrink-0 items-center justify-center gap-1 overflow-hidden whitespace-nowrap rounded-mark px-1.5 text-small-medium tabular-nums', {
   variants: {
     tone: {
       neutral: 'bg-chip text-text-secondary',

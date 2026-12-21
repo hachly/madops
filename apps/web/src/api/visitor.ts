@@ -3,9 +3,10 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { LINK_GONE, SIGNED_OUT } from '@mados/shared';
+import { devSignInAvailable } from './dev-sign-in.ts';
 import { READ_TOOLS } from './reads.generated.ts';
 import type { ToolInput, ToolName, ToolOutput } from './tools.generated.ts';
-import { newOperationId, queryString, ToolCallError, type ErrorBody } from './tools.ts';
+import { newOperationId, queryString, readToolResponse, ToolCallError, transportError } from './tools.ts';
 
 const VISITOR_SESSION = 'visitor-session';
 
@@ -14,8 +15,8 @@ export interface VisitorClient {
   callNamed<T>(name: string, input: object, operationId?: string): Promise<T>;
 }
 
-export function visitorClient(host: string | null): VisitorClient {
-  let session: string | null = null;
+export function visitorClient(host: string | null, keptAs?: string): VisitorClient {
+  let session: string | null = keptAs === undefined ? null : readKept(keptAs);
   const named = async <T>(name: string, input: object, operationId?: string, turnstileResponse?: string): Promise<T> => {
     const read = READ_TOOLS.has(name);
     const path = `/api/${name.split('.').join('/')}`;
@@ -32,15 +33,13 @@ export function visitorClient(host: string | null): VisitorClient {
     try {
       response = await fetch(query ? `${path}?${query}` : path, read ? { headers } : { method: 'POST', headers, body: JSON.stringify(input) });
     } catch (error) {
-      throw new ToolCallError({ code: 'network', message: (error as Error).message });
+      throw transportError(read, error);
     }
-    session ??= response.headers.get(VISITOR_SESSION);
-    let body: { data?: T; error?: ErrorBody };
-    try {
-      body = (await response.json()) as { data?: T; error?: ErrorBody };
-    } catch {
-      throw new ToolCallError({ code: 'internal', message: `The API answered ${response.status} without a body.` });
+    if (session === null) {
+      session = response.headers.get(VISITOR_SESSION);
+      if (session !== null && keptAs !== undefined) keep(keptAs, session);
     }
+    const body = await readToolResponse<T>(response, read);
     if (body.error) throw new ToolCallError(body.error.code === 'unauthenticated' && body.error.message === SIGNED_OUT ? { ...body.error, message: LINK_GONE } : body.error);
     return body.data as T;
   };
@@ -52,10 +51,25 @@ export function visitorClient(host: string | null): VisitorClient {
   };
 }
 
+function readKept(key: string): string | null {
+  try {
+    return window.sessionStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function keep(key: string, session: string): void {
+  try {
+    window.sessionStorage.setItem(key, session);
+  } catch {
+  }
+}
+
 export type LinkLookup<T> = { client: VisitorClient; data: T; error: null } | { client: VisitorClient; data: null; error: ToolCallError };
 
 export async function visitorForLink<T>(first: (client: VisitorClient) => Promise<T>): Promise<LinkLookup<T>> {
-  const hosts = import.meta.env.DEV ? await seededBrandHosts() : [];
+  const hosts = devSignInAvailable ? await seededBrandHosts() : [];
   let missing: LinkLookup<T> | null = null;
   for (const host of hosts.length ? hosts : [null]) {
     const client = visitorClient(host);

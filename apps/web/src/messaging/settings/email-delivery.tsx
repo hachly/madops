@@ -75,7 +75,7 @@ function Health({ readOnly }: { readOnly: boolean }) {
   const read = useToolQuery('email-health.get', {});
   const domains = read.data?.domains ?? [];
   return (
-    <SettingsCard title={t('messaging.delivery.health')} description={read.data ? t(read.data.pool === 'new' ? 'messaging.delivery.poolNew' : 'messaging.delivery.poolEstablished') : null} data-testid="email-health">
+    <SettingsCard title={t('messaging.delivery.health')} data-testid="email-health">
       {read.error || !read.data || domains.length === 0 ? (
         <div className="px-6 py-4">
           {read.error ? <ReadError error={read.error} onRetry={() => void read.refresh()} /> : null}
@@ -273,7 +273,6 @@ function Suppressions({ readOnly }: { readOnly: boolean }) {
   return (
     <SettingsCard
       title={t('messaging.delivery.suppressions')}
-      description={t('messaging.delivery.suppressionsHint')}
       data-testid="email-suppressions"
       aside={<SettingsSearch label={t('messaging.delivery.searchAddress')} value={text} onChange={setText} />}
     >
@@ -357,7 +356,7 @@ function Validation({ readOnly }: { readOnly: boolean }) {
     }
   };
   return (
-    <SettingsCard title={t('messaging.delivery.validation')} description={t('messaging.delivery.validationHint')} data-testid="email-validation">
+    <SettingsCard title={t('messaging.delivery.validation')} data-testid="email-validation">
       <SettingsCardBody>
         {settings.error ? (
           <div className="sm:col-span-2">
@@ -369,11 +368,11 @@ function Validation({ readOnly }: { readOnly: boolean }) {
             <SettingsToggle
               htmlFor="validation-enabled"
               label={t('messaging.delivery.validationBulk')}
-              hint={t('messaging.delivery.validationBulkHint', { days: s.recheckAfterDays })}
+              hint={t('messaging.delivery.validationBulkHint')}
               control={<Switch id="validation-enabled" checked={s.enabled} disabled={readOnly} onCheckedChange={(enabled) => set({ enabled })} data-testid="validation-enabled" />}
             />
             {s.enabled ? (
-              <SettingsField half label={t('messaging.delivery.validationRisky')} htmlFor="validation-risky" hint={t('messaging.delivery.validationRiskyHint')}>
+              <SettingsField half label={t('messaging.delivery.validationRisky')} htmlFor="validation-risky">
                 <Select value={s.risky} disabled={readOnly} onValueChange={(risky) => set({ risky: risky as 'send' | 'skip' })}>
                   <SelectTrigger id="validation-risky" data-testid="validation-risky">
                     <SelectValue />
@@ -390,7 +389,7 @@ function Validation({ readOnly }: { readOnly: boolean }) {
           <Skeleton className="h-12 w-full sm:col-span-2" />
         )}
         <SettingsField label={t('messaging.delivery.validationAddresses')} htmlFor="validation-addresses">
-          <Textarea id="validation-addresses" placeholder={t('messaging.delivery.validationAddresses')} value={text} onChange={(e) => setText(e.target.value)} className="min-h-16" data-testid="validation-addresses" />
+          <Textarea id="validation-addresses" value={text} onChange={(e) => setText(e.target.value)} className="min-h-16" data-testid="validation-addresses" />
         </SettingsField>
         <div className="flex flex-col items-start gap-3 sm:col-span-2">
           <Button disabled={readOnly || busy || addresses.length === 0} onClick={() => void run()} data-testid="validation-run">
@@ -420,7 +419,7 @@ export function EmailDeliverySection() {
   const readOnly = refused !== null;
   return (
     <SettingsSection data-testid="settings-email-delivery">
-      <SectionHeader title={t('settings.section.email-delivery')} description={t('settings.section.email-delivery.description')} />
+      <SectionHeader title={t('settings.section.email-delivery')} />
       <ReadOnlyNotice />
       <Health readOnly={readOnly} />
       <Log />

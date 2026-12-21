@@ -53,7 +53,7 @@ it('only the expanded agent conversation history reads its visible Contacts, ret
       const show = page.getByRole('combobox', { name: 'Show', exact: true });
       await show.click();
       await page.getByRole('option', { name: 'Customers only' }).click();
-      await page.getByText('Nothing in the log yet.', { exact: true }).waitFor();
+      await page.getByText('Nothing in the log yet', { exact: true }).waitFor();
       expect(await entries.count()).toBe(0);
       await show.click();
       await page.getByRole('option', { name: 'Tests only' }).click();

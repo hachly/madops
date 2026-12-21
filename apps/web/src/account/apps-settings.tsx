@@ -29,12 +29,12 @@ export function AppsSection() {
   const apps = useToolQuery('apps.list', {});
   return (
     <SettingsSection width="form" data-testid="settings-apps">
-      <SectionHeader title={t('settings.section.apps')} description={t('apps.description')} />
+      <SectionHeader title={t('settings.section.apps')} />
       <Loaded query={apps} rows={3}>
         {(data) =>
           data.apps.length === 0 ? (
             <SettingsCard>
-              <EmptyState icon={Blocks} title={t('apps.empty')} description={t('apps.emptyDescription')} />
+              <EmptyState icon={Blocks} title={t('apps.empty')} />
             </SettingsCard>
           ) : (
             <ul className="flex flex-col gap-6" data-testid="apps-installed">
@@ -101,7 +101,7 @@ function Marketplace() {
   const apps = useToolQuery('marketplace.apps.list', query ? { query } : {});
   return (
     <SettingsSection data-testid="settings-marketplace">
-      <SectionHeader title={t('settings.section.marketplace')} description={t('market.description')} />
+      <SectionHeader title={t('settings.section.marketplace')} />
       <form
         role="search"
         className="relative w-full sm:w-80"

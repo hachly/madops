@@ -6,31 +6,43 @@ import { Badge, Button, Card, Checkbox, Dialog, DialogContent, Icon, Input, Labe
 import { ExternalLink, Plus, Share2, UserPlus, Users } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
+import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ReadState } from '../money/common.tsx';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { approvalOf, openSignInWindow, signInFromAddress, type SignInWindow } from '../shared/sign-in-window.ts';
 import { googleFeatureOf, useGoogleDisclosure, YOUTUBE_TERMS_URL } from '../shared/google-disclosure.tsx';
+import { ConnectionBadge, SOCIAL_READS, socialConnection, useSocialSignIn } from '../shared/reconnect.tsx';
 import { CopyLine, StatusBadge } from './common.tsx';
-import { ACCOUNT_READS, type AccountGroup, type SocialAccount } from './types.ts';
+import { type AccountGroup, type SocialAccount } from './types.ts';
 
-const READS = [...ACCOUNT_READS];
+const READS = [...SOCIAL_READS];
+
+type Listed = ToolOutput<'social-accounts.list'>['accounts'][number];
 
 export function SocialAccountsSection() {
   const { t, format } = useApp();
   const { change } = useSettingsChange();
   const list = useToolQuery('social-accounts.list', {});
   const invites = useToolQuery('social-accounts.invites.list', {});
+  const networks = useToolQuery('social-accounts.networks', {});
+  const signIn = useSocialSignIn();
   const [connecting, setConnecting] = useState<string | null>(null);
   const [disconnecting, setDisconnecting] = useState<SocialAccount | null>(null);
+  const disclosure = useGoogleDisclosure();
+  const reconnect = (a: Listed) => {
+    const network = a.connectedThrough?.network ?? a.network;
+    if (networks.data?.networks.find((n) => n.name === network)?.signIn) disclosure.ask(googleFeatureOf(network), () => signIn.start(network));
+    else setConnecting(network);
+  };
   const [group, setGroup] = useState<AccountGroup | 'new' | null>(null);
   const [inviting, setInviting] = useState(false);
   const accounts = list.data?.accounts ?? [];
 
   return (
     <div className="flex flex-col gap-4" data-testid="social-accounts">
-      <SectionHeader title={t('settings.section.social-accounts')} description={t('settings.section.social-accounts.description')} />
+      <SectionHeader title={t('settings.section.social-accounts')} />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" onClick={() => setConnecting('')} data-testid="connect-social">
           <Icon icon={Plus} size="sm" />
@@ -42,7 +54,20 @@ export function SocialAccountsSection() {
         </Button>
       </div>
       <ReadOnlyNotice />
-      <ReadState query={list} empty={(d) => d.accounts.length === 0} icon={Share2} emptyTitle={t('marketing.accounts.empty')} emptyDescription={t('marketing.accounts.emptyDescription')} testId="social-accounts">
+      {signIn.waiting ? (
+        <Notice
+          tone={signIn.waiting.problem ? 'danger' : 'info'}
+          title={signIn.waiting.problem ?? t('messaging.channels.signingIn', { channel: networks.data?.networks.find((n) => n.name === signIn.waiting?.target)?.label ?? signIn.waiting.target })}
+          description={signIn.waiting.problem ? undefined : t('messaging.channels.signingInHint')}
+          action={
+            <Button size="sm" variant="ghost" onClick={signIn.cancel}>
+              {signIn.waiting.problem ? t('shell.close') : t('records.cancel')}
+            </Button>
+          }
+          data-testid="reconnect-waiting"
+        />
+      ) : null}
+      <ReadState query={list} empty={(d) => d.accounts.length === 0} icon={Share2} emptyTitle={t('marketing.accounts.empty')} testId="social-accounts">
         {(d) => (
           <Card>
             <Table>
@@ -77,19 +102,19 @@ export function SocialAccountsSection() {
                       ) : null}
                     </TableCell>
                     <TableCell>
-                      <StatusBadge status={a.status} />
+                      <ConnectionBadge connection={socialConnection(a.status)} />
                       {a.statusReason ? <p className="pt-1 text-small whitespace-normal text-text-muted">{a.statusReason}</p> : null}
                     </TableCell>
                     <TableCell>{format.date(new Date(a.connectedAt))}</TableCell>
                     <TableCell className="text-end">
                       {a.status !== 'connected' ? (
-                        <Button size="sm" onClick={() => setConnecting(a.connectedThrough?.network ?? a.network)}>
-                          {t('marketing.accounts.reconnect')}
+                        <Button size="sm" variant={a.status === 'needs-reconnect' ? 'primary' : 'secondary'} onClick={() => reconnect(a)} data-testid={`reconnect-${a.name}`}>
+                          {t('connections.reconnect')}
                         </Button>
                       ) : null}
                       {a.status !== 'disconnected' ? (
-                        <Button size="sm" variant="ghost" onClick={() => setDisconnecting(a)} data-testid={`disconnect-${a.name}`}>
-                          {t('marketing.accounts.disconnect')}
+                        <Button size="sm" variant="ghost" onClick={() => setDisconnecting(a)} data-testid={a.status === 'connected' ? `disconnect-${a.name}` : `remove-${a.name}`}>
+                          {a.status === 'connected' ? t('marketing.accounts.disconnect') : t('connections.remove')}
                         </Button>
                       ) : null}
                     </TableCell>
@@ -126,13 +151,11 @@ export function SocialAccountsSection() {
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="px-3 py-3 text-body text-text-muted">{t('marketing.groups.empty')}</p>
-        )}
+        ) : null}
       </Card>
 
-      <Card title={t('marketing.invites.title')}>
-        {invites.data?.invites.length ? (
+      {invites.data?.invites.length ? (
+        <Card title={t('marketing.invites.title')}>
           <ul className="flex flex-col">
             {invites.data.invites.map((i) => (
               <li key={i.id} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0" data-testid={`invite-${i.email}`}>
@@ -152,14 +175,17 @@ export function SocialAccountsSection() {
               </li>
             ))}
           </ul>
-        ) : (
-          <p className="px-3 py-3 text-body text-text-muted">{t('marketing.invites.empty')}</p>
-        )}
-      </Card>
+        </Card>
+      ) : null}
 
       <ConnectDialog network={connecting} onClose={() => setConnecting(null)} />
+      {disclosure.dialog}
       <Dialog open={disconnecting !== null} onOpenChange={(o) => (o ? null : setDisconnecting(null))}>
-        <DialogContent title={t('marketing.accounts.disconnectTitle', { name: disconnecting?.name ?? '' })} description={t('marketing.accounts.disconnectDescription')} closeLabel={t('shell.close')}>
+        <DialogContent
+          title={disconnecting?.status === 'needs-reconnect' ? t('connections.removeTitle', { name: disconnecting.name }) : t('marketing.accounts.disconnectTitle', { name: disconnecting?.name ?? '' })}
+          description={disconnecting?.status === 'needs-reconnect' ? t('connections.removeDescription') : t('marketing.accounts.disconnectDescription')}
+          closeLabel={t('shell.close')}
+        >
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setDisconnecting(null)}>
               {t('records.cancel')}
@@ -173,7 +199,7 @@ export function SocialAccountsSection() {
                 if (a) void change({ tool: 'social-accounts.disconnect', input: { id: a.id }, manage: true, done: () => t('marketing.accounts.disconnected', { name: a.name }), refresh: READS });
               }}
             >
-              {t('marketing.accounts.disconnect')}
+              {disconnecting?.status === 'needs-reconnect' ? t('connections.remove') : t('marketing.accounts.disconnect')}
             </Button>
           </div>
         </DialogContent>
@@ -188,8 +214,7 @@ function NetworksCard({ onConnect }: { onConnect: (network: string) => void }) {
   const { t } = useApp();
   const networks = useToolQuery('social-accounts.networks', {});
   const available = networks.data?.networks ?? [];
-  const soon = networks.data?.comingSoon ?? [];
-  if (available.length + soon.length === 0) return null;
+  if (available.length === 0) return null;
   const kind = (k: string) => t(`marketing.accounts.kind.${k}` as MessageKey);
   return (
     <Card title={t('marketing.accounts.networks')} data-testid="social-networks">
@@ -202,14 +227,6 @@ function NetworksCard({ onConnect }: { onConnect: (network: string) => void }) {
             <Button size="sm" onClick={() => onConnect(n.name)} data-testid={`social-network-connect-${n.name}`}>
               {t('marketing.accounts.connectOne')}
             </Button>
-          </li>
-        ))}
-        {soon.map((n) => (
-          <li key={n.name} className="flex min-h-row items-center gap-2 border-b border-border px-3 py-2 last:border-b-0" data-testid={`social-network-${n.name}`} data-coming-soon="true">
-            <span className="min-w-0 flex-1 truncate text-body text-text-muted">
-              {n.label} · {kind(n.kind)}
-            </span>
-            <Badge data-testid={`social-network-soon-${n.name}`}>{t('marketing.accounts.comingSoon')}</Badge>
           </li>
         ))}
       </ul>
@@ -307,7 +324,7 @@ function ConnectDialog({ network: start, onClose }: { network: string | null; on
 
   return (
     <Dialog open={start !== null} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('marketing.accounts.connect')} description={t('marketing.accounts.connectDescription')} closeLabel={t('shell.close')} data-testid="connect-dialog">
+      <DialogContent title={t('marketing.accounts.connect')} closeLabel={t('shell.close')} data-testid="connect-dialog">
         <div className="flex flex-col gap-3">
           <Label htmlFor="connect-network">{t('marketing.accounts.network')}</Label>
           <Select
@@ -328,10 +345,9 @@ function ConnectDialog({ network: start, onClose }: { network: string | null; on
               ))}
             </SelectContent>
           </Select>
-          {chosen?.closedToOutsideAgents ? <p className="text-small text-text-muted">{t('marketing.accounts.closedNote')}</p> : null}
           <Button variant="primary" disabled={!network} onClick={() => disclosure.ask(googleFeatureOf(network), () => void signIn())} data-testid="connect-sign-in">
             <Icon icon={ExternalLink} size="sm" />
-            {t('marketing.accounts.signIn', { network: chosen?.label ?? network })}
+            {chosen ? t('marketing.accounts.signIn', { network: chosen.label }) : t('marketing.accounts.pickNetwork')}
           </Button>
           {link && !chosen?.signIn ? (
             <form
@@ -470,7 +486,7 @@ function InviteDialog({ open, onClose }: { open: boolean; onClose: () => void })
         }
       }}
     >
-      <DialogContent title={t('marketing.accounts.invite')} description={t('marketing.invites.description')} closeLabel={t('shell.close')} data-testid="invite-dialog">
+      <DialogContent title={t('marketing.accounts.invite')} closeLabel={t('shell.close')} data-testid="invite-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -483,10 +499,7 @@ function InviteDialog({ open, onClose }: { open: boolean; onClose: () => void })
           <Label htmlFor="invite-message">{t('marketing.invites.message')}</Label>
           <Textarea id="invite-message" rows={2} value={message} onChange={(e) => setMessage(e.target.value)} />
           {url ? (
-            <>
-              <p className="text-body text-text-muted">{t('marketing.invites.linkNote')}</p>
-              <CopyLine value={url} testId="invite-url" />
-            </>
+            <CopyLine value={url} testId="invite-url" />
           ) : (
             <div className="flex justify-end">
               <Button variant="primary" type="submit" disabled={!email.trim()} data-testid="invite-send">

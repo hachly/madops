@@ -25,12 +25,14 @@ import { ArrowLeft, ChevronDown, FlaskConical, History, Redo2, Undo2, Workflow a
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { track } from '../../api/analytics.ts';
 import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
+import { useAllowed } from '../../api/boot.ts';
+import type { ToolOutput } from '../../api/tools.generated.ts';
 import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
-import { mayShow, useMay } from '../../shared/may.tsx';
 import { useSettingsChange } from '../../settings/access.tsx';
+import { useAttentionFix } from '../../shell/attention.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import type { WorkflowSearch } from '../search.ts';
 import { WorkflowCanvas, type CanvasActions, type StatsPeriod } from './canvas.tsx';
@@ -48,13 +50,11 @@ import { stepNeeds, triggerNeeds } from './needs.ts';
 import { STEP_CHOICES, STEP_KINDS, kindWords, nameOf, newKey, stepsOf, type StepChoice } from './steps.ts';
 import { ASKED_MOST, askedKinds, useTriggerKinds } from './trigger-kinds.ts';
 import { diff, useDraft, type Check, type Draft } from './use-draft.ts';
-import type { Trigger, Workflow, WorkflowNotes } from './types.ts';
+import { STATUS_TONE, type Trigger, type Workflow, type WorkflowNotes } from './types.ts';
 
 const errorOf = (caught: unknown) => (caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
 
 const TAB = 'outline-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus';
-
-export const STATUS_TONE = { draft: 'neutral', published: 'success', paused: 'warning', unpublished: 'neutral' } as const;
 
 export function WorkflowScreen() {
   const { workflowId } = useParams({ strict: false });
@@ -65,6 +65,7 @@ export function WorkflowScreen() {
 
 function WorkflowLoader({ id }: { id: string }) {
   const { t } = useApp();
+  const { allowed, failed } = useAllowed(['workflows.update']);
   const query = useToolQuery('workflows.get', { id });
   const [first, setFirst] = useState<Workflow | null>(null);
   if (!first && query.data) setFirst(query.data);
@@ -92,7 +93,38 @@ function WorkflowLoader({ id }: { id: string }) {
       </div>
     );
   }
-  return <Editor initial={first} />;
+  const access = failed ? 'unknown' : !allowed ? 'pending' : allowed.has('workflows.update') ? 'granted' : 'denied';
+  return <Editor initial={first} access={access} />;
+}
+
+function stepOfFix(url: string | null, workflowId: string): string | null {
+  if (!url) return null;
+  const at = new URL(url, window.location.origin);
+  return at.pathname.endsWith(`/workflows/${workflowId}`) ? at.searchParams.get('step') : null;
+}
+
+const CLEARED_BY_PUBLISH = new Set(['workflow-task-no-owner', 'workflow-step-stopped', 'workflow-right-lost']);
+
+type AttentionItem = ToolOutput<'needs-attention.list'>['items'][number];
+const shownAs = (item: AttentionItem) => `${item.id}@${item.createdAt}`;
+
+function WorkflowAttention({ items, onStep, onPublish }: { items: readonly AttentionItem[]; onStep: (stepId: string) => void; onPublish: () => void }) {
+  const { busy, fix } = useAttentionFix();
+  if (items.length === 0) return null;
+  return (
+    <div className="flex flex-col gap-2 border-b border-border px-4 py-2" data-testid="workflow-attention">
+      {items.map((item) => {
+        const stepId = item.about ? stepOfFix(item.fix.url, item.about.id) : null;
+        const run = stepId ? () => onStep(stepId) : item.fix.tool === 'workflows.publish' ? onPublish : item.fix.tool ? () => void fix(item) : null;
+        const action = run ? (
+          <Button size="sm" variant="secondary" disabled={busy === item.id} onClick={run}>
+            {item.fix.label}
+          </Button>
+        ) : undefined;
+        return <Notice key={item.id} tone="warning" title={item.title} description={item.detail} action={action} data-kind={item.kind} />;
+      })}
+    </div>
+  );
 }
 
 const SAVE_WORDS: Readonly<Record<Draft['state'], MessageKey>> = {
@@ -113,7 +145,7 @@ function SaveStatus({ draft }: { draft: Draft }) {
   );
 }
 
-function Editor({ initial }: { initial: Workflow }) {
+function Editor({ initial, access }: { initial: Workflow; access: CanvasActions['editAccess'] }) {
   const { t, format } = useApp();
   const api = useApi();
   const toast = useToast();
@@ -169,8 +201,10 @@ function Editor({ initial }: { initial: Workflow }) {
   const [testing, setTesting] = useState(false);
   const [versions, setVersions] = useState(false);
   const [publishProblems, setPublishProblems] = useState<string[]>([]);
-  const { may, probe } = useMay(['workflows.update']);
-  const readOnly = draft.error?.code === 'forbidden' || !mayShow(may, 'workflows.update');
+  const attention = useToolQuery('needs-attention.list', {});
+  const [cleared, setCleared] = useState<ReadonlySet<string>>(() => new Set());
+  const workflowAttention = (attention.data?.items ?? []).filter((item) => item.about?.kind === 'workflow' && item.about.id === workflow.id && !cleared.has(shownAs(item)));
+  const readOnly = draft.error?.code === 'forbidden' || access === 'pending' || access === 'denied';
 
   const latest = useToolQuery('workflows.get', { id: workflow.id });
   const notes: WorkflowNotes = latest.data?.notes ?? workflow.notes;
@@ -198,13 +232,13 @@ function Editor({ initial }: { initial: Workflow }) {
 
   const add = useCallback(
     (place: Place, choice: StepChoice) => {
-      const made = stepsOf(choice, takenKeys(draft.definition));
+      const made = stepsOf(choice, takenKeys(draft.definition), api.session.userId);
       const id = made[0]?.id;
       if (id === undefined) return;
       draft.edit((def) => insertSteps(def, place, made));
       setSelected(id);
     },
-    [draft],
+    [draft, api.session.userId],
   );
 
   const [picker, setPicker] = useState<{ kind: 'action'; place: Place } | { kind: 'trigger' } | null>(null);
@@ -220,6 +254,14 @@ function Editor({ initial }: { initial: Workflow }) {
     open(id);
     setFocus({ id, at: Date.now() });
   };
+  useEffect(() => {
+    if (!linkedStep) return;
+    setNotesOpen(false);
+    setPicker(null);
+    setTesting(false);
+    setSelected(linkedStep);
+    setFocus({ id: linkedStep, at: Date.now() });
+  }, [linkedStep]);
   const openTest = () => {
     setTab('builder');
     setSelected(null);
@@ -261,6 +303,7 @@ function Editor({ initial }: { initial: Workflow }) {
   });
 
   const actions: CanvasActions = {
+    editAccess: access,
     add,
     pick,
     focus,
@@ -329,8 +372,11 @@ function Editor({ initial }: { initial: Workflow }) {
       const { data, entryId } = await api.changeNamed<Workflow | { workflow: Workflow }>(tool, { id: workflow.id });
       draft.replace('workflow' in data ? data.workflow : data, tool === 'workflows.drafts.discard');
       if (tool === 'workflows.drafts.discard' && entryId) draft.remember(entryId);
-      api.cache.invalidate('workflows.versions.list', 'workflows.list');
-      if (tool === 'workflows.publish') track('workflow.published', { from: 'editor' });
+      api.cache.invalidate('workflows.versions.list', 'workflows.list', 'needs-attention.list');
+      if (tool === 'workflows.publish') {
+        setCleared(new Set(workflowAttention.filter((item) => CLEARED_BY_PUBLISH.has(item.kind)).map(shownAs)));
+        track('workflow.published', { from: 'editor' });
+      }
       toast({ message: t(done) });
     } catch (caught) {
       const error = errorOf(caught);
@@ -347,7 +393,7 @@ function Editor({ initial }: { initial: Workflow }) {
   const andUnsaved = (said: string) => (draft.unsaved() ? `${said} ${t('automation.confirm.unsavedGo')}` : said);
   const unpublishQuestion = (): Question => ({
     title: t('automation.confirm.unpublish.title', { name: workflow.name }),
-    description: active > 0 ? t('automation.confirm.unpublish.active', { count: active, number: format.number(active) }) : t('automation.confirm.unpublish.none'),
+    ...(active > 0 ? { description: t('automation.confirm.unpublish.active', { count: active, number: format.number(active) }) } : {}),
     confirm: t('automation.editor.unpublish'),
   });
   const discardQuestion = async (): Promise<Question> => {
@@ -395,7 +441,6 @@ function Editor({ initial }: { initial: Workflow }) {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="workflow-editor" data-read-only={readOnly ? 'true' : undefined}>
-      {probe}
       <header className="flex min-h-pane-header shrink-0 flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2 md:flex-nowrap md:py-0">
         <div className="flex min-w-0 basis-full flex-wrap items-center gap-x-3 gap-y-1 md:flex-1 md:basis-auto md:flex-nowrap">
           <Button asChild size="icon-sm" variant="ghost" aria-label={t('automation.editor.back')}>
@@ -470,6 +515,7 @@ function Editor({ initial }: { initial: Workflow }) {
           />
         </div>
       ) : null}
+      <WorkflowAttention items={workflowAttention} onStep={find} onPublish={() => void publish()} />
       {publishProblems.length > 0 ? (
         <div className="border-b border-border px-4 py-2">
           <Notice tone="warning" title={t('automation.editor.cannotPublish')} description={publishProblems.join(' ')} data-testid="publish-problems" />
@@ -569,7 +615,7 @@ function Editor({ initial }: { initial: Workflow }) {
               onChange={(next, soon) => draft.edit((def) => replaceStep(def, next), soon ? { soon } : {})}
               onInsertBefore={(choiceId) => {
                 const choice = STEP_CHOICES.find((c) => c.id === choiceId);
-                const made = choice ? stepsOf(choice, takenKeys(draft.definition))[0] : undefined;
+                const made = choice ? stepsOf(choice, takenKeys(draft.definition), api.session.userId)[0] : undefined;
                 if (!made || readOnly) return null;
                 draft.edit((def) => insertBefore(def, step.id, made));
                 return made.id;
@@ -654,7 +700,6 @@ export function NoWorkflows({ onCreate }: { onCreate: () => void }) {
     <EmptyState
       icon={WorkflowIcon}
       title={t('automation.list.empty')}
-      description={t('automation.list.emptyDescription')}
       action={
         <Button variant="primary" onClick={onCreate}>
           {t('automation.list.create')}

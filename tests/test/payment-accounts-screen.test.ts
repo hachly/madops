@@ -165,7 +165,7 @@ describe('the connected accounts', () => {
           expect(await business.getByTestId('payment-account-state').textContent()).toBe('Ready to take payments');
           expect([await business.getByTestId('payment-account-make-default').count(), await business.getByTestId('continue-payment-account').count(), await business.getByTestId('payment-account-more').count()], 'no step left for the default: only its menu').toEqual([0, 0, 1]);
           expect(await second.getByTestId('payment-account-name').textContent(), 'an unnamed one by its provider').toBe(`${title} account`);
-          expect(await second.getByTestId('payment-account-state').textContent(), 'said to be unfinished beside the ready one').toBe('Not finished, and Cedar Dental Ltd already takes payments. Remove this one if it was started by mistake.');
+          expect(await second.getByTestId('payment-account-state').textContent(), 'said to be unfinished beside the ready one').toBe('Not finished. Cedar Dental Ltd already takes payments.');
           expect((await second.getByRole('button').allTextContents()).map((s) => s.trim()), 'Remove, beside finishing it').toEqual(['Remove', 'Finish setup']);
           expect(await page.getByText(/still needs \d+ details/).count(), 'no count of the provider’s fields').toBe(0);
           expect(await page.evaluate<string[]>(OVERFLOW), 'nothing overflows').toEqual([]);

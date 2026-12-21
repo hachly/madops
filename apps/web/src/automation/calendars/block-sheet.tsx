@@ -52,13 +52,17 @@ export function BlockSheet({ block, calendars, onClose }: { block: BlockShown | 
       <DialogContent title={block?.title || t('calendars.block.name')} closeLabel={t('shell.close')} data-testid="block-sheet">
         {block ? (
           <div className="flex flex-col gap-4">
-            <div className="flex flex-wrap items-center gap-2">
-              <Badge tone="neutral">
-                <Icon icon={CalendarOff} size="xs" />
-                {t('calendars.block.name')}
-              </Badge>
-              {block.repeats ? <Badge tone="neutral">{t('calendars.drawer.repeats')}</Badge> : null}
-            </div>
+            {block.title || block.repeats ? (
+              <div className="flex flex-wrap items-center gap-2">
+                {block.title ? (
+                  <Badge tone="neutral">
+                    <Icon icon={CalendarOff} size="xs" />
+                    {t('calendars.block.name')}
+                  </Badge>
+                ) : null}
+                {block.repeats ? <Badge tone="neutral">{t('calendars.drawer.repeats')}</Badge> : null}
+              </div>
+            ) : null}
             <Mono className="text-body text-text" data-testid="block-time">
               {format.dateTime(new Date(block.start))}
               {' – '}

@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { renewDevSession } from './dev-sign-in.ts';
+import { localDemo, renewDevSession } from './dev-sign-in.ts';
 import { readSession, sameSessionUser, subAccountRef, writeSession, type Refresh, type Session, type SubAccountRef } from './session.ts';
-import { ToolCallError, type ErrorBody } from './tools.ts';
+import { ToolCallError, transportError, type ErrorBody } from './tools.ts';
 import { visitorClient } from './visitor.ts';
 
 export const CALLBACK_PATH = '/sign-in/callback';
@@ -76,6 +76,7 @@ export async function signInInfo(client: 'web' | 'portal' = 'web'): Promise<Sign
 let signInRead: Promise<SignInInfo | null> | null = null;
 
 export function readSignInInfo(): Promise<SignInInfo | null> {
+  if (localDemo) return Promise.resolve(null);
   signInRead ??= visitorClient(null)
     .call('auth.sign-in.get', {})
     .catch(() => {
@@ -241,8 +242,8 @@ async function tokenRequest(endpoint: string, form: Record<string, string>): Pro
   const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded', accept: 'application/json' }, body: new URLSearchParams(form).toString() });
   try {
     return (await response.json()) as TokenAnswer;
-  } catch {
-    return { error: `server_error ${response.status}` };
+  } catch (cause) {
+    throw transportError(true, new Error(`Invalid sign-in response (HTTP ${response.status})`, { cause }));
   }
 }
 

@@ -4065,6 +4065,46 @@
         "acceptance/contracts/account.ts"
       ]
     },
+    "cloud.accounts.get": {
+      "module": "account",
+      "stage": 3,
+      "access": "read",
+      "actionClass": "read",
+      "purpose": "Read setup and usage for one Cloud Account.",
+      "features": [
+        "account.cloud"
+      ]
+    },
+    "cloud.accounts.list": {
+      "module": "account",
+      "stage": 3,
+      "access": "read",
+      "actionClass": "read",
+      "purpose": "List customer Accounts with billing and Wallet totals.",
+      "features": [
+        "account.cloud"
+      ]
+    },
+    "cloud.partners.list": {
+      "module": "billing",
+      "stage": 3,
+      "access": "read",
+      "actionClass": "read",
+      "purpose": "List partner performance and net commissions.",
+      "features": [
+        "billing.cloud-partners"
+      ]
+    },
+    "cloud.stuck.list": {
+      "module": "account",
+      "stage": 3,
+      "access": "read",
+      "actionClass": "read",
+      "purpose": "Find Sub-accounts missing setup or activity.",
+      "features": [
+        "account.cloud"
+      ]
+    },
     "companies.create": {
       "module": "companies",
       "stage": 3,
@@ -4761,6 +4801,19 @@
       "access": "write",
       "actionClass": "reversible",
       "purpose": "Merge two Contacts from a preview.",
+      "features": [
+        "contacts.merge.apply"
+      ],
+      "contracts": [
+        "acceptance/contracts/contacts.ts"
+      ]
+    },
+    "contacts.merge.many": {
+      "module": "contacts",
+      "stage": 3,
+      "access": "write",
+      "actionClass": "reversible",
+      "purpose": "Merge a group of Contacts into one.",
       "features": [
         "contacts.merge.apply"
       ],
@@ -11172,19 +11225,6 @@
       "purpose": "Add a tax rate.",
       "features": [
         "payments.tax.set"
-      ],
-      "contracts": [
-        "acceptance/contracts/payments.ts"
-      ]
-    },
-    "payments.terminal.charge": {
-      "module": "payments",
-      "stage": 6,
-      "access": "write",
-      "actionClass": "compensatable",
-      "purpose": "Take an in-person payment on a phone.",
-      "features": [
-        "payments.tap-to-pay.charge"
       ],
       "contracts": [
         "acceptance/contracts/payments.ts"

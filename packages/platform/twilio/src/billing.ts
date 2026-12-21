@@ -11,7 +11,8 @@ export function priceMicros(price: string): bigint {
   if (!match) throw new Error(`Twilio gave a price we cannot read: ${price}`);
   const fraction = (match[2] ?? '').padEnd(6, '0');
   const micros = BigInt(match[1] ?? '0') * 1_000_000n + BigInt(fraction.slice(0, 6));
-  return /[1-9]/.test(fraction.slice(6)) ? micros + 1n : micros;
+  const rounded = /[1-9]/.test(fraction.slice(6)) ? micros + 1n : micros;
+  return match[0].startsWith('-') ? -rounded : rounded;
 }
 
 interface Priced {
@@ -65,13 +66,14 @@ export function twilioBilledOn(client: TwilioClient, system: Pool, exchange: Exc
       if (unit === 'USD') cost = priceMicros(item.price);
       else {
         const refused = (why?: string, cause?: unknown) => new Error(`Twilio priced ${what} ${sid} in ${unit}, not USD, and ${noRate(unit, why)}`, { cause });
-        const rates = await (dayRates ??= exchange()).catch((error: unknown) => {
+        const rates = await (dayRates ??= exchange(day)).catch((error: unknown) => {
           throw refused(error instanceof Error ? error.message : String(error), error);
         });
         cost = usdMicros(item.price, unit, rates);
         if (cost === null) throw refused();
       }
-      records.push({ ref: sid, cost, parent: typeof item.parent_call_sid === 'string' && item.parent_call_sid !== '' ? item.parent_call_sid : null, account });
+      // Twilio reports Message and Call debits as negative prices.
+      records.push({ ref: sid, cost: cost < 0n ? -cost : cost, parent: typeof item.parent_call_sid === 'string' && item.parent_call_sid !== '' ? item.parent_call_sid : null, account });
     };
     for (const account of accounts) {
       for (const m of await pages<Priced>(`/2010-04-01/Accounts/${account}/Messages.json?DateSent=${day}&PageSize=1000`, 'messages')) await take(m, 'message', account);

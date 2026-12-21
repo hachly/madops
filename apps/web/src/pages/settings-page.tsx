@@ -2,28 +2,29 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { cn, EmptyState, Icon, Input, Mono, NavItem, NavItemBody, PageHeader, Skeleton, fold } from '@mados/ui';
+import { cn, EmptyState, FramePages, Icon, Input, NavItem, NavItemBody, PageHeader, Skeleton, fold } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { ChevronLeft, ChevronRight, LogIn, Search, SearchX, type LucideIcon } from 'lucide-react';
-import { Suspense, useState, type ReactElement, type ReactNode } from 'react';
+import { Suspense, useContext, useState, type ReactElement, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
-import { useOptionalApi } from '../api/api-context.tsx';
+import { useOptionalApi, useSession } from '../api/api-context.tsx';
+import { isSingleBusiness } from '../api/session.ts';
 import { useApp } from '../app-context.tsx';
-import { settingsSection } from '../areas/index.ts';
+import { SETTINGS_PAGES, settingsPageOf, settingsSection, settingsTabsOf } from '../areas/index.ts';
 import { useShownSections } from '../areas/shown-sections.tsx';
-import { SETTINGS_GROUPS } from '../areas/types.ts';
+import { SETTINGS_GROUPS, settingsSectionText } from '../areas/types.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { moduleText } from '../menu.ts';
 import { useWideMenu } from '../shell/frame.tsx';
-import { ParkedTag, useParkedPage } from '../shell/parked.tsx';
+import { useParkedPage } from '../shell/parked.tsx';
+import { AccountScope, useAccountStaff } from '../shell/scope.tsx';
 import { useSettingsMenuSlot } from '../shell/slots.tsx';
 
 export function isSettingsSection(value: string): boolean {
   return settingsSection(value) !== null;
 }
 
-export const settingsSectionText = (id: string) =>
-  ({ name: `settings.section.${id}`, description: `settings.section.${id}.description`, keywords: `settings.section.${id}.keywords` }) as Record<'name' | 'description' | 'keywords', MessageKey>;
+export { settingsSectionText };
 
 export interface SettingsList<S> {
   search: string;
@@ -50,7 +51,7 @@ export function useSettingsList<S extends { id: string }>(sections: readonly S[]
   const query = fold(search.trim());
   const shown = (query ? searched : sections).filter((s) => {
     if (!query) return true;
-    const words = [settingsSectionText(s.id).name, settingsSectionText(s.id).description, settingsSectionText(s.id).keywords].map((key) => fold(t(key))).join(' ');
+    const words = [settingsSectionText(s.id).name, settingsSectionText(s.id).keywords].map((key) => fold(t(key))).join(' ');
     return query.split(/\s+/).every((word) => words.includes(word));
   });
   const toggle = (group: string) => {
@@ -79,9 +80,22 @@ export function SettingsPage({ subAccountId, section }: { subAccountId: string; 
   const picked = section !== undefined;
   const slot = useSettingsMenuSlot();
   const wide = useWideMenu();
+  const parked = useParkedPage();
   const inMenu = wide && slot !== null;
+  const outer = useContext(FramePages);
   if (!open) return null;
   const Body = open.component;
+  const tabs = settingsTabsOf(open.id).flatMap((id) => allowed.find((s) => s.id === id && s.home === undefined && (id === open.id || !parked(`s.${id}`))) ?? []);
+  const pages = {
+    of: settingsPageOf,
+    tabs: settingsTabsOf,
+    head: (page: string) => {
+      const head = sections.find((s) => s.id === page);
+      if (!head) return null;
+      const label = SETTINGS_PAGES[page]?.label;
+      return { label: t(label ?? settingsSectionText(page).name), group: head.group, icon: head.icon };
+    },
+  };
 
   const nav = (
     <SettingsNav
@@ -91,6 +105,7 @@ export function SettingsPage({ subAccountId, section }: { subAccountId: string; 
       open={open}
       inMenu={inMenu}
       picked={picked}
+      pages={pages}
       link={(s, body) => (
         <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: s.id }} data-testid={`settings-nav-${s.id}`}>
           {body}
@@ -104,15 +119,21 @@ export function SettingsPage({ subAccountId, section }: { subAccountId: string; 
       {inMenu ? (
         <h2 className="sr-only">{t(settingsSectionText(open.id).name)}</h2>
       ) : (
-        <PageHeader className={cn(picked && 'max-md:sr-only')} title={t(moduleText('settings').name)} description={t(moduleText('settings').description)} />
+        <PageHeader className={cn(picked && 'max-md:sr-only')} title={t(moduleText('settings').name)} />
       )}
       {mayProbe}
       <div className="flex min-h-0 flex-1">
         {inMenu ? createPortal(nav, slot) : nav}
         <div key={open.id} className={cn('min-w-0 flex-1 px-4 pt-4 pb-10 md:block md:overflow-y-auto md:px-6 md:pt-6', picked ? 'block' : 'hidden')} data-testid={`settings-section-${open.id}`}>
           <BackToSettings subAccountId={subAccountId} />
+          {tabs.length > 1 && !query ? <SettingsTabs subAccountId={subAccountId} open={open.id} tabs={tabs} /> : null}
+          {ACCOUNT_TWINS.has(open.id) && api ? (
+            <AccountScope>
+              <AccountTwin section={open.id} />
+            </AccountScope>
+          ) : null}
           {open.needsApi && !api ? (
-            <EmptyState icon={LogIn} title={t('settings.signInTitle')} description={t('settings.signInDescription')} />
+            <EmptyState icon={LogIn} title={t('settings.signInTitle')} />
           ) : shown.length === 0 && query ? (
             <EmptyState icon={SearchX} title={t('settings.searchEmpty')} />
           ) : (
@@ -127,13 +148,21 @@ export function SettingsPage({ subAccountId, section }: { subAccountId: string; 
                 </div>
               }
             >
-              <Body />
+              <FramePages.Provider value={tabs.length > 1 && !query ? [...outer, ...tabs.map((s) => t(settingsSectionText(s.id).name))] : outer}>
+                <Body />
+              </FramePages.Provider>
             </Suspense>
           )}
         </div>
       </div>
     </div>
   );
+}
+
+export interface SettingsPages<G extends string> {
+  of: (id: string) => string;
+  tabs: (page: string) => readonly string[];
+  head: (page: string) => { label: string; group: G; icon: LucideIcon } | null;
 }
 
 export function SettingsNav<G extends string, S extends { id: string; icon: LucideIcon; group: G }>({
@@ -144,7 +173,9 @@ export function SettingsNav<G extends string, S extends { id: string; icon: Luci
   inMenu,
   picked,
   link,
+  pages,
   startOpen = false,
+  loading = false,
   testId = 'settings',
 }: {
   list: SettingsList<S>;
@@ -154,11 +185,28 @@ export function SettingsNav<G extends string, S extends { id: string; icon: Luci
   inMenu: boolean;
   picked: boolean;
   link: (section: S, body: ReactNode) => ReactElement;
+  pages?: SettingsPages<G>;
   startOpen?: boolean;
+  loading?: boolean;
   testId?: string;
 }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const parked = useParkedPage();
+  const listed = list.shown.filter((s) => s.id === open.id || !parked(`s.${s.id}`));
+  const entries: { section: S; page: string; label: string; group: G; icon: LucideIcon }[] = [];
+  if (pages && !list.query) {
+    for (const s of listed) {
+      const page = pages.of(s.id);
+      if (entries.some((e) => e.page === page)) continue;
+      const first = pages.tabs(page).flatMap((id) => listed.find((x) => x.id === id) ?? [])[0] ?? s;
+      const head = pages.head(page);
+      entries.push({ section: first, page, label: head?.label ?? t(settingsSectionText(first.id).name), group: head?.group ?? first.group, icon: head?.icon ?? first.icon });
+    }
+  } else {
+    for (const s of listed) entries.push({ section: s, page: s.id, label: t(settingsSectionText(s.id).name), group: s.group, icon: s.icon });
+  }
+  const openPage = pages && !list.query ? pages.of(open.id) : open.id;
+  const openGroup = entries.find((e) => e.page === openPage)?.group ?? open.group;
   return (
     <nav
       className={cn(
@@ -180,9 +228,9 @@ export function SettingsNav<G extends string, S extends { id: string; icon: Luci
         />
       </div>
       {groups.map((group) => {
-        const items = list.shown.filter((s) => s.group === group);
+        const items = entries.filter((e) => e.group === group);
         if (items.length === 0) return null;
-        const expanded = Boolean(list.query) || (startOpen ? !list.toggled.includes(group) : group === open.group || list.toggled.includes(group));
+        const expanded = Boolean(list.query) || (startOpen ? !list.toggled.includes(group) : group === openGroup || list.toggled.includes(group));
         const label = groupLabel(group);
         return (
           <div key={group} role="group" aria-label={label} className="flex flex-col gap-px">
@@ -195,16 +243,14 @@ export function SettingsNav<G extends string, S extends { id: string; icon: Luci
             >
               <Icon icon={ChevronRight} size="xs" strong className={cn('shrink-0 transition-transform rtl:-scale-x-100', expanded && 'rotate-90')} />
               <span className="flex-1 truncate">{label}</span>
-              <Mono className="text-mono-meta">{format.number(items.length)}</Mono>
             </button>
             {expanded
-              ? items.map((s) => (
-                  <NavItem key={s.id} asChild icon={s.icon} label={t(settingsSectionText(s.id).name)} current={s.id === open.id}>
+              ? items.map(({ section: s, page, label, icon }) => (
+                  <NavItem key={page} asChild icon={icon} label={label} current={page === openPage}>
                     {link(
                       s,
                       <>
-                        <NavItemBody icon={s.icon} label={t(settingsSectionText(s.id).name)} />
-                        {parked(`s.${s.id}`) ? <ParkedTag /> : null}
+                        <NavItemBody icon={icon} label={label} />
                       </>,
                     )}
                   </NavItem>
@@ -213,7 +259,48 @@ export function SettingsNav<G extends string, S extends { id: string; icon: Luci
           </div>
         );
       })}
-      {list.shown.length === 0 ? <p className="px-2 pt-2 text-small text-text-muted">{t('settings.searchEmpty')}</p> : null}
+      {entries.length === 0 && loading && !list.query ? (
+        <div className="flex flex-col gap-2 px-2 pt-2" aria-busy="true" data-testid={`${testId}-loading`}>
+          {[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className={i % 2 ? 'h-4 w-1/2' : 'h-4 w-2/3'} />)}
+        </div>
+      ) : entries.length === 0 ? (
+        <p className="px-2 pt-2 text-small text-text-muted">{t('settings.searchEmpty')}</p>
+      ) : null}
+    </nav>
+  );
+}
+
+const ACCOUNT_TWINS: ReadonlySet<string> = new Set(['staff', 'roles', 'send-windows', 'api-keys', 'developer-apps', 'apps', 'connected-assistants', 'send-limit', 'privacy', 'operator-access', 'activity']);
+
+function AccountTwin({ section }: { section: string }) {
+  const { t } = useApp();
+  const single = isSingleBusiness(useSession().session);
+  if (useAccountStaff() !== true || single) return null;
+  return (
+    <p className="mb-4 text-small text-text-muted" data-testid="settings-account-twin">
+      <Link to="/agency/settings/$section" params={{ section }} className="text-text-accent hover:underline">
+        {t('settings.accountTwin.link', { page: t(settingsSectionText(section).name) })}
+      </Link>
+    </p>
+  );
+}
+
+function SettingsTabs({ subAccountId, open, tabs }: { subAccountId: string; open: string; tabs: readonly { id: string }[] }) {
+  const { t } = useApp();
+  return (
+    <nav aria-label={t('settings.tabs')} className="scrollbar-quiet -mx-1 mb-6 flex min-h-10 items-end gap-4 overflow-x-auto border-b border-border px-1" data-testid="settings-tabs">
+      {tabs.map(({ id }) => (
+        <Link
+          key={id}
+          to="/s/$subAccountId/settings/$section"
+          params={{ subAccountId, section: id }}
+          aria-current={id === open ? 'page' : undefined}
+          className={cn('-mb-px inline-flex h-control shrink-0 items-center border-b-2 px-1 text-body-medium whitespace-nowrap transition-colors', id === open ? 'border-text text-text' : 'border-transparent text-text-muted hover:text-text')}
+          data-testid={`settings-tab-${id}`}
+        >
+          {t(settingsSectionText(id).name)}
+        </Link>
+      ))}
     </nav>
   );
 }

@@ -62,7 +62,7 @@ it('in a Sub-account with no number, the softphone says calls are not set up the
   expect(line.answered, 'calls.softphone-token as the page asked it').toContain('"available":false');
   expect({ state: line.state, words: line.words }, JSON.stringify(line.console)).toEqual({
     state: 'unavailable',
-    words: 'Calls are not set up for this Sub-account: calls ring here once it has a number with the carrier',
+    words: 'No phone number takes calls yet',
   });
 }, 5 * MINUTE);
 

@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { mergeFieldUses, onlyMergeField, own, replaceMergeFields, type MergeGrammar } from '@mados/shared';
+import { mergeFieldUses, type MergeGrammar } from '@mados/shared';
 import * as z from 'zod';
 
 const WORKFLOW_FIELDS: MergeGrammar = { openBraces: true };
 
 export const PURPOSES = ['transactional', 'marketing', 'reminder'] as const;
-export type Purpose = (typeof PURPOSES)[number];
 
 const Input = z.record(z.string(), z.unknown());
 
@@ -103,32 +102,6 @@ export const WorkflowDefinition = z.discriminatedUnion('format', [FormatOne, For
 export type WorkflowDefinition = z.infer<typeof WorkflowDefinition>;
 export type WorkflowDefinitionInput = z.input<typeof WorkflowDefinition>;
 
-export const PreparedMessage = z.object({
-  channel: z.enum(['sms', 'email']),
-  to: z.string().min(1),
-  body: z.string().min(1),
-  subject: z.string().optional(),
-});
-export type PreparedMessage = z.infer<typeof PreparedMessage>;
-
-export const WORKFLOW_CONTACT_COPY = 'workflows.steps.copy-contact';
-
-export const STEP_CONTROL = 'workflowStep';
-
-export const StepControl = z.object({
-  branch: StepId.optional(),
-  skipped: z.object({ reason: z.string().min(1).max(500) }).optional(),
-  end: z.literal(true).optional(),
-  goto: StepId.optional(),
-});
-export type StepControl = z.infer<typeof StepControl>;
-
-export function stepControl(output: unknown): StepControl | null | 'invalid' {
-  if (output === null || typeof output !== 'object' || !(STEP_CONTROL in output)) return null;
-  const parsed = StepControl.safeParse((output as Record<string, unknown>)[STEP_CONTROL]);
-  return parsed.success ? parsed.data : 'invalid';
-}
-
 export type ProgramStep = Step & {
   id: string;
   index: number;
@@ -181,57 +154,9 @@ export function without(value: object, keys: readonly string[]): Record<string, 
   return Object.fromEntries(Object.entries(value).filter(([key]) => !keys.includes(key)));
 }
 
-export interface TemplateValues {
-  enrollmentId: string;
-  recordId: string | null;
-  eventId: string | null;
-  workflowId: string;
-  outputs?: Readonly<Record<string, unknown>>;
-}
-
 export function mergeFieldNames(value: unknown): string[] {
   if (typeof value === 'string') return mergeFieldUses(value, WORKFLOW_FIELDS).map((use) => use.field);
   if (Array.isArray(value)) return value.flatMap(mergeFieldNames);
   if (value !== null && typeof value === 'object') return Object.values(value).flatMap(mergeFieldNames);
   return [];
-}
-
-export function renderInput(input: unknown, values: TemplateValues): Record<string, unknown> {
-  const fixed: Record<string, string | null> = {
-    'enrollment.id': values.enrollmentId,
-    'record.id': values.recordId,
-    'event.id': values.eventId,
-    'workflow.id': values.workflowId,
-  };
-  const lookup = (name: string): { found: boolean; value: unknown } => {
-    if (Object.hasOwn(fixed, name)) return { found: true, value: fixed[name] ?? null };
-    const match = /^steps\.([A-Za-z0-9_-]{1,64})((?:\.[^.]+)*)$/.exec(name);
-    if (!match?.[1]) return { found: false, value: undefined };
-    let value: unknown = own(values.outputs, match[1]);
-    for (const key of (match[2] ?? '').split('.').filter(Boolean)) {
-      value = value !== null && typeof value === 'object' ? own(value as Record<string, unknown>, key) : undefined;
-    }
-    return { found: true, value };
-  };
-  const text = (value: unknown): string => (typeof value === 'string' ? value : typeof value === 'number' || typeof value === 'boolean' ? String(value) : JSON.stringify(value));
-  const render = (value: unknown): unknown => {
-    if (typeof value === 'string') {
-      const whole = onlyMergeField(value, WORKFLOW_FIELDS);
-      if (whole !== null && whole.field !== '') {
-        const { found, value: v } = lookup(whole.field);
-        if (found) return v === undefined || v === null || v === '' ? (whole.fallback?.trim() ?? (v === undefined ? null : v)) : v;
-      }
-      return replaceMergeFields(value, (use) => {
-        const { found, value: v } = lookup(use.field);
-        if (!found) return use.whole;
-        return v === undefined || v === null || v === '' ? (use.fallback?.trim() ?? '') : text(v);
-      }, WORKFLOW_FIELDS);
-    }
-    if (Array.isArray(value)) return value.map(render);
-    if (value !== null && typeof value === 'object') {
-      return Object.fromEntries(Object.entries(value).map(([key, entry]) => [key, render(entry)]));
-    }
-    return value;
-  };
-  return (render(input ?? {}) ?? {}) as Record<string, unknown>;
 }

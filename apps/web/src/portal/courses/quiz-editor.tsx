@@ -173,7 +173,6 @@ export function QuizEditor({ value, onChange, error, at }: { value: Quiz; onChan
           }}
           words={{
             add: t('portal.quiz.addQuestion'),
-            empty: t('portal.quiz.noQuestions'),
             type: (type) => t(type === 'checkbox' ? 'portal.quiz.type.checkbox' : 'portal.quiz.type.choice'),
             untitled: (index) => t('portal.quiz.question', { n: index + 1 }),
           }}

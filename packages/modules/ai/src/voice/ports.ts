@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHmac } from 'node:crypto';
 import { subAccountOfSipRoom } from './sip-carrier.ts';
 
 export interface SipLogin {
@@ -38,19 +37,6 @@ export class RoomsUnavailable extends Error {
     this.name = 'RoomsUnavailable';
     this.forNow = forNow;
   }
-}
-
-export function roomsConnectionRef(project: string, subAccountId: string): string {
-  return `${project}.${subAccountId}`;
-}
-
-export function roomName(subAccountId: string, callId: string): string {
-  return `${subAccountId}.${callId}`;
-}
-
-export function roomSipLogin(key: Buffer, room: string): SipLogin | null {
-  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(room)) return null;
-  return { username: 'room', password: createHmac('sha256', key).update(room, 'utf8').digest('base64url') };
 }
 
 export function subAccountOfRoom(room: string): string | null {

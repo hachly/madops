@@ -74,13 +74,12 @@ export function MemberCourseScreen() {
                             <PortalLink to={`courses/${c.id}/lessons/${l.id}`} className="flex items-center gap-3 px-4 py-3 hover:bg-hover">
                               <Icon icon={l.completedAt ? Check : FileText} size="sm" className={l.completedAt ? 'text-success' : 'text-text-muted'} />
                               <span className="min-w-0 flex-1 truncate text-body text-text">{l.name}</span>
-                              <span className="text-small text-text-muted">{t(`portal.lesson.kind.${l.kind}` as MessageKey)}</span>
                             </PortalLink>
                           ) : (
                             <div className="flex items-center gap-3 px-4 py-3" aria-disabled="true">
                               <Icon icon={Lock} size="sm" className="text-text-muted" />
                               <span className="min-w-0 flex-1 truncate text-body text-text-muted">{l.name}</span>
-                              <span className="text-small text-text-muted">{l.opensAt ? t('portal.m.opensOn', { date: format.dateTime(new Date(l.opensAt)) }) : t('portal.m.locked')}</span>
+                              {l.opensAt ? <span className="text-small text-text-muted">{t('portal.m.opensOn', { date: format.dateTime(new Date(l.opensAt)) })}</span> : null}
                             </div>
                           )}
                         </li>
@@ -417,7 +416,7 @@ export function MemberCertificatesScreen() {
                     {c.expiresAt ? ` – ${format.date(new Date(c.expiresAt))}` : ''}
                   </span>
                 </span>
-                <Badge tone={c.status === 'valid' ? 'success' : 'neutral'}>{t(`portal.certificate.${c.status}` as MessageKey)}</Badge>
+                {c.status !== 'valid' ? <Badge tone="neutral">{t(`portal.certificate.${c.status}` as MessageKey)}</Badge> : null}
                 <Button size="sm" onClick={() => void download(c)} data-testid="member-certificate-pdf">
                   <Icon icon={Download} size="sm" />
                   {t('portal.m.pdf')}

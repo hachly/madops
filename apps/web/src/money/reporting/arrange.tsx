@@ -7,9 +7,9 @@ import { GripHorizontal } from 'lucide-react';
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent as ReactPointerEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useApi } from '../../api/api-context.tsx';
+import { useAllowed } from '../../api/boot.ts';
 import { useApp } from '../../app-context.tsx';
 import { asToolError, useSettingsChange } from '../../settings/access.tsx';
-import { mayShow, useMay } from '../../shared/may.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { isLive, LIVE_READ_LIST, LIVE_READS } from './live-lists.tsx';
 import { REPORT_READS, type Dashboard, type DashboardFigure, type Period, type Widget } from './types.ts';
@@ -134,7 +134,7 @@ export function WidgetGrid({ dashboard, figures, period }: { dashboard: Dashboar
   const toast = useToast();
   const editable = dashboard.access !== 'view';
   const edit = useEdit(dashboard);
-  const { may, probe } = useMay(LIVE_READ_LIST);
+  const { allowed, failed } = useAllowed(LIVE_READ_LIST);
   const [said, setSaid] = useState('');
   const refs = useRef(new Map<string, HTMLDivElement>());
   const gridRef = useRef<HTMLDivElement>(null);
@@ -156,7 +156,7 @@ export function WidgetGrid({ dashboard, figures, period }: { dashboard: Dashboar
     box.replaceChildren(copy);
   }, [ghost?.id]);
   const widgets = draft ?? dashboard.widgets;
-  const hidden = (w: Widget) => isLive(w.type) && !mayShow(may, LIVE_READS[w.type]);
+  const hidden = (w: Widget) => isLive(w.type) && !failed && !allowed?.has(LIVE_READS[w.type]);
   const shown = widgets.filter((w) => !hidden(w));
   const places = pack(shown.map((w) => w.layout));
 
@@ -374,7 +374,6 @@ export function WidgetGrid({ dashboard, figures, period }: { dashboard: Dashboar
 
   return (
     <>
-      {probe}
       <div
         ref={gridRef}
         className="grid grid-cols-1 gap-3 md:auto-rows-(--grid-row) md:grid-cols-6 lg:grid-cols-12"

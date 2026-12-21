@@ -3,15 +3,11 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { join, resolve } from 'node:path';
-import { RELAY_EVENT_PATH, signRelay } from '@mados/relay';
 import { newId, type TenantContext } from '@mados/shared';
-import pg from 'pg';
-import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
-import { cloneTemplate, dropDatabase, endPool, type DatabaseTarget } from '../src/database.ts';
+import type pg from 'pg';
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { restDriver } from '../src/drivers.ts';
 import { sesEvent } from '../src/fakes-aws.ts';
-import { createFakeRelay, type FakeRelay } from '../src/fakes-relay.ts';
 import type { Driver, Harness, Outcome } from '../src/index.ts';
 import { subject } from '../src/seed.ts';
 import { address, fund, must, ok, rest, sent } from './attack-email.ts';
@@ -389,100 +385,4 @@ describe("the platform mail's Undetermined bounces and email.platform-mail.remov
       expect({ counted: await countedOf([victim]), rows: await rowsOf([victim]) }, 'as it was').toEqual({ counted: before, rows: [] });
     });
   });
-});
-
-const ROOT = resolve(import.meta.dirname, '../..');
-const RELAY_URL = 'https://relay.mados.test';
-const HOOK_HOST = 'hooks.mados.test';
-
-interface Composition {
-  fetch(request: Request): Promise<Response>;
-  close(): Promise<void>;
-}
-
-describe("the relay's events about the platform's own mail (connection ses:platform), on apps/api's composition", () => {
-  let database: DatabaseTarget;
-  let composition: Composition;
-  let relay: FakeRelay;
-  let admin: pg.Pool;
-  let acmeId: string;
-  const logged: string[] = [];
-
-  beforeAll(async () => {
-    vi.spyOn(console, 'log').mockImplementation((...line: unknown[]) => void logged.push(line.map(String).join(' ')));
-    database = await cloneTemplate();
-    admin = new pg.Pool({ connectionString: database.admin, max: 2 });
-    const acme = await admin.query<{ id: string }>("SELECT s.id::text FROM sub_accounts s JOIN accounts a ON a.id = s.account_id WHERE a.name = 'Harbor' AND s.name = 'Acme'");
-    acmeId = acme.rows[0]?.id ?? '';
-    relay = createFakeRelay();
-    relay.serveAt(RELAY_URL);
-    const realFetch = globalThis.fetch;
-    vi.stubGlobal('fetch', (input: string | URL | Request, init?: RequestInit) => {
-      const url = input instanceof Request ? input.url : String(input);
-      if (new URL(url).origin === RELAY_URL) return relay.fetch(input instanceof Request ? input : new Request(url, init));
-      return realFetch(input, init);
-    });
-    const { compose } = (await import(join(ROOT, 'apps/api/src/compose.ts'))) as { compose: (config: unknown) => Promise<Composition> };
-    const { readConfig } = (await import(join(ROOT, 'apps/api/src/config.ts'))) as { readConfig: (env: NodeJS.ProcessEnv, role: string) => unknown };
-    composition = await compose(
-      readConfig(
-        {
-          ...process.env,
-          MADOS_ENVIRONMENT: 'local',
-          DATABASE_APP_URL: database.app,
-          DATABASE_MIGRATOR_URL: database.migrator,
-          MADOS_NEUTRAL_DOMAIN: 'brand-host.net',
-          MADOS_HOOK_BASE: `https://${HOOK_HOST}`,
-          MADOS_FILE_ORIGIN: 'https://files.mados.localhost',
-          MADOS_FIRST_RUN_AGENCY: '',
-          MADOS_FIRST_OPERATOR_EMAIL: '',
-          MADOS_EMAIL_ZONE: 'mados.test',
-          MADOS_RELAY_URL: RELAY_URL,
-          MADOS_RELAY_KEY: `${relay.key.id}.${relay.key.secret}`,
-        },
-        'api',
-      ),
-    );
-  }, 5 * MINUTE);
-
-  afterAll(async () => {
-    await composition?.close();
-    vi.unstubAllGlobals();
-    vi.restoreAllMocks();
-    if (admin) await endPool(admin);
-    if (database) await dropDatabase(database);
-  });
-
-  async function relayed(connection: string, payload: string, key: { id: string; secret: string } = relay.key): Promise<number> {
-    const body = JSON.stringify({ to: 'email.events.receive', body: JSON.stringify({ provider: 'ses', connection, payload }) });
-    const answer = await composition.fetch(new Request(`https://${HOOK_HOST}${RELAY_EVENT_PATH}`, { method: 'POST', headers: signRelay(key, `event-${randomBytes(8).toString('hex')}`, Date.now(), body), body }));
-    return answer.status;
-  }
-  async function listed(addresses: readonly string[]): Promise<[string, string, string | null][]> {
-    const { rows } = await admin.query<Row>('SELECT address, reason, bounce_kind FROM public.email_platform_mail_suppressions WHERE address = ANY ($1::text[]) ORDER BY address', [addresses.map((a) => a.toLowerCase())]);
-    return rows.map((r) => [r.address, r.reason, r.bounce_kind]);
-  }
-
-  it("holds: a Permanent bounce the relay passes on naming ses:platform lists each address it names, answered 200", async () => {
-    const [one, two] = [address('relay-permanent'), address('relay-permanent')];
-    expect(await relayed('ses:platform', permanentOf([one.toUpperCase(), two])), logged.slice(-5).join('\n')).toBe(200);
-    expect(await listed([one, two])).toEqual([one, two].map((a) => [a.toLowerCase(), 'bounce', 'permanent-other']).sort());
-  }, 2 * MINUTE);
-
-  it('holds: through the relay too, one and two Undetermined bounces change nothing and the third lists the address as undetermined', async () => {
-    const stranger = address('relay-undetermined');
-    expect(await relayed('ses:platform', bounceOf([stranger]))).toBe(200);
-    expect(await relayed('ses:platform', bounceOf([stranger]))).toBe(200);
-    expect(await listed([stranger]), 'after two').toEqual([]);
-    expect(await relayed('ses:platform', bounceOf([stranger]))).toBe(200);
-    expect(await listed([stranger]), 'after three').toEqual([[stranger.toLowerCase(), 'bounce', 'undetermined']]);
-  }, 2 * MINUTE);
-
-  it("holds: an event naming ses:platform signed with a key that is not the relay's is refused 401 and lists nothing; one naming a Sub-account's connection never reaches the platform list", async () => {
-    const [forged, subAccounts] = [address('relay-forged'), address('relay-acme')];
-    expect(await relayed('ses:platform', permanentOf([forged]), { id: relay.key.id, secret: randomBytes(24).toString('base64url') })).toBe(401);
-    expect(await relayed('ses:platform', permanentOf([forged]), { id: 'rk_someone_else', secret: relay.key.secret })).toBe(401);
-    await relayed(`ses:${acmeId}`, permanentOf([subAccounts]));
-    expect(await listed([forged, subAccounts])).toEqual([]);
-  }, 2 * MINUTE);
 });

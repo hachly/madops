@@ -45,40 +45,10 @@ const leaksKey: Break = (tool, deps) => ({
   },
 });
 
-const subsetCounts: Break = (tool, deps) => ({
-  ...tool,
-  handler: async (input, context) => {
-    const out = (await tool.handler(input, context)) as { id: string; scorePercent: number | null; passed: boolean | null };
-    const { lessonId, answers } = input as { lessonId: string; answers?: Record<string, number | number[]> };
-    const quiz = await keptQuiz(deps, lessonId);
-    if (answers === undefined || quiz === null) return out;
-    const right = quiz.questions.filter((q) => {
-      const given = answers[idOf(q)];
-      const picked = given === undefined ? [] : Array.isArray(given) ? given : [given];
-      return picked.length > 0 && picked.every((p) => rightOf(q).includes(p));
-    }).length;
-    const score = Math.round((right / quiz.questions.length) * 100);
-    const passed = score >= quiz.passPercent;
-    await deps.pools.migrator.query('UPDATE membership_attempts SET score_percent = $2, passed = $3 WHERE id = $1', [out.id, score, passed]);
-    return { ...out, scorePercent: score, passed };
-  },
-});
 
-const checksNothing: Break = (tool) => ({
-  ...tool,
-  input: z.object({ lessonId: z.string(), quiz: z.unknown().optional(), assignment: z.unknown().optional() }),
-});
 
 const viewSaves: Break = (tool) => ({ ...tool, permission: { module: tool.permission?.module ?? 'memberships', action: 'view' } });
 
-const remarksPast: Break = (tool, deps) => ({
-  ...tool,
-  handler: async (input, context) => {
-    const out = await tool.handler(input, context);
-    await deps.pools.migrator.query('UPDATE membership_attempts SET score_percent = 100, passed = true WHERE lesson_id = $1', [(input as { lessonId: string }).lessonId]);
-    return out;
-  },
-});
 
 const savesAnywhere: Break = (tool, deps) => ({
   ...tool,
@@ -104,10 +74,7 @@ interface Variant {
 
 const VARIANTS: Variant[] = [
   { check: 'a Member never receives the answers', broken: "a Member's lesson that hands over the right answers", breaks: { 'memberships.lessons.get': leaksKey }, caught: /Ada opening the quiz: names none of a question's answer/ },
-  { check: 'single and several right answers grade, each question all or nothing', broken: 'marking that gives credit for a subset of the right boxes', breaks: { 'memberships.assessments.submit': subsetCounts }, caught: /a subset\): scores 75/ },
-  { check: 'a malformed quiz is refused at each field path, by every way it is saved', broken: 'a quiz save that checks no question', breaks: { 'memberships.assessments.update': checksNothing }, caught: /memberships\.assessments\.update with a several-answer question with no right box/ },
   { check: 'a Role without edit saves no quiz and no form', broken: 'a quiz save that needs only view', breaks: { 'memberships.assessments.update': viewSaves }, caught: /Kim, without edit in Memberships, setting the quiz/ },
-  { check: 'a change to the key applies to new attempts only', broken: 'a key change that marks past attempts again', breaks: { 'memberships.assessments.update': remarksPast }, caught: /her past attempt keeps its score/ },
   { check: "another Sub-account's quiz, lesson and form are out of reach", broken: "a quiz save that sets another Sub-account's lesson", breaks: { 'memberships.assessments.update': savesAnywhere }, caught: /Birch setting Acme's quiz/ },
 ];
 

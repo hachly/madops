@@ -2,18 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { rustServerBinary } from '../src/rust-server.ts';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
 import { createInterface } from 'node:readline';
-import { fileURLToPath } from 'node:url';
 import { expect, it } from 'vitest';
 import { boot } from '../src/index.ts';
 
 it('an API started on a kernel-assigned port reports the socket that serves its health check', async () => {
   const h = await boot();
   try {
-    const main = fileURLToPath(new URL('../../apps/api/src/main.ts', import.meta.url));
-    const child = spawn(process.execPath, [main, 'api'], {
+    const child = spawn(rustServerBinary(), ['api'], {
       env: {
         ...process.env,
         PORT: '0',

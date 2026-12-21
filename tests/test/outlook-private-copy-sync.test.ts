@@ -65,15 +65,13 @@ it('keeps a copy turning private waiting, unchanged, while Graph will not read i
   const first = copyOf(made.id);
   expect({ subject: first.subject, locations: first.locations }, 'the copy carries the link').toEqual({ subject: 'Harbor Physio consults', locations: [link] });
 
-  ok(await rest(h, ADMIN).call('calendars.update', { id: cal.id, outsideTitle: 'busy' }), 'making copies private');
   let refusals = 0;
   h.fakes.calendarApis.graphFault((request) => {
     if (request.method !== 'GET' || !new URL(request.url).pathname.endsWith(`/me/events/${encodeURIComponent(first.id)}`)) return null;
     refusals++;
     return { status: 403, body: { error: { code: 'ErrorAccessDenied', message: 'Access is denied. Check credentials and try again.' } } };
   });
-  const later = instant(day, '14:00', 'UTC');
-  ok(await rest(h, ADMIN).call('calendars.bookings.reschedule', { id: made.id, start: later }), 'moving the booking');
+  ok(await rest(h, ADMIN).call('calendars.update', { id: cal.id, outsideTitle: 'busy' }), 'making copies private');
   await until(() => (refusals > 0 ? true : null), "the sync's read of the copy");
   await until(async () => ((await row(made.id))?.attempts ?? 0) >= 1 ? true : null, 'the try');
   await new Promise((resolve) => setTimeout(resolve, 2_000));
@@ -83,5 +81,5 @@ it('keeps a copy turning private waiting, unchanged, while Graph will not read i
   h.fakes.calendarApis.graphFault(null);
   await h.pools.migrator.query('UPDATE bookings SET sync_claimed_until = NULL WHERE id = $1', [made.id]);
   await synced(made.id, 'the private copy');
-  expect({ copy: copyOf(made.id), connection: await connectionStatus() }, 'once Graph reads it').toEqual({ copy: { id: first.id, subject: 'Busy', start: later, locations: [] }, connection: 'connected' });
+  expect({ copy: copyOf(made.id), connection: await connectionStatus() }, 'once Graph reads it').toEqual({ copy: { id: first.id, subject: 'Busy', start: first.start, locations: [] }, connection: 'connected' });
 }, 4 * 60_000);

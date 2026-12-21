@@ -19,7 +19,7 @@ export function PortalSettingsSection() {
   const portal = useToolQuery('memberships.portal.get', {});
   return (
     <div className="flex flex-col gap-4" data-testid="portal-settings">
-      <SectionHeader title={t('settings.section.client-portal')} description={t('settings.section.client-portal.description')} />
+      <SectionHeader title={t('settings.section.client-portal')} />
       <ReadOnlyNotice />
       {portal.error ? <ReadError error={portal.error} onRetry={() => void portal.refresh()} /> : null}
       {portal.data ? (
@@ -40,7 +40,6 @@ function PortalForms({ portal }: { portal: Portal }) {
     <>
       <PublishCard portal={portal} />
       <Card title={t('portal.settings.parts')} data-testid="portal-parts">
-        <p className="px-3 pt-3 text-body text-text-muted">{t('portal.settings.partsHint')}</p>
         <ul className="flex flex-col p-1">
           {PORTAL_PARTS.map((part: PortalPart) => (
             <li key={part}>
@@ -65,7 +64,7 @@ function PortalForms({ portal }: { portal: Portal }) {
 }
 
 function PublishCard({ portal }: { portal: Portal }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const { change } = useSettingsChange();
   const publish = (published: boolean) =>
     void change({ tool: 'memberships.portal.publish', input: { published }, done: () => t(published ? 'portal.settings.published' : 'portal.settings.unpublished'), refresh: READS });
@@ -73,7 +72,6 @@ function PublishCard({ portal }: { portal: Portal }) {
     <Card title={t('portal.settings.publishing')} data-testid="portal-publish">
       <div className="flex flex-wrap items-center gap-3 p-3">
         <Badge tone={portal.published ? 'success' : 'neutral'}>{t(portal.published ? 'portal.status.live' : 'portal.status.notLive')}</Badge>
-        {portal.published && portal.publishedAt ? <span className="text-small text-text-muted">{t('portal.settings.publishedAt', { at: format.dateTime(new Date(portal.publishedAt)) })}</span> : null}
         {portal.url ? (
           <a href={portal.url} target="_blank" rel="noreferrer" className="inline-flex min-w-0 items-center gap-1 text-body text-text-accent hover:underline" data-testid="portal-settings-address">
             <span className="truncate">{portal.url.replace(/^https?:\/\//, '')}</span>
@@ -92,7 +90,6 @@ function PublishCard({ portal }: { portal: Portal }) {
           )}
         </span>
       </div>
-      {!portal.published ? <p className="px-3 pb-3 text-small text-text-muted">{t('portal.settings.unpublishedHint')}</p> : null}
     </Card>
   );
 }

@@ -132,7 +132,7 @@
     {
       "id": "email.reply-domain",
       "title": "Receive replies on reply domains",
-      "behaviour": "Every email we send carries a tracked reply address on its domain's reply subdomain, or on our neutral one, which ties a reply to its conversation without a connected mailbox. Replies thread into Conversations and emit one inbound email event; other addresses on the subdomain are accepted for the inbound email trigger. Spam and virus checks, size limits and per-Sub-account rate limits run first, and the raw message is stored safely before we accept it. A copy can go to a chosen address.",
+      "behaviour": "Every email we send carries a tracked reply address on its domain's reply subdomain, or on our neutral one, which ties a reply to its conversation without a connected mailbox. Replies thread into Conversations and emit one inbound email event; other addresses on the subdomain are accepted for the inbound email trigger. A sender's name on the subdomain is its forwarding address for new mail. Spam and virus checks, size limits and per-Sub-account rate limits run first, and the raw message is stored safely before we accept it. A copy can go to a chosen address.",
       "tools": ["email-reply-settings.update", "conversations.messages.list", "email.events.receive"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "dependsOn": ["email.domain.add", "conversations.receive"],
@@ -206,6 +206,15 @@
           "when": "Ada replies to the workflow's email",
           "then": "within 1 minute the reply threads into the conversation that holds the workflow's email, and Ada is enrolled in 'Email replies' once",
           "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac10"
+        },
+        {
+          "id": "ac11",
+          "kind": "happy",
+          "as": "Admin role",
+          "given": "hello@acme.example is a sender, and its business forwards new mail for it to the forwarding address the sender shows, hello@reply.acme.example",
+          "when": "someone@example.net writes a new email to hello@acme.example and it arrives forwarded",
+          "then": "it opens a conversation as mail to hello@acme.example, and one inbound email event names hello@acme.example",
+          "test": "acceptance/email/replies.spec.ts#email.reply-domain.ac11"
         }
       ]
     },
@@ -326,7 +335,7 @@
           "id": "ac5", "kind": "failure", "as": "Admin role",
           "given": "an unsubscribe link whose signature was changed",
           "when": "someone opens it",
-          "then": "the page says the link is not valid and offers to send a preferences link to the address instead; nothing changes",
+          "then": "the page says the link is not valid and to open it again from the email; nothing changes",
           "test": "acceptance/email/unsubscribe.spec.ts#email.unsubscribe.ac5"
         },
         {
@@ -706,7 +715,7 @@
     {
       "id": "email.mailbox.connect",
       "title": "Connect your own mailbox",
-      "behaviour": "Users connect their own Gmail, Outlook or IMAP mailbox through each provider's official sign-in or, for IMAP, the server details; the sign-in must allow reading and sending mail. Mail with Contacts from the 30 days before connecting comes in, older mail never. A mailbox is private by default, and only its owner can share it. One-to-one email the owner writes goes through it. If the provider revokes access, the owner gets a Needs attention item to reconnect, and sends through the mailbox stop instead of silently taking another path.",
+      "behaviour": "Users connect their own Gmail, Outlook or IMAP mailbox through each provider's official sign-in or, for IMAP, the server details; the sign-in must allow reading and sending mail. Mail with Contacts from the 30 days before connecting comes in, older mail never. A mailbox is private by default, and only its owner can share it. A reply to mail that came through it goes out through it; other email uses it only when its owner picks it. If the provider revokes access, the owner gets a Needs attention item to reconnect, and sends through the mailbox stop instead of silently taking another path.",
       "tools": ["mailboxes.connect", "mailboxes.update", "mailboxes.list"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "acceptance": [

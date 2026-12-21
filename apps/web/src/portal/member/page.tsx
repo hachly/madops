@@ -30,7 +30,7 @@ export function MemberPageScreen() {
         </>
       ) : page.error ? (
         page.error.code === 'not_found' ? (
-          <Notice tone="info" title={t('portal.m.page.locked')} description={t('portal.m.page.lockedHint')} data-testid="member-page-locked" />
+          <Notice tone="info" title={t('portal.m.page.locked')} data-testid="member-page-locked" />
         ) : (
           <Notice tone="danger" title={page.error.message} />
         )

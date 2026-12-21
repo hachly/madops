@@ -25,7 +25,8 @@ import { PAYMENT_READS, TONE } from './types.ts';
 import { ReadNotice } from '../../settings/access.tsx';
 import { useCopyDocument } from './document-copy.ts';
 import { DocumentDetail, WithdrawDialog } from './document-detail.tsx';
-import { RoleChip } from './prose-nodes.tsx';
+import { RoleChip } from './prose-view.tsx';
+import { AddressPick, useEmailPick } from './send-to.tsx';
 
 type DocStatus = 'draft' | 'sent' | 'completed' | 'declined' | 'withdrawn' | 'expired' | 'awaiting-payment';
 const DOC_STATUSES: readonly DocStatus[] = ['draft', 'sent', 'awaiting-payment', 'completed', 'declined', 'withdrawn', 'expired'];
@@ -40,6 +41,22 @@ const SAVED_ONLY = ['saved', 'shared-item'] as const;
 export const DOCUMENT_READS = [...PAYMENT_READS, 'payments.documents.list', 'payments.documents.templates.list', 'payments.documents.templates.get', 'payments.documents.pdf'] as const;
 
 const ALL = 'all';
+
+export function useSendDocument(): { send: (d: Pick<Doc, 'id' | 'title' | 'recipients'>) => void; picker: ReactNode } {
+  const { t } = useApp();
+  const act = useAct();
+  const { pick, picker } = useEmailPick();
+  const send = (d: Pick<Doc, 'id' | 'title' | 'recipients'>) => {
+    const toSign = d.recipients.filter((r) => r.status !== 'signed' && r.status !== 'declined');
+    void pick({
+      title: t('money.docDetail.sendDocument'),
+      contactIds: toSign.map((r) => r.contactId),
+      made: Object.fromEntries(toSign.map((r) => [r.contactId, r.email])),
+      send: (to) => void act({ tool: 'payments.documents.send', input: { ids: [d.id], channels: ['email'], ...(to.length > 0 ? { to } : {}) }, done: () => t('money.document.sent', { title: d.title }), refresh: DOCUMENT_READS, undoable: false }),
+    });
+  };
+  return { send, picker };
+}
 
 export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean; onNew: () => void; onClosed: () => void }) {
   const { t, format } = useApp();
@@ -63,8 +80,7 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
     ...(cursor === undefined ? {} : { cursor }),
   });
   const counts = list.data?.counts;
-  const send = (d: Doc) =>
-    void act({ tool: 'payments.documents.send', input: { ids: [d.id], channels: ['email'] }, done: () => t('money.document.sent', { title: d.title }), refresh: DOCUMENT_READS, undoable: false });
+  const { send, picker } = useSendDocument();
   const remind = (d: Doc) => void act({ tool: 'payments.documents.remind', input: { id: d.id }, done: (out) => t('money.docDetail.reminded', { n: out.reminded }), refresh: DOCUMENT_READS, undoable: false });
   const copyDocument = useCopyDocument();
   const clone = (d: Doc) => void copyDocument(d.id);
@@ -96,7 +112,6 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
           empty={(d) => d.documents.length === 0}
           icon={FileSignature}
           emptyTitle={filtered ? t('money.payments.noMatch') : t('money.document.empty')}
-          emptyDescription={filtered ? t('money.payments.noMatchDescription') : t('money.document.emptyDescription')}
           emptyAction={filtered ? undefined : <Button variant="primary" onClick={onNew}>{t('money.document.new')}</Button>}
           testId="documents"
         >
@@ -204,6 +219,7 @@ export function DocumentsList({ creating, onNew, onClosed }: { creating: boolean
       <DocumentPdf doc={viewing} onClose={() => setViewing(null)} />
       <DocumentDetail id={detail} onClose={() => setDetail(null)} />
       {withdrawing ? <WithdrawDialog open id={withdrawing.id} title={withdrawing.title} onClose={() => setWithdrawing(null)} /> : null}
+      {picker}
     </>
   );
 }
@@ -225,6 +241,7 @@ function DocumentPdf({ doc, onClose }: { doc: Doc | null; onClose: () => void })
 interface Person {
   contactId: string | null;
   label?: string;
+  email?: string | undefined;
   kind: 'signer' | 'approver';
 }
 
@@ -232,6 +249,7 @@ interface Extra {
   key: string;
   contactId: string | null;
   label?: string;
+  email?: string | undefined;
   role: Role;
 }
 
@@ -242,7 +260,7 @@ export function DocumentDialog({ open, onClose, templateId, contactId = null, re
   const { t } = useApp();
   return (
     <Sheet open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <SheetContent title={t('money.document.requestTitle')} description={t('money.document.requestHint')} closeLabel={t('shell.close')} className="md:w-120" data-testid="document-dialog">
+      <SheetContent title={t('money.document.requestTitle')} closeLabel={t('shell.close')} className="md:w-120" data-testid="document-dialog">
         {open ? <RequestSignature onClose={onClose} given={templateId} forContact={contactId} {...(recordId ? { recordId } : {})} /> : null}
       </SheetContent>
     </Sheet>
@@ -253,12 +271,16 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
   const { t, format } = useApp();
   const api = useApi();
   const toast = useToast();
-  const templates = useToolQuery('payments.documents.templates.list', {});
+  const templates = useToolQuery('payments.documents.templates.list', given ? null : {});
   const navigate = useNavigate();
   const { subAccountId } = useParams({ strict: false });
   const [picked, setPicked] = useState<TemplateCard | null>(null);
   const templateId = given ?? picked?.id ?? null;
-  const template = templates.data?.templates.find((tp) => tp.id === templateId);
+  const listedTemplate = templates.data?.templates.find((tp) => tp.id === templateId);
+  const lookup = given ?? (!listedTemplate && !templates.loading ? templateId : null);
+  const current = useToolQuery('payments.documents.templates.get', lookup ? { id: lookup } : null);
+  const template = lookup ? current.data : listedTemplate;
+  const readError = lookup ? current.error : templates.error;
   const roles = template?.roles ?? [];
   const [people, setPeople] = useState<Readonly<Record<string, Person>>>({});
   const [sequence, setSequence] = useState<readonly string[]>([]);
@@ -275,44 +297,35 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
   const [busy, setBusy] = useState(false);
   const [attempted, setAttempted] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
-  const [made, setMade] = useState<{ id: string; title: string; entryId: string | null } | null>(null);
-  const madeNow = useRef(made);
-  madeNow.current = made;
-  useEffect(() => {
-    const was = madeNow.current;
-    if (was === null) return;
-    setMade(null);
-    if (was.entryId !== null) {
-      void undoEntry(api, was.entryId, 'payments.documents.create').then(
-        () => api.cache.invalidate(...DOCUMENT_READS),
-        () => undefined,
-      );
-    }
-  }, [templateId, people, sequence, extras, ordered, expiresOn, remindEvery, businessChoice]);
+  const [made, setMade] = useState<{ id: string; title: string; entryId: string | null; choice: string; refused?: boolean } | null>(null);
+  const discarding = useRef<{ id: string; done: Promise<boolean | ToolCallError> } | null>(null);
+  const submitting = useRef(false);
+  const form = useRef<HTMLFieldSetElement>(null);
 
   const orderedRoles = [...sequence.filter((r) => roles.includes(r)), ...roles.filter((r) => !sequence.includes(r))];
   const signerRoles = orderedRoles.filter((r) => r !== businessRole);
   const personOf = (role: string): Person => people[role] ?? { contactId: role === signerRoles[0] ? forContact : null, kind: 'signer' };
-  const setPerson = (role: string, change: Partial<Person>) => setPeople({ ...people, [role]: { ...personOf(role), ...change } });
+  const setPerson = (role: string, change: Partial<Person>) => setPeople((now) => ({ ...now, [role]: { ...(now[role] ?? personOf(role)), ...change } }));
   const plain = roles.length === 0;
-  const rows: readonly Extra[] = extras ?? (plain ? [newExtra('signer', forContact)] : []);
-  const setRow = (key: string, change: Partial<Extra>) => setExtras(rows.map((r) => (r.key === key ? { ...r, ...change } : r)));
+  const [firstKey] = useState(() => crypto.randomUUID());
+  const rows: readonly Extra[] = extras ?? (plain ? [{ key: firstKey, role: 'signer', contactId: forContact }] : []);
+  const setRow = (key: string, change: Partial<Extra>) => setExtras((now) => (now ?? rows).map((r) => (r.key === key ? { ...r, ...change } : r)));
   const moveRole = (role: string, by: number) => setSequence(moved(orderedRoles, orderedRoles.indexOf(role), by));
   const moveRow = (key: string, by: number) => setExtras(moved(rows, rows.findIndex((r) => r.key === key), by));
 
-  const listed: { key: string; contactId: string; role: Role; as: string | null }[] = [
+  const listed: { key: string; contactId: string; role: Role; as: string | null; email: string | undefined }[] = [
     ...signerRoles.flatMap((role) => {
       const p = personOf(role);
-      return p.contactId === null ? [] : [{ key: role, contactId: p.contactId, role: p.kind, as: role }];
+      return p.contactId === null ? [] : [{ key: role, contactId: p.contactId, role: p.kind, as: role, email: p.email }];
     }),
-    ...rows.flatMap((r) => (r.contactId === null ? [] : [{ key: r.key, contactId: r.contactId, role: r.role, as: null }])),
+    ...rows.flatMap((r) => (r.contactId === null ? [] : [{ key: r.key, contactId: r.contactId, role: r.role, as: null, email: r.email }])),
   ];
   const keys = [...signerRoles, ...rows.map((r) => r.key)];
   const whoId = (key: string) => `document-contact-${keys.indexOf(key)}`;
   const signers = listed.filter((r) => r.role !== 'viewer');
   const recipients = listed.map((r) => {
     const order = signers.indexOf(r);
-    return { contactId: r.contactId, role: r.role, ...(r.as !== null ? { as: r.as } : {}), ...(ordered && order >= 0 ? { order } : {}) };
+    return { contactId: r.contactId, role: r.role, ...(r.as !== null ? { as: r.as } : {}), ...(ordered && order >= 0 ? { order } : {}), ...(r.email ? { email: r.email } : {}) };
   });
 
   const local = new Map<string, string>();
@@ -322,35 +335,89 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
   });
   const problems = new Map(local);
   listed.forEach((r, i) => {
-    const said = error?.fieldMessage(`recipients.${i}.contactId`) ?? error?.fieldMessage(`recipients.${i}.as`) ?? null;
+    const said = error?.fieldMessage(`recipients.${i}.contactId`) ?? error?.fieldMessage(`recipients.${i}.as`) ?? error?.fieldMessage(`recipients.${i}.email`) ?? null;
     if (said && !problems.has(r.key)) problems.set(r.key, said);
   });
-  const shownPaths = listed.flatMap((_, i) => [`recipients.${i}.contactId`, `recipients.${i}.as`]);
+  const shownPaths = listed.flatMap((_, i) => [`recipients.${i}.contactId`, `recipients.${i}.as`, `recipients.${i}.email`]);
   const noSigner = signers.length === 0;
+  const choosing = adding !== null && keys.includes(adding);
+  const disabled = busy || !template || choosing;
+
+  const fields = {
+    ...(recordId ? { recordId } : {}),
+    recipients,
+    ...(expiresOn ? { expiresOn } : {}),
+    ...(remindEvery !== '0' ? { remindEveryDays: Number(remindEvery) } : {}),
+    ...(businessRole !== NONE && roles.includes(businessRole) ? { businessRole } : {}),
+  };
+  const choice = JSON.stringify([templateId, fields]);
+
+  const discard = (draft: NonNullable<typeof made>) => {
+    if (discarding.current?.id === draft.id) return discarding.current.done;
+    if (draft.entryId === null) {
+      toast({ message: t('records.nothingToUndo'), tone: 'danger' });
+      return Promise.resolve(false);
+    }
+    const done = undoEntry(api, draft.entryId, 'payments.documents.create').then(
+      ({ conflicts }) => {
+        api.cache.invalidate(...DOCUMENT_READS);
+        if (!conflicts.length) {
+          setMade(null);
+          return true;
+        }
+        toast({ message: t('records.undoConflict', { reason: conflicts.map((c) => c.reason).join(' ') }), tone: 'danger' });
+        return false;
+      },
+      (caught: unknown) => {
+        const reason = errorOf(caught);
+        if (draft.refused && reason.code === 'forbidden') return reason;
+        toast({ message: reason.message, tone: 'danger' });
+        return false;
+      },
+    ).then((result) => {
+      if (!result) discarding.current = null;
+      return result;
+    });
+    discarding.current = { id: draft.id, done };
+    return done;
+  };
+
+  useEffect(() => {
+    if (!made || made.choice === choice || submitting.current || !template) return;
+    setError(null);
+    void discard(made);
+  }, [made, choice]);
 
   const make = async (mode: 'send' | 'link' | 'draft') => {
+    if (submitting.current || disabled || !templateId) return;
     setAttempted(true);
-    if (!templateId) return;
     if (noSigner || local.size > 0) {
       const first = keys.find((k) => local.has(k));
       if (first) document.getElementById(whoId(first))?.focus();
       return;
     }
+    submitting.current = true;
     setBusy(true);
     setError(null);
+    let doc = made;
     try {
-      let doc = made;
+      if (doc && (doc.choice !== choice || discarding.current?.id === doc.id)) {
+        const discarded = await discard(doc);
+        if (!discarded) return;
+        if (discarded === true) doc = null;
+        else if (doc.choice === choice) discarding.current = null;
+        else {
+          // A sender without Contacts edit cannot undo a refused draft.
+          const previous = await api.call('payments.documents.get', { id: doc.id });
+          if (previous.status !== 'draft') throw discarded;
+          toast({ message: t('money.document.made', { title: doc.title }) });
+          setMade(null);
+          doc = null;
+        }
+      }
       if (!doc) {
-        const { data, entryId } = await api.change('payments.documents.create', {
-          templateId,
-          ...(recordId ? { recordId } : {}),
-          recipients,
-          ...(expiresOn ? { expiresOn } : {}),
-          ...(remindEvery !== '0' ? { remindEveryDays: Number(remindEvery) } : {}),
-          ...(businessRole !== NONE && roles.includes(businessRole) ? { businessRole } : {}),
-        });
-        doc = { id: data.id, title: data.title, entryId };
-        setMade(doc);
+        const { data, entryId } = await api.change('payments.documents.create', { templateId, ...fields });
+        doc = { id: data.id, title: data.title, entryId, choice };
       }
       if (mode === 'link') {
         const out = await api.change('payments.documents.send', { ids: [doc.id], channels: ['link'] });
@@ -361,11 +428,14 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
       if (mode === 'send') await api.change('payments.documents.send', { ids: [doc.id], channels: ['email'], ...(message.trim() ? { message: message.trim() } : {}) });
       api.cache.invalidate(...DOCUMENT_READS);
       toast({ message: mode === 'send' ? t('money.document.sent', { title: doc.title }) : t('money.document.made', { title: doc.title }) });
-      onClose();
+      if (form.current) onClose();
     } catch (caught) {
-      setError(errorOf(caught));
+      const reason = errorOf(caught);
+      if (doc && doc.choice === choice) setMade({ ...doc, refused: reason.code === 'invalid_input' && reason.fieldMessage('channels') !== null });
+      setError(reason);
       api.cache.invalidate(...DOCUMENT_READS);
     } finally {
+      submitting.current = false;
       setBusy(false);
     }
   };
@@ -375,7 +445,7 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
       () => toast({ message: url }),
     );
 
-  const none = templates.data !== undefined && templates.data.templates.length === 0;
+  const none = templateId === null && templates.data !== undefined && templates.data.templates.length === 0;
   const notice = error ? error.beyond('expiresOn', ...shownPaths) : null;
   if (links) {
     return (
@@ -403,7 +473,7 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
     );
   }
   return (
-    <div className="flex flex-col gap-4">
+    <fieldset ref={form} className="flex min-w-0 flex-col gap-4" disabled={busy}>
       {notice ? <Notice tone="danger" title={made ? t('money.document.notSent') : t('money.document.refused')} description={notice} /> : null}
       {given ? null : (
         <div className="flex flex-col gap-2">
@@ -420,8 +490,8 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
               />
             </Stacked>
           )}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3">
-            <span className="text-small text-text-secondary">{none ? t('money.docDetail.writeFirst') : t('money.docDetail.orWrite')}</span>
+          <div className={none ? 'flex flex-wrap items-center justify-between gap-2 rounded-md border border-border p-3' : 'flex justify-end'}>
+            {none ? <span className="text-small text-text-secondary">{t('money.docDetail.writeFirst')}</span> : null}
             <Button
               size="sm"
               variant={none ? 'primary' : 'secondary'}
@@ -436,8 +506,9 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
           </div>
         </div>
       )}
-      {templateId && !templates.data ? <Skeleton className="h-40 w-full" /> : null}
-      {templateId && templates.data ? (
+      {readError ? <ReadNotice title={t('money.readError')} error={readError} /> : null}
+      {templateId && !template && !readError ? <Skeleton className="h-40 w-full" /> : null}
+      {template ? (
         <section className="flex flex-col gap-2" aria-labelledby="request-people">
           <div className="flex items-center justify-between gap-2">
             <h3 id="request-people" className="text-small-medium text-text-secondary">
@@ -481,10 +552,12 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
                     label={t('money.document.whoFills', { role })}
                     value={p.contactId}
                     {...(p.label ? { valueLabel: p.label } : {})}
+                    email={p.email ?? null}
+                    onEmail={(email) => setPerson(role, { email })}
                     problem={problem ?? null}
                     adding={adding === role}
                     onAdding={(on) => setAdding(on ? role : null)}
-                    onChange={(contactId, label) => setPerson(role, { contactId, ...(label ? { label } : {}) })}
+                    onChange={(contactId, label) => setPerson(role, { contactId, label: label ?? '', email: undefined })}
                   />
                 </li>
               );
@@ -519,10 +592,12 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
                         label={t('money.document.recipientN', { n: i + 1 })}
                         value={r.contactId}
                         {...(r.label ? { valueLabel: r.label } : {})}
+                        email={r.email ?? null}
+                        onEmail={(email) => setRow(r.key, { email })}
                         problem={problem ?? null}
                         adding={adding === r.key}
                         onAdding={(on) => setAdding(on ? r.key : null)}
-                        onChange={(contactId, label) => setRow(r.key, { contactId, ...(label ? { label } : {}) })}
+                        onChange={(contactId, label) => setRow(r.key, { contactId, label: label ?? '', email: undefined })}
                       />
                     </li>
                   );
@@ -536,7 +611,6 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
                 <span className="flex-1" />
                 <Badge tone="neutral">{t('money.document.yourTeam')}</Badge>
               </div>
-              <p className="text-small text-text-secondary">{t('money.document.businessHint')}</p>
               <Button size="sm" variant="ghost" className="self-start" onClick={() => setBusinessRole(NONE)} data-testid="request-business-contact">
                 {t('money.document.sendInstead')}
               </Button>
@@ -559,10 +633,12 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
                       label={t('money.document.copyN', { n: i + 1 })}
                       value={r.contactId}
                       {...(r.label ? { valueLabel: r.label } : {})}
+                      email={r.email ?? null}
+                      onEmail={(email) => setRow(r.key, { email })}
                       problem={attempted || error ? (problems.get(r.key) ?? null) : null}
                       adding={adding === r.key}
                       onAdding={(on) => setAdding(on ? r.key : null)}
-                      onChange={(contactId, label) => setRow(r.key, { contactId, ...(label ? { label } : {}) })}
+                      onChange={(contactId, label) => setRow(r.key, { contactId, label: label ?? '', email: undefined })}
                     />
                   </div>
                   <Button size="icon-sm" variant="ghost" aria-label={t('money.document.removeCopyN', { n: i + 1 })} onClick={() => setExtras(rows.filter((x) => x.key !== r.key))}>
@@ -601,21 +677,21 @@ function RequestSignature({ onClose, given, forContact, recordId }: { onClose: (
         </Stacked>
       </div>
       <div className="sticky -bottom-4 z-10 -mx-4 -mb-4 mt-auto flex flex-wrap items-center justify-end gap-2 border-t border-border bg-inherit p-4">
-        <Button variant="ghost" className="me-auto" disabled={busy || !templateId} onClick={() => void make('draft')} data-testid="document-save">
+        <Button variant="ghost" className="me-auto" disabled={disabled} onClick={() => void make('draft')} data-testid="document-save">
           {t('money.estimate.saveDraft')}
         </Button>
         <IfMay tool="payments.documents.send">
-          <Button disabled={busy || !templateId} onClick={() => void make('link')} data-testid="document-get-links">
+          <Button disabled={disabled} onClick={() => void make('link')} data-testid="document-get-links">
             <Icon icon={Link2} size="sm" />
             {t('money.document.copyLinks')}
           </Button>
-          <Button variant="primary" disabled={busy || !templateId} onClick={() => void make('send')} data-testid="document-send-now">
+          <Button variant="primary" disabled={disabled} onClick={() => void make('send')} data-testid="document-send-now">
             <Icon icon={Send} size="sm" />
             {t('money.document.send')}
           </Button>
         </IfMay>
       </div>
-    </div>
+    </fieldset>
   );
 }
 
@@ -658,10 +734,10 @@ function MoveButtons({ name, first, last, onMove }: { name: string; first: boole
   );
 }
 
-function WhoPicker({ id, label, value, valueLabel, problem, adding, onAdding, onChange }: { id: string; label: string; value: string | null; valueLabel?: string; problem: string | null; adding: boolean; onAdding: (on: boolean) => void; onChange: (contactId: string | null, label?: string) => void }) {
+function WhoPicker({ id, label, value, valueLabel, email, onEmail, problem, adding, onAdding, onChange }: { id: string; label: string; value: string | null; valueLabel?: string; email: string | null; onEmail: (email: string) => void; problem: string | null; adding: boolean; onAdding: (on: boolean) => void; onChange: (contactId: string | null, label?: string) => void }) {
   const { t } = useApp();
   const contact = useToolQuery('contacts.get', value ? { id: value } : null);
-  const email = contact.data ? (contact.data.email ?? '') : null;
+  const emails = contact.data?.emails;
   return (
     <div className="flex flex-col gap-1.5">
       {adding ? (
@@ -683,11 +759,15 @@ function WhoPicker({ id, label, value, valueLabel, problem, adding, onAdding, on
           </Button>
         </div>
       )}
-      {value && email !== null && !adding ? (
-        email === '' ? (
+      {value && !adding ? (
+        contact.data === undefined ? (
+          contact.loading ? <p aria-hidden className="h-lh text-small" /> : null
+        ) : emails === undefined ? null : emails.length === 0 ? (
           <p className="text-small text-warning">{t('money.document.noEmail')}</p>
+        ) : emails.length === 1 ? (
+          <p className="h-lh truncate text-small text-text-muted">{emails[0]?.value}</p>
         ) : (
-          <p className="truncate text-small text-text-muted">{email}</p>
+          <AddressPick channel="email" addresses={emails} value={email} onPick={onEmail} label={t('money.document.email')} testId="request-email" />
         )
       ) : null}
       {problem ? (
@@ -707,6 +787,7 @@ function NewContact({ onMade, onCancel }: { onMade: (contactId: string, name: st
   const [email, setEmail] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ToolCallError | null>(null);
+  const form = useRef<HTMLFormElement>(null);
   const save = async () => {
     setBusy(true);
     setError(null);
@@ -717,7 +798,7 @@ function NewContact({ onMade, onCancel }: { onMade: (contactId: string, name: st
         ...(email.trim() ? { email: email.trim() } : {}),
       });
       api.cache.invalidate('contacts.list', 'contacts.get');
-      onMade(data.id, [first.trim(), last.trim()].filter(Boolean).join(' ') || email.trim());
+      if (form.current) onMade(data.id, [first.trim(), last.trim()].filter(Boolean).join(' ') || email.trim());
     } catch (caught) {
       setError(errorOf(caught));
     } finally {
@@ -726,6 +807,7 @@ function NewContact({ onMade, onCancel }: { onMade: (contactId: string, name: st
   };
   return (
     <form
+      ref={form}
       className="flex flex-col gap-2 rounded-md border border-border bg-surface-subtle p-2"
       aria-label={t('money.document.newContact')}
       onSubmit={(e) => {
@@ -736,10 +818,10 @@ function NewContact({ onMade, onCancel }: { onMade: (contactId: string, name: st
       data-testid="request-new-contact-form"
     >
       <div className="grid grid-cols-2 gap-2">
-        <Input autoFocus aria-label={t('money.document.firstName')} placeholder={t('money.document.firstName')} value={first} maxLength={100} onChange={(e) => setFirst(e.target.value)} data-testid="new-contact-first" />
-        <Input aria-label={t('money.document.lastName')} placeholder={t('money.document.lastName')} value={last} maxLength={100} onChange={(e) => setLast(e.target.value)} data-testid="new-contact-last" />
+        <Input disabled={busy} autoFocus aria-label={t('money.document.firstName')} placeholder={t('money.document.firstName')} value={first} maxLength={100} onChange={(e) => setFirst(e.target.value)} data-testid="new-contact-first" />
+        <Input disabled={busy} aria-label={t('money.document.lastName')} placeholder={t('money.document.lastName')} value={last} maxLength={100} onChange={(e) => setLast(e.target.value)} data-testid="new-contact-last" />
       </div>
-      <Input type="email" aria-label={t('money.document.email')} placeholder={t('money.document.email')} value={email} maxLength={320} onChange={(e) => setEmail(e.target.value)} data-testid="new-contact-email" />
+      <Input disabled={busy} type="email" aria-label={t('money.document.email')} placeholder={t('money.document.email')} value={email} maxLength={320} onChange={(e) => setEmail(e.target.value)} data-testid="new-contact-email" />
       {error ? <p className="text-small text-danger" role="alert">{error.message}</p> : null}
       <div className="flex justify-end gap-2">
         <Button size="sm" variant="ghost" onClick={onCancel}>
@@ -776,7 +858,6 @@ export function TemplatesList({ creating, onNew, onClosed }: { creating: boolean
           empty={(d) => shown(d.templates).length === 0}
           icon={FileText}
           emptyTitle={query ? t('money.payments.noMatch') : t('money.template.empty')}
-          emptyDescription={query ? t('money.payments.noMatchDescription') : t('money.template.emptyDescription')}
           emptyAction={query ? undefined : <Button variant="primary" onClick={onNew}>{t('money.template.new')}</Button>}
           testId="templates"
         >

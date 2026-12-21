@@ -173,7 +173,7 @@ describe('replies to a comment', () => {
     const { page } = await opened(comment.conversationId);
     try {
       expect(await visible(page, 'private-via-comment')).toBe(true);
-      expect(await said(page)).toEqual({ quote: null, via: 'Sent as a private reply to their comment: they get it in Messenger.', button: 'Send' });
+      expect(await said(page)).toEqual({ quote: null, via: 'They get this privately in Messenger', button: 'Send' });
       await page.getByTestId('comment-reply').click();
       expect(await visible(page, 'reply-to')).toBe(true);
       expect(await said(page)).toEqual({ quote: `Replying to their comment “${comment.body}”`, via: null, button: 'Reply on post' });
@@ -190,7 +190,7 @@ describe('replies to a comment', () => {
       await page.getByTestId('message').filter({ hasText: words }).getByTestId('comment-reply-label').filter({ hasText: comment.body }).waitFor({ state: 'visible', timeout: WAIT });
       await h.engine?.settle();
       expect(h.fakes.facebook.sent.slice(before).map((s) => [s.reply, s.body])).toEqual([['public', words]]);
-      expect(await said(page)).toEqual({ quote: null, via: 'Sent as a private reply to their comment: they get it in Messenger.', button: 'Send' });
+      expect(await said(page)).toEqual({ quote: null, via: 'They get this privately in Messenger', button: 'Send' });
     } finally {
       await page.context().close().catch(() => undefined);
     }
@@ -198,7 +198,7 @@ describe('replies to a comment', () => {
     const instagram = await opened(onInstagram.conversationId);
     try {
       expect(await visible(instagram.page, 'private-via-comment')).toBe(true);
-      expect(await said(instagram.page)).toEqual({ quote: null, via: 'Sent as a private reply to their comment: they get it in Instagram Direct.', button: 'Send' });
+      expect(await said(instagram.page)).toEqual({ quote: null, via: 'They get this privately in Instagram Direct', button: 'Send' });
     } finally {
       await instagram.page.context().close().catch(() => undefined);
     }

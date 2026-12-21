@@ -6,13 +6,13 @@ import { Button, Checkbox, EmptyState, Icon, Input, Menu, MenuContent, MenuItem,
 import { Link, useParams } from '@tanstack/react-router';
 import { ChevronLeft, ChevronRight, Eraser, MoreHorizontal, RotateCcw, Search, SearchX, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { searchFilter, useListSearch } from '../shared/list-search.ts';
 import { useApi, useNamedToolQuery, useOptionalApi } from '../api/api-context.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { useApp } from '../app-context.tsx';
+import { mayShow, useMay } from '../shared/may.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
 import { contactKind, kindWord, opportunityKind } from '../records/kinds.ts';
-import { EMPTY_FILTER } from '../records/list/filter-builder.tsx';
-import { buildFilter } from '../records/list/record-list.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
 import type { RecordKindConfig, RecordRow } from '../records/types.ts';
 import { EraseDialog } from './contact-privacy.tsx';
@@ -57,22 +57,20 @@ function RecordTrash({ subAccountId, kind, restoreTool, lines: linesOf, erasable
   const { t, format } = useApp();
   const api = useApi();
   const change = useChange();
-  const [typed, setTyped] = useState('');
-  const [search, setSearch] = useState('');
+  const { may, probe } = useMay([restoreTool, 'contacts.erase'], { failedIsNone: true });
+  const canRestore = mayShow(may, restoreTool);
+  const canErase = erasable && mayShow(may, 'contacts.erase');
+  const { query: search, input: searchInput } = useListSearch();
   const [cursors, setCursors] = useState<(string | undefined)[]>([undefined]);
   const [erasing, setErasing] = useState<{ id: string; name: string } | null>(null);
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set());
   const [restoring, setRestoring] = useState(false);
   const toast = useToast();
 
-  useEffect(() => {
-    const timer = window.setTimeout(() => setSearch(typed), 250);
-    return () => window.clearTimeout(timer);
-  }, [typed]);
   useEffect(() => setCursors([undefined]), [search]);
   useEffect(() => setPicked(new Set()), [search, cursors.length]);
 
-  const filter = buildFilter(kind, EMPTY_FILTER, search);
+  const filter = searchFilter(kind, search);
   const cursor = cursors[cursors.length - 1];
   const list = useNamedToolQuery<Record<string, unknown> & { count: number; cursor: string | null }>(kind.tools.list, { trash: true, ...kind.scope, ...(filter ? { filter } : {}), ...(cursor ? { cursor } : {}), limit: PAGE_SIZE });
   const rows = (list.data?.[kind.rowsKey] as RecordRow[] | undefined) ?? [];
@@ -113,6 +111,7 @@ function RecordTrash({ subAccountId, kind, restoreTool, lines: linesOf, erasable
 
   return (
     <div className="flex min-h-full flex-col" data-testid={`${kind.module}-trash`}>
+      {probe}
       <PageHeader
         title={t('crm.trash.titleOf', { records: many })}
         description={list.data ? t('records.list.count', { count: format.number(list.data.count), records: many }) : null}
@@ -129,10 +128,10 @@ function RecordTrash({ subAccountId, kind, restoreTool, lines: linesOf, erasable
         <p className="text-body text-text-muted">{t('crm.trash.descriptionOf', { records: many })}</p>
         <div className="relative w-full md:w-72">
           <Icon icon={Search} size="sm" className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-text-muted" />
-          <Input type="search" className="ps-8" aria-label={t('crm.trash.searchOf', { records: many })} placeholder={t('crm.trash.searchOf', { records: many })} value={typed} onChange={(e) => setTyped(e.target.value)} data-testid="trash-search" />
+          <Input type="search" className="ps-8" aria-label={t('crm.trash.searchOf')} placeholder={t('crm.trash.searchOf')} {...searchInput} data-testid="trash-search" />
         </div>
         {list.error ? <Notice tone="danger" title={list.error.message} data-testid="trash-error" /> : null}
-        {rows.length ? (
+        {canRestore && rows.length ? (
           <div className="flex min-h-control items-center gap-3">
             <Checkbox
               checked={allPicked ? true : picked.size > 0 ? 'indeterminate' : false}
@@ -162,7 +161,7 @@ function RecordTrash({ subAccountId, kind, restoreTool, lines: linesOf, erasable
           search ? (
             <EmptyState icon={SearchX} title={t('crm.trash.noMatchesOf', { records: many })} />
           ) : (
-            <EmptyState icon={Trash2} title={t('crm.trash.empty')} description={t('crm.trash.emptyDescriptionOf', { records: many })} />
+            <EmptyState icon={Trash2} title={t('crm.trash.empty')} />
           )
         ) : rows.length ? (
           <ul aria-label={t('crm.trash.titleOf', { records: many })} className="flex flex-col rounded-md border border-border" data-testid="trash-list">
@@ -172,30 +171,32 @@ function RecordTrash({ subAccountId, kind, restoreTool, lines: linesOf, erasable
               const deletedAt = typeof row['deletedAt'] === 'string' ? row['deletedAt'] : null;
               return (
                 <li key={row.id} className="flex items-center gap-3 border-b border-border bg-surface px-3 py-2.5 last:border-b-0" data-testid="trash-row" data-name={name}>
-                  <Checkbox checked={picked.has(row.id)} onCheckedChange={() => toggle(row.id)} aria-label={t('records.bulk.selectOne', { name })} data-testid="trash-pick" />
+                  {canRestore ? <Checkbox checked={picked.has(row.id)} onCheckedChange={() => toggle(row.id)} aria-label={t('records.bulk.selectOne', { name })} data-testid="trash-pick" /> : null}
                   <div className="flex min-w-0 flex-1 flex-col gap-0.5">
                     <span className="truncate text-body-medium text-text">{name}</span>
                     {lines.length ? <span className="truncate text-small text-text-secondary">{lines.join(' · ')}</span> : null}
                     {deletedAt ? <Mono className="text-mono-meta text-text-muted">{t('crm.trash.deletedOn', { date: format.date(new Date(deletedAt)) })}</Mono> : null}
                   </div>
-                  <Button size="sm" onClick={() => restore(row)} data-testid="trash-restore">
-                    <Icon icon={RotateCcw} size="sm" />
-                    {t('crm.trash.restore')}
-                  </Button>
-{erasable ? (
-                  <Menu>
-                    <MenuTrigger asChild>
-                      <Button variant="ghost" size="icon-sm" aria-label={t('crm.trash.actions', { name })}>
-                        <Icon icon={MoreHorizontal} size="sm" />
-                      </Button>
-                    </MenuTrigger>
-                    <MenuContent align="end">
-                      <MenuItem className="text-danger" onSelect={() => setErasing({ id: row.id, name })} data-testid="trash-erase">
-                        <Icon icon={Eraser} size="sm" />
-                        {t('crm.privacy.erase')}
-                      </MenuItem>
-                    </MenuContent>
-                  </Menu>
+                  {canRestore ? (
+                    <Button size="sm" onClick={() => restore(row)} data-testid="trash-restore">
+                      <Icon icon={RotateCcw} size="sm" />
+                      {t('crm.trash.restore')}
+                    </Button>
+                  ) : null}
+                  {canErase ? (
+                    <Menu>
+                      <MenuTrigger asChild>
+                        <Button variant="ghost" size="icon-sm" aria-label={t('crm.trash.actions', { name })}>
+                          <Icon icon={MoreHorizontal} size="sm" />
+                        </Button>
+                      </MenuTrigger>
+                      <MenuContent align="end">
+                        <MenuItem className="text-danger" onSelect={() => setErasing({ id: row.id, name })} data-testid="trash-erase">
+                          <Icon icon={Eraser} size="sm" />
+                          {t('crm.privacy.erase')}
+                        </MenuItem>
+                      </MenuContent>
+                    </Menu>
                   ) : null}
                 </li>
               );
@@ -213,7 +214,7 @@ function RecordTrash({ subAccountId, kind, restoreTool, lines: linesOf, erasable
           </nav>
         ) : null}
       </div>
-      {erasable ? <EraseDialog contact={erasing} subAccountId={subAccountId} onClose={() => setErasing(null)} onErased={refresh} /> : null}
+      {canErase ? <EraseDialog contact={erasing} subAccountId={subAccountId} onClose={() => setErasing(null)} onErased={refresh} /> : null}
     </div>
   );
 }

@@ -57,7 +57,7 @@ export function GroupMembersSection({ community }: { community: Community }) {
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="min-w-0 flex-1 truncate text-body-medium text-text">{name}</span>
                   {m.joinedAt ? <span className="text-small text-text-muted">{format.date(new Date(m.joinedAt))}</span> : null}
-                  <Badge tone={m.status === 'active' ? 'success' : m.status === 'requested' ? 'warning' : 'neutral'}>{t(`portal.group.status.${m.status}` as MessageKey)}</Badge>
+                  {m.status !== status ? <Badge tone={m.status === 'active' ? 'success' : m.status === 'requested' ? 'warning' : 'neutral'}>{t(`portal.group.status.${m.status}` as MessageKey)}</Badge> : null}
                   {m.status === 'requested' ? (
                     <>
                       <Button size="sm" onClick={() => decide(m.contactId, false, name)} data-testid="request-decline">
@@ -89,7 +89,6 @@ export function GroupMembersSection({ community }: { community: Community }) {
           })}
         </ul>
         <div className="flex flex-col gap-2 border-t border-border p-3">
-          <p className="text-small text-text-muted">{t('portal.group.addHint')}</p>
           <div className="flex flex-wrap items-center gap-2">
             <div className="min-w-0 flex-1">
               <RecordPicker kind={contactKind} value={adding} onChange={(id) => setAdding(id)} label={t('portal.contacts.add')} id="group-add" />

@@ -31,10 +31,19 @@ export function reloadOnce(): boolean {
   return true;
 }
 
+// Vite signals a failure before the view can handle it or finish closing.
+const failedImports = new WeakSet<Error>();
+
+export function recoverImport(error: unknown): void {
+  if (error instanceof Error && failedImports.has(error)) reloadOnce();
+}
+
 export function watchForUpdates(): void {
   window.addEventListener('vite:preloadError', (event) => {
-    if (isLoadFailure((event as Event & { payload?: unknown }).payload)) reloadOnce();
+    const error = (event as Event & { payload?: unknown }).payload;
+    if (error instanceof Error && isLoadFailure(error)) failedImports.add(error);
   });
+  window.addEventListener('unhandledrejection', (event) => recoverImport(event.reason));
 }
 
 export function BrokenPage({ error }: { error: unknown }) {
@@ -46,7 +55,6 @@ export function BrokenPage({ error }: { error: unknown }) {
         size="page"
         icon={updated ? RefreshCw : TriangleAlert}
         title={t(updated ? 'shell.updated.title' : 'shell.broken.title')}
-        description={t(updated ? 'shell.updated.description' : 'shell.broken.description')}
         action={
           <Button variant="primary" onClick={() => window.location.reload()} data-testid="broken-page-reload">
             {t('shell.reload')}

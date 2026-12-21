@@ -156,11 +156,11 @@ describe('plain SMTP sending', () => {
     expect(reported).toHaveLength(1);
   });
 
-  it('answers uncertain when the connection is cut after the content went, and the lookup finds it', async () => {
+  it('answers uncertain when the connection is cut after the content went, and the lookup cannot confirm it', async () => {
     mode = 'cut';
     const smtp = createSmtp({ settings: settings(), system });
     expect(await smtp.provider.send(email('ref-cut'), options())).toEqual({ status: 'uncertain' });
-    expect(await smtp.provider.lookup('ref-cut')).toEqual({ providerId: '<ref-cut@example.com>' });
+    expect(await smtp.provider.lookup('ref-cut')).toEqual({ unknown: true });
     mode = 'take';
   });
 

@@ -2,25 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createBrands } from '@mados/brands';
 import { randomUUID } from 'node:crypto';
 import { defineHarnessModule, type ExampleFill } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 export const NEUTRAL_DOMAIN = 'brand-host.net';
 
 export default defineHarnessModule({
   name: 'brands',
   after: ['records'],
-  compose({ pools, fakes, now, onError }) {
-    const brands = createBrands({
-      pools,
-      neutralDomain: NEUTRAL_DOMAIN,
-      dns: { txt: (name) => fakes.dns.lookup('TXT', name), cname: (name) => fakes.dns.lookup('CNAME', name) },
-      hostsPollMs: 100,
-      portalDomains: async () => (await import('@mados/sites')).sitesPortalDomains(pools.migrator)(),
-      now,
-      onError: (error) => onError('brands.hosts (worker)', error),
-    });
+  compose({ fakes }) {
     const tag = () => randomUUID().slice(0, 8);
     const added = async (call: Parameters<ExampleFill>[0]['call'], brandId: unknown, purpose: 'app' | 'links' | 'email'): Promise<string> => {
       const host = `${purpose}-${tag()}.bay.example`;
@@ -33,6 +24,7 @@ export default defineHarnessModule({
     const exampleFills: Record<string, ExampleFill> = {
       'brands.domains.add': () => Promise.resolve({ host: `app-${tag()}.bay.example` }),
       'brands.domains.verify': async ({ call, input }) => ({ host: await added(call, input['brandId'], 'app') }),
+      'brands.domains.check': async ({ call, input }) => ({ host: await added(call, input['brandId'], 'app') }),
       'brands.links.set': async ({ call, input }) => {
         const host = await added(call, input['brandId'], 'links');
         await call('brands.domains.verify', { brandId: input['brandId'], host });
@@ -50,13 +42,8 @@ export default defineHarnessModule({
       },
     };
     return {
-      tools: brands.tools,
-      undoTargets: brands.undoTargets,
+      tools: moduleTools('brands'),
       exampleFills,
-      routes: [{ path: '/brand-images/*', fetch: (request) => brands.images.fetch(request) }],
-      settle: () => brands.hosts.wake(),
-      drain: () => brands.hosts.wake(),
-      close: () => brands.hosts.stop(),
     };
   },
 });

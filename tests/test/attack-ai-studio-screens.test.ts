@@ -20,11 +20,11 @@ const check = (name: string) => attackCheck('ai-studio-screens.ts', name, { h, e
 const T = 600_000;
 
 describe('the doors', () => {
-  it('every door opens the AI Studio on its type', () => check('every door opens the AI Studio on its type'), T);
+  it('Sites opens the Build with AI dialog on the chosen type', () => check('Sites opens the Build with AI dialog on the chosen type'), T);
 });
 
 describe('describe it', () => {
-  it('a website described and started opens in the editor, whose Ask AI ticks off the pages as they fill in', () => check('a website described and started opens in the editor, whose Ask AI ticks off the pages as they fill in'), T);
+  it('the page editor tracks each page as the website is drafted', () => check('the page editor tracks each page as the website is drafted'), T);
   it('regression: a draft being planned opens in the editor even when another type is chosen meanwhile', async () => {
     const staff = h.as('Acme Admin', { subAccount: 'Acme' }).driver('rest');
     type Draft = { id: string; projectId: string; status: string; pages: { path: string; state: string }[] };
@@ -63,17 +63,17 @@ describe('templates', () => {
 });
 
 describe('a stopped draft', () => {
-  it("Retry and Discard work in the editor", () => check("a stopped draft's Retry and Discard work in the editor"), T);
+  it("Retry and Discard work on the canvas", () => check("a stopped draft's Retry and Discard work on the canvas"), T);
   it("Retry and Discard work in the Studio's recent drafts", () => check("a stopped draft's Retry and Discard work in the Studio's recent drafts"), T);
   it("another Sub-account's User never sees this one's drafts", () => check("another Sub-account's User never sees this one's drafts"), T);
   it('regression: a stopped draft says why in whole sentences', () => check('a stopped draft says why in whole sentences'), T);
-  it("regression: a stopped draft's card agrees with the draft on what is charged", () => check("a stopped draft's card agrees with the draft on what is charged"), T);
+  it("regression: a stopped draft's canvas card explains what was charged", () => check("a stopped draft's canvas card explains what was charged"), T);
   it('a draft that stops before it has a project shows Retry and Discard in the Studio, and both work', () => check('a draft that stops before it has a project shows Retry and Discard in the Studio, and both work'), T);
 });
 
 describe("the editor's box", () => {
-  it('keeps its pictures, picked parts, Stop, questions back and the blocked mic', () => check("the editor's box keeps its pictures, picked parts, Stop and questions back"), T);
-  it('regression: is drawn as every AI box is: framed, with rounded corners (the built app)', () => check("the editor's box is drawn as every AI box is"), T);
+  it('stops and reviews a private change and preserves legacy media controls', () => check("the page editor stops and reviews private changes and the legacy editor keeps picture and microphone controls"), T);
+  it('frames the Ask box on the canvas with rounded corners', () => check("the page editor frames its Ask box with rounded corners"), T);
 });
 
 describe('keyboard', () => {

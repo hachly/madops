@@ -4,7 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { newId, type TenantContext } from '@mados/shared';
-import { createRegistry, defineTool, type AnyTool, type Registry, type Surface } from '@mados/tools';
+import { indexTools, defineTool, type AnyTool, type Registry, type Surface } from '@mados/tools';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import * as z from 'zod';
 import { boot, type Harness, type Outcome } from '../src/index.ts';
@@ -89,7 +89,7 @@ function flagged(registry: Registry): Registry {
   const byName = registry.get('tools.call');
   if (!byName) throw new Error('tools.call is not registered');
   const ownWork: AnyTool = { ...byName, name: OWN_WORK_CALL, permission: { module: 'operations', action: 'view' } };
-  return createRegistry([...registry.tools, write, read, anywhere, ownWork]);
+  return indexTools([...registry.tools, write, read, anywhere, ownWork]);
 }
 
 const said = (o: Outcome): string => (o.ok ? 'ok' : `${o.error.code}: ${o.error.message}`);
@@ -201,12 +201,4 @@ describe('a flagged tool that checks nothing itself', () => {
     });
   }, 5 * MINUTE);
 
-  it('the registry refuses a tool that includes a flagged tool and does not declare the flag, and takes it once it does', () => {
-    const base = h.registry.get('relay-connection.get');
-    if (!base) throw new Error('relay-connection.get is not registered');
-    const includer: AnyTool = { ...base, name: 'fixture.includes-flagged', includes: ['relay-connection.switch'] };
-    const refusal = /fixture\.includes-flagged: includes "relay-connection\.switch", an Operator's own work/;
-    expect(() => createRegistry([...h.registry.tools, includer])).toThrow(refusal);
-    expect(() => createRegistry([...h.registry.tools, { ...includer, operatorOwn: true, principals: [...new Set([...includer.principals, 'operator' as const])], sensitive: false }])).not.toThrow();
-  });
 });

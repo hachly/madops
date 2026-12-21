@@ -83,7 +83,7 @@ export function RuleDialog({ rule, accounts, onClose }: { rule: AdRule | null; a
 
   return (
     <Dialog open onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={rule ? t('ads.rules.edit') : t('ads.rules.new')} description={t('ads.rules.dialogLine')} closeLabel={t('shell.close')} data-testid="ads-rule-dialog">
+      <DialogContent title={rule ? t('ads.rules.edit') : t('ads.rules.new')} closeLabel={t('shell.close')} data-testid="ads-rule-dialog">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {
@@ -215,12 +215,9 @@ export function RuleDialog({ rule, accounts, onClose }: { rule: AdRule | null; a
             <legend className="pb-1.5 text-body-medium text-text">{t('ads.rules.then')}</legend>
             <div role="radiogroup" aria-label={t('ads.rules.then')} className="flex flex-col gap-2">
               {(['pause', 'notify'] as const).map((a) => (
-                <label key={a} className="flex items-start gap-2 text-body text-text">
-                  <input type="radio" name="ads-rule-action" className="mt-1 size-4 accent-accent" checked={action === a} onChange={() => setAction(a)} data-testid={`ads-rule-action-${a}`} />
-                  <span className="flex flex-col">
-                    <span>{t(`ads.rules.action.${a}.${level}` as MessageKey)}</span>
-                    <span className="text-small text-text-muted">{t(`ads.rules.action.${a}.line` as MessageKey)}</span>
-                  </span>
+                <label key={a} className="flex items-center gap-2 text-body text-text">
+                  <input type="radio" name="ads-rule-action" className="size-4 accent-accent" checked={action === a} onChange={() => setAction(a)} data-testid={`ads-rule-action-${a}`} />
+                  {t(`ads.rules.action.${a}.${level}` as MessageKey)}
                 </label>
               ))}
             </div>

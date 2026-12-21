@@ -23,6 +23,7 @@ import type { ReputationSearch } from './search.ts';
 import { REVIEW_READS, type Review } from './types.ts';
 import { DictateButton } from '../shared/ai-box.tsx';
 import { WriteWithAi, textareaAdapter } from '../shared/write-with-ai.tsx';
+import { GAP_MARKER, UnfilledGaps } from '../shared/write-with-ai-sources.tsx';
 
 export { AskDialog } from './ask-dialog.tsx';
 export { RequestsTab } from './requests.tsx';
@@ -167,7 +168,7 @@ function SummarySwitch() {
 }
 
 function SummaryCard() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const act = useAct();
   const summary = useToolQuery('reviews.summary.get', {});
   const [writing, setWriting] = useState(false);
@@ -197,9 +198,7 @@ function SummaryCard() {
           <p className="text-body whitespace-pre-wrap text-text-secondary" data-testid="reviews-summary-text">
             {d.summary}
           </p>
-          <p className="text-small text-text-muted">
-            {d.stale ? t('reputation.summary.stale') : d.at ? t('reputation.summary.at', { when: format.dateTime(new Date(d.at)), count: d.reviews ?? 0 }) : null}
-          </p>
+          {d.stale ? <p className="text-small text-text-muted">{t('reputation.summary.stale')}</p> : null}
         </>
       ) : (d.reviews ?? 0) > 0 ? (
         <p className="text-body text-text-secondary">{t('reputation.summary.none')}</p>
@@ -274,7 +273,6 @@ function ReviewList({ search }: { search: ReputationSearch }) {
       empty={(d) => d.reviews.length === 0}
       icon={MessageSquareX}
       emptyTitle={filtered ? t('reputation.noneMatch') : t('reputation.empty')}
-      emptyDescription={filtered ? t('reputation.noneMatchDescription') : t('reputation.emptyDescription')}
       {...(filtered
         ? {}
         : {
@@ -322,6 +320,7 @@ function ReviewCard({ review: r, reasons, contact, loadingContacts }: { review: 
   const [linking, setLinking] = useState(false);
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [gapsHeld, setGapsHeld] = useState(false);
   const refresh = [...REVIEW_READS];
   const fail = (e: ToolCallError) => {
     setError(e.message);
@@ -331,7 +330,12 @@ function ReviewCard({ review: r, reasons, contact, loadingContacts }: { review: 
     const out = await act({ tool: 'reviews.reply.suggest', input: { id: r.id }, done: () => t('reputation.suggested'), refresh, undoable: false, onError: fail });
     if (out?.replyDraft) setText(out.replyDraft);
   };
-  const post = async () => {
+  const post = async (gapsChecked = false) => {
+    if (!gapsChecked && GAP_MARKER.test(text)) {
+      setGapsHeld(true);
+      return;
+    }
+    setGapsHeld(false);
     const out = await act({ tool: editingReply ? 'reviews.reply.update' : 'reviews.reply', input: { id: r.id, body: text.trim() }, done: () => t('reputation.replyPosted'), refresh, undoable: false, onError: fail });
     if (out) {
       setReplying(false);
@@ -451,7 +455,20 @@ function ReviewCard({ review: r, reasons, contact, loadingContacts }: { review: 
       ) : null}
       {open ? (
         <div className="flex flex-col gap-2">
-          <Textarea ref={replyBox} aria-label={t('reputation.reply')} rows={3} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('reputation.replyPlaceholder')} data-testid="review-reply-text" />
+          <Textarea ref={replyBox} aria-label={t('reputation.reply')} rows={3} value={text} onChange={(e) => setText(e.target.value)} data-testid="review-reply-text" />
+          {gapsHeld && GAP_MARKER.test(text) ? (
+            <UnfilledGaps
+              testId="review-reply-gaps"
+              onFix={() => {
+                setGapsHeld(false);
+                replyBox.current?.focus();
+              }}
+              onSendAnyway={() => {
+                setGapsHeld(false);
+                void post(true);
+              }}
+            />
+          ) : null}
           <div className="flex flex-wrap gap-2">
             <Button size="sm" onClick={() => void suggest()} data-testid="review-suggest">
               <Icon icon={Sparkles} size="sm" />
@@ -555,7 +572,7 @@ function ReportDialog({ open, onClose, review, reasons }: { open: boolean; onClo
         }
       }}
     >
-      <DialogContent title={t('reputation.report')} description={t('reputation.reportDescription', { site: review.siteLabel })} closeLabel={t('shell.close')}>
+      <DialogContent title={t('reputation.report')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3">
           {reasons.length ? (
             <Select value={reason} onValueChange={setReason}>

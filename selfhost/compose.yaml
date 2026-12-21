@@ -23,6 +23,7 @@ x-provider-env: &provider-env
   MADOS_SES_PREFIX:
   MADOS_SES_RECEIVING:
   MADOS_SES_RULE_SET:
+  MADOS_SES_INBOUND_BUCKET:
   MADOS_SES_TRANSACTIONAL_POOL:
   MADOS_SES_MARKETING_POOL:
   MADOS_EMAIL_ZONE:
@@ -136,6 +137,7 @@ x-app: &app
   build:
     context: ..
     dockerfile: infra/docker/app.Dockerfile
+    target: madops-server
   image: madops-app:selfhost
   environment: &app-env
     <<: *provider-env
@@ -159,6 +161,7 @@ x-app: &app
     MADOS_EDITOR_DOMAIN: editor.${MADOS_NEUTRAL_DOMAIN:?set it in selfhost/.env}
     MADOS_SITES_DOMAIN: pages.sites.${MADOS_NEUTRAL_DOMAIN:?set it in selfhost/.env}
     MADOS_PREVIEW_ORIGIN: https://p.preview.${MADOS_NEUTRAL_DOMAIN:?set it in selfhost/.env}
+    MADOPS_SITES_VERIFIER_URL: http://verifier:8080
     MADOS_TRUSTED_PROXIES: 10.89.0.250
     MADOS_BILLING: "off"
     MADOS_NEUTRAL_DOMAIN: ${MADOS_NEUTRAL_DOMAIN:?set it in selfhost/.env}
@@ -167,12 +170,7 @@ x-app: &app
     MADOS_TURNSTILE_SITE_KEY:
     MADOS_TURNSTILE_SECRET_KEY:
     MADOS_SETUP_TOKEN: ${MADOS_SETUP_TOKEN:-}
-    MEILI_URL: http://meilisearch:7700
-    MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:?set it in selfhost/.env}
-    LIVE_API_URL: http://centrifugo:8000
-    LIVE_API_KEY: ${LIVE_API_KEY:?set it in selfhost/.env}
     LIVE_TOKEN_SECRET: ${LIVE_TOKEN_SECRET:?set it in selfhost/.env}
-    LIVE_PUBLIC_URL: wss://${MADOS_APP_HOST:-localhost}/connection/websocket
     ZITADEL_URL: http://zitadel:8080
     ZITADEL_AUDIENCE: https://zitadel.localhost
     ZITADEL_SYSTEM_API_KEY: ${ZITADEL_SYSTEM_API_KEY:?set it in selfhost/.env (sh selfhost/init-env.sh makes it)}
@@ -189,36 +187,6 @@ services:
     shm_size: 256mb
     healthcheck:
       test: ["CMD", "pg_isready", "--username", "postgres"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
-    restart: unless-stopped
-
-  meilisearch:
-    image: getmeili/meilisearch:v1.55.0@sha256:ff546679970126f8822e15d1b6a06bfbff1f2ce2e43f810cfb5258012f92de5c
-    environment:
-      MEILI_ENV: production
-      MEILI_NO_ANALYTICS: "true"
-      MEILI_MASTER_KEY: ${MEILI_MASTER_KEY:?set it in selfhost/.env}
-    volumes:
-      - meilisearch:/meili_data
-    healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:7700/health"]
-      interval: 3s
-      timeout: 3s
-      retries: 30
-    restart: unless-stopped
-
-  centrifugo:
-    image: centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d
-    command: ["centrifugo", "--config", "/centrifugo/config.yaml"]
-    environment:
-      CENTRIFUGO_HTTP_API_KEY: ${LIVE_API_KEY:?set it in selfhost/.env}
-      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${LIVE_TOKEN_SECRET:?set it in selfhost/.env}
-    volumes:
-      - ../packages/platform/live/centrifugo.yaml:/centrifugo/config.yaml:ro
-    healthcheck:
-      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8000/health"]
       interval: 3s
       timeout: 3s
       retries: 30
@@ -313,18 +281,22 @@ services:
         condition: service_completed_successfully
       first-run:
         condition: service_completed_successfully
-      meilisearch:
-        condition: service_healthy
-      centrifugo:
-        condition: service_healthy
       zitadel:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:8080/health').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      test: ["CMD", "curl", "-fsS", "-o", "/dev/null", "http://127.0.0.1:8080/health"]
       interval: 10s
       timeout: 5s
       retries: 30
       start_period: 30s
+    restart: unless-stopped
+
+  verifier:
+    build:
+      context: ..
+      dockerfile: infra/docker/app.Dockerfile
+      target: madops-verifier
+    image: madops-verifier:selfhost
     restart: unless-stopped
 
   caddy:
@@ -355,7 +327,6 @@ networks:
 
 volumes:
   postgres:
-  meilisearch:
   media:
   caddy-data:
   caddy-config:

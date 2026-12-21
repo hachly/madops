@@ -12,3 +12,4 @@ export interface CheckTestOptions {
 }
 
 export declare function testOptions(packageDir?: string): CheckTestOptions;
+export declare function writeServerFixture(root: string): void;

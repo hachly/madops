@@ -6,7 +6,7 @@ import { Button, Input, Notice } from '@mados/ui';
 import { useContext, useState } from 'react';
 import { useToolQuery } from '../../../api/api-context.tsx';
 import { useApp } from '../../../app-context.tsx';
-import { useCurrency } from '../../../ai/routines/parts.tsx';
+import { useCurrency } from '../../../money/common.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
 import { useKindConfigs } from '../../../records/page/links.tsx';
 import { MoneyInput } from '../../../shared/money-input.tsx';
@@ -34,14 +34,13 @@ function OpportunityChoice({ stepId, value, definition, onChange, readOnly }: { 
         value={value}
         items={items}
         readOnly={readOnly}
-        hint={t('automation.panel.presets.whichOpportunityHint')}
         onChange={(recordId) => onChange(recordId ?? '')}
       />
       {needsFind ? (
         <Notice
           tone="warning"
           title={t('automation.panel.presets.needsFind')}
-          description={t(finds.length > 0 ? 'automation.panel.presets.chooseFound' : 'automation.panel.presets.addFindWhy')}
+          {...(finds.length > 0 ? { description: t('automation.panel.presets.chooseFound') } : {})}
           data-testid="needs-find-opportunity"
           {...(finds.length === 0 && here && !readOnly
             ? {
@@ -74,9 +73,7 @@ export function OpportunityOwnerForm({ step, definition, set, readOnly }: FormPr
   return (
     <>
       <OpportunityChoice stepId={step.id} value={str(input['recordId'])} definition={definition} readOnly={readOnly} onChange={(recordId) => write({ recordId })} />
-      {clears ? (
-        <p className="text-caption text-text-muted">{t('automation.panel.presets.ownerClears')}</p>
-      ) : (
+      {clears ? null : (
         <Field label={t('automation.panel.presets.owner')}>
           {(id) => <PersonPicker id={id} label={t('automation.panel.presets.owner')} value={str(input['ownerId']) || null} disabled={readOnly} onChange={(ownerId) => write({ ownerId: ownerId ?? '' })} />}
         </Field>
@@ -109,7 +106,6 @@ export function OpportunityUpdateForm({ step, definition, set, readOnly }: FormP
       <TextField
         label={t('automation.panel.presets.opportunityName')}
         value={str(input['name'])}
-        hint={t('automation.panel.presets.opportunityUpdateHint')}
         readOnly={readOnly}
         onChange={(name, soon) => set({ input: name === '' ? omit(input, 'name') : { ...input, name } }, soon)}
       />
@@ -195,16 +191,13 @@ export function CertificateForm({ step, set, readOnly }: FormProps) {
   const input = obj(step['input']);
   const templates = useToolQuery('memberships.certificates.templates.list', {}).data?.templates ?? [];
   return (
-    <>
-      <Named
-        label={t('automation.panel.presets.certificate')}
-        value={str(input['templateId'])}
-        items={templates.map((tpl) => ({ id: tpl.id, name: tpl.name || tpl.title }))}
-        readOnly={readOnly}
-        onChange={(templateId) => set({ input: { ...input, templateId: templateId ?? '' } }, false)}
-      />
-      <p className="text-caption text-text-muted">{t('automation.panel.presets.certificateHint')}</p>
-    </>
+    <Named
+      label={t('automation.panel.presets.certificate')}
+      value={str(input['templateId'])}
+      items={templates.map((tpl) => ({ id: tpl.id, name: tpl.name || tpl.title }))}
+      readOnly={readOnly}
+      onChange={(templateId) => set({ input: { ...input, templateId: templateId ?? '' } }, false)}
+    />
   );
 }
 
@@ -257,7 +250,6 @@ export function LinkRecordsForm({ step, definition, set, readOnly }: FormProps) 
           value={toId}
           items={finders.map((s) => ({ id: foundBy(s.id), name: s.name || t(kindWords(s)) }))}
           readOnly={readOnly}
-          hint={t('automation.panel.presets.foundRecordHint')}
           onChange={(id) => write({ toId: id ?? '' })}
         />
       ) : (
@@ -319,7 +311,6 @@ export function MergeContactsForm({ step, definition, set, readOnly }: FormProps
           value={other}
           items={finders.map((s) => ({ id: foundBy(s.id), name: s.name || t(kindWords(s)) }))}
           readOnly={readOnly}
-          hint={t('automation.panel.presets.mergeFoundHint')}
           onChange={(id) => write(keeps, id ?? '')}
         />
       ) : config ? (
@@ -360,7 +351,7 @@ export function AdConversionForm({ step, set, readOnly }: FormProps) {
           set({ input: { ...input, adAccountId: adAccountId ?? '', ...(input['valueMicros'] !== undefined && next ? { currency: next.currency } : {}) } }, false);
         }}
       />
-      <TextField label={t('automation.panel.presets.conversionName')} value={str(input['name'])} merge={false} hint={t('automation.panel.presets.conversionNameHint')} readOnly={readOnly} onChange={(name, soon) => set({ input: { ...input, name } }, soon)} />
+      <TextField label={t('automation.panel.presets.conversionName')} value={str(input['name'])} merge={false} placeholder={t('automation.panel.presets.conversionNameHint')} readOnly={readOnly} onChange={(name, soon) => set({ input: { ...input, name } }, soon)} />
       <Field label={t('automation.panel.presets.conversionValue')}>
         {(id) => (
           <MoneyInput
@@ -373,7 +364,6 @@ export function AdConversionForm({ step, set, readOnly }: FormProps) {
           />
         )}
       </Field>
-      <p className="text-caption text-text-muted">{t('automation.panel.presets.conversionHint')}</p>
     </>
   );
 }
@@ -410,7 +400,7 @@ export function CustomValueForm({ step, set, readOnly }: FormProps) {
   return (
     <>
       <Named label={t('automation.panel.presets.customValue')} value={str(input['id'])} items={values} readOnly={readOnly} onChange={(id) => set({ input: { ...input, id: id ?? '' } }, false)} />
-      <TextField label={t('automation.panel.presets.newValue')} value={str(input['value'])} hint={t('automation.panel.presets.newValueHint')} readOnly={readOnly} onChange={(value, soon) => set({ input: { ...input, value } }, soon)} />
+      <TextField label={t('automation.panel.presets.newValue')} value={str(input['value'])} readOnly={readOnly} onChange={(value, soon) => set({ input: { ...input, value } }, soon)} />
     </>
   );
 }
@@ -428,6 +418,7 @@ export function PointsForm({ step, set, readOnly }: FormProps) {
 }
 
 const SCORE_ACTIONS = ['add', 'subtract', 'set'] as const;
+const SCORE_WORDS = { add: 'automation.panel.engagementScore.add', subtract: 'automation.panel.engagementScore.subtract', set: 'automation.panel.engagementScore.set' } as const satisfies Record<(typeof SCORE_ACTIONS)[number], MessageKey>;
 type ScoreAction = (typeof SCORE_ACTIONS)[number];
 
 export function EngagementScoreForm({ step, set, readOnly }: FormProps) {
@@ -441,14 +432,13 @@ export function EngagementScoreForm({ step, set, readOnly }: FormProps) {
         value={action}
         options={SCORE_ACTIONS}
         disabled={readOnly}
-        words={(v) => t(`automation.panel.engagementScore.${v}` as MessageKey)}
+        words={(v) => t(SCORE_WORDS[v])}
         onChange={(v) => set({ input: { ...input, action: v } }, false)}
       />
       <NumberField
         label={t(action === 'set' ? 'automation.panel.engagementScore.score' : 'automation.panel.engagementScore.points')}
         value={num(input['points'])}
         {...(action === 'set' ? {} : { min: 0 })}
-        hint={t('automation.panel.engagementScore.hint')}
         readOnly={readOnly}
         onChange={(points) => set({ input: { ...input, points: points ?? 0 } })}
       />
@@ -457,6 +447,7 @@ export function EngagementScoreForm({ step, set, readOnly }: FormProps) {
 }
 
 const AI_REPLIES = ['off', 'on'] as const;
+const AI_REPLIES_WORDS = { off: 'automation.panel.aiReplies.off', on: 'automation.panel.aiReplies.on' } as const satisfies Record<(typeof AI_REPLIES)[number], MessageKey>;
 
 export function AiRepliesForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
@@ -468,10 +459,9 @@ export function AiRepliesForm({ step, set, readOnly }: FormProps) {
         value={input['on'] === true ? 'on' : 'off'}
         options={AI_REPLIES}
         disabled={readOnly}
-        words={(v) => t(`automation.panel.aiReplies.${v}` as MessageKey)}
+        words={(v) => t(AI_REPLIES_WORDS[v])}
         onChange={(v) => set({ input: { ...input, on: v === 'on' } }, false)}
       />
-      <p className="text-caption text-text-muted">{t('automation.panel.aiReplies.hint')}</p>
     </>
   );
 }
@@ -489,7 +479,6 @@ export function CommentForm({ step, set, readOnly }: FormProps) {
         disabled={readOnly}
         onChange={(mentionIds) => set({ input: mentionIds.length === 0 ? unmentioned : { ...unmentioned, mentionIds } }, false)}
       />
-      <p className="text-caption text-text-muted">{t('automation.panel.comment.hint')}</p>
     </>
   );
 }
@@ -509,7 +498,6 @@ export function DocumentForm({ step, set, readOnly }: FormProps) {
         readOnly={readOnly}
         onChange={(templateId) => set({ input: { ...input, templateId: templateId ?? '' } }, false)}
       />
-      <p className="text-caption text-text-muted">{t('automation.panel.document.hint')}</p>
     </>
   );
 }
@@ -533,7 +521,7 @@ export function DocumentSendForm({ step, set, readOnly }: FormProps) {
       <TextField
         label={t('automation.panel.document.message')}
         value={str(input['message'])}
-        hint={t('automation.panel.document.messageHint')}
+        {...(by === 'email' ? {} : { hint: t('automation.panel.document.messageHint') })}
         readOnly={readOnly}
         onChange={(message, soon) => set({ input: message === '' ? noteless : { ...noteless, message } }, soon)}
       />

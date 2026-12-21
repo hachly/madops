@@ -226,13 +226,12 @@ function Thread({ chatId, onLeft }: { chatId: string; onLeft: () => void }) {
       </div>
       {settings ? <ChatSettings chat={read.data.chat} onClose={() => setSettings(false)} onLeft={onLeft} /> : null}
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-        {read.data.messages.length === 0 ? <p className="text-small text-text-secondary">{t('messaging.teamChat.firstMessage')}</p> : null}
         {read.data.messages.map((m) => {
           const mine = m.authorId === api.session.userId;
           return (
             <div key={m.id} className={cn('flex max-w-prose flex-col gap-0.5', mine ? 'self-end items-end' : 'self-start items-start')} data-testid="chat-message">
               <span className="flex gap-2 text-caption text-text-muted">
-                <PersonName userId={m.authorId} />
+                {mine ? null : <PersonName userId={m.authorId} />}
                 <span>{format.dateTime(new Date(m.at))}</span>
               </span>
               {m.body ? <div className={cn('whitespace-pre-wrap rounded-lg px-3 py-2 text-message', mine ? 'bg-bubble-out text-bubble-out-text' : 'border border-border bg-surface text-text shadow-xs')}>{m.body}</div> : null}
@@ -343,7 +342,7 @@ function InternalChat({ subAccountId }: { subAccountId: string }) {
           ))}
         </div>
         <div className="flex min-w-0 flex-1 flex-col">
-          {chatId ? <Thread key={chatId} chatId={chatId} onLeft={() => void navigate({ to: '/s/$subAccountId/conversations/internal-chat', params: { subAccountId }, search: {} })} /> : <EmptyState icon={MessagesSquare} title={t('messaging.teamChat.pickOne')} description={t('messaging.teamChat.pickOneDescription')} />}
+          {chatId ? <Thread key={chatId} chatId={chatId} onLeft={() => void navigate({ to: '/s/$subAccountId/conversations/internal-chat', params: { subAccountId }, search: {} })} /> : <EmptyState icon={MessagesSquare} title={t('messaging.teamChat.pickOne')} />}
         </div>
       </Card>
       {adding ? (

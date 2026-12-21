@@ -34,11 +34,13 @@ export class RetryableAbort extends Error {
 
 export class Tx {
   readonly client: Client;
+  readonly pool: Pool | undefined;
   private last: { rank: number; key: string } | null = null;
   private readonly held = new Set<string>();
 
-  constructor(client: Client) {
+  constructor(client: Client, pool?: Pool) {
     this.client = client;
+    this.pool = pool;
   }
 
   async q<T extends Row = Row>(text: string, values: unknown[] = []): Promise<T[]> {
@@ -88,7 +90,7 @@ export async function withTx<T>(pool: Pool, fn: (tx: Tx) => Promise<T>, o: TxOpt
     o.onAttempt?.(attempt);
     const client = await pool.connect();
     guard(client);
-    const tx = new Tx(client);
+    const tx = new Tx(client, pool);
     try {
       await client.query('BEGIN');
       await client.query(`SET LOCAL lock_timeout = '${LOCK_TIMEOUT}'`);
@@ -134,7 +136,7 @@ export function poolOn(client: pg.ClientBase): Pool {
     return client.query(text as string, values as unknown[] | undefined);
   };
   const connection = { query: run, release: () => undefined, on: () => connection };
-  return { query: run, connect: () => Promise.resolve(connection) } as unknown as Pool;
+  return { walletSavepoints: true, query: run, connect: () => Promise.resolve(connection) } as unknown as Pool;
 }
 
 export function makePool(connectionString: string, max = 10): Pool {

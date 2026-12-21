@@ -3,17 +3,19 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { createTenantDatabase } from '@mados/db';
-import type { SendProvider } from '@mados/engine';
-import { REVIEW_LINK_PATHS, SOCIAL_SEND_SEAM, accountReferences, createMarketing, referenceHolders, liveSocial, receiveMetaLead, relaySocialNetwork, relaySocialSend, socialNetworkName, socialSeam, webFeeds, type SocialNetwork, type SocialSignIn } from '@mados/marketing';
-import { createSignIn, META_WEBHOOK_PATH, metaWebhookRoute } from '@mados/networks';
+import type { LookupResult, SendProvider, SendResult } from '@mados/engine';
+import { SOCIAL_SEND_SEAM, accountReferences, referenceHolders, liveSocial, relaySocialNetwork, relaySocialSend, socialNetworkName, socialSeam, webFeeds, type SocialNetwork, type SocialSignIn } from '@mados/marketing';
+import { createSignIn } from '@mados/networks';
 import { randomBytes } from 'node:crypto';
 import { servedSendProvider } from '@mados/engine';
 import { relaySignIn } from '@mados/relay';
 import type { FakeProviders } from '../fakes.ts';
 import { MEDIA_HOST } from '../fakes-social-apis.ts';
-import type { FakeMarketing } from '../fakes-marketing.ts';
 import { postgresFileStore } from '@mados/records';
-import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { defineHarnessModule, type ObjectMakerContext, type RustSeam } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
+import { bridged } from '../rust-server.ts';
+import type { FakeHttp } from '../fakes-http.ts';
 import { signInConfirmation } from '../seed.ts';
 import pg from 'pg';
 
@@ -122,15 +124,63 @@ function relayedSocial(
   return { networks, send: relaySocialSend(fakes.relay.connector, { handle }) };
 }
 
-function liveReviewSites(live: unknown): ReturnType<FakeMarketing['reviewSites']> {
-  const sites = (live as { reviewSites?: unknown }).reviewSites;
-  return Array.isArray(sites) ? (sites as ReturnType<FakeMarketing['reviewSites']>) : [];
+function factsOf(target: object): Record<string, unknown> {
+  const facts: Record<string, unknown> = {};
+  const methods: string[] = [];
+  for (const [key, value] of Object.entries(target as Record<string, unknown>)) {
+    if (typeof value === 'function') methods.push(key);
+    else if (value !== null && typeof value === 'object' && !Array.isArray(value) && Object.values(value).some((v) => typeof v === 'function')) {
+      for (const [inner, member] of Object.entries(value as Record<string, unknown>)) if (typeof member === 'function') methods.push(`${key}.${inner}`);
+    } else if (value !== undefined) facts[key] = value;
+  }
+  return { ...facts, methods };
 }
+
+function bridgeToRust(rust: RustSeam, groups: Record<string, () => readonly object[]>, http: Record<string, FakeHttp>, rest: { available: () => unknown; options: () => unknown; feeds: (url: string) => Promise<unknown> }): void {
+  const named = (group: unknown, name: unknown): Record<string, unknown> => {
+    const list = groups[String(group)];
+    const found = list?.().find((n) => (n as { name?: unknown }).name === name);
+    if (!found) throw new Error(`the harness has no ${String(group)} named ${String(name)}`);
+    return found as Record<string, unknown>;
+  };
+  rust.bridge('fakes/marketing/networks/list', bridged((group) => (groups[String(group)]?.() ?? []).map(factsOf)));
+  rust.bridge(
+    'fakes/marketing/networks/call',
+    bridged((group, name, method, ...args) => {
+      const target = named(group, name);
+      const [head = '', tail] = String(method).split('.');
+      const owner = (tail === undefined ? target : target[head]) as Record<string, unknown> | undefined;
+      const run = owner?.[tail ?? head];
+      if (typeof run !== 'function') throw new Error(`${String(name)} has no method ${String(method)}`);
+      return (run as (...a: unknown[]) => unknown).apply(owner, args);
+    }),
+  );
+  rust.bridge('fakes/marketing/networks/available', bridged(() => rest.available()));
+  rust.bridge('fakes/marketing/options', bridged(() => rest.options()));
+  rust.bridge('fakes/marketing/feeds/read', bridged((url) => rest.feeds(String(url))));
+  const net = (which: unknown): FakeHttp => {
+    const found = http[String(which)];
+    if (!found) throw new Error(`the harness has no network ${String(which)}`);
+    return found;
+  };
+  rust.bridge('fakes/marketing/http/lookup', bridged((which, host) => net(which).lookup(String(host))));
+  rust.bridge(
+    'fakes/marketing/http/send',
+    bridged(async (which, address, asked) => {
+      const a = asked as { url: string; method: string; headers: [string, string][]; body: string | null };
+      const request = new Request(a.url, { method: a.method, headers: a.headers, ...(a.body === null ? {} : { body: Buffer.from(a.body, 'base64') }) });
+      const response = await net(which).send(String(address), request);
+      const body = Buffer.from(await response.arrayBuffer()).toString('base64');
+      return { status: response.status, statusText: response.statusText, headers: [...response.headers], body };
+    }),
+  );
+}
+
 
 export default defineHarnessModule({
   name: 'marketing',
   after: ['records'],
-  compose({ db, fakes, now, onError, pools, records, linkKey, options, runtime }) {
+  compose({ db, fakes, now, onError, pools, records, linkKey, options, rust }) {
     if (!records) throw new Error('Marketing composes after Records, whose file store and links video testimonials use');
     const sidePool = new pg.Pool({ ...(pools.app.options.connectionString === undefined ? {} : { connectionString: pools.app.options.connectionString }), max: 2 });
     sidePool.on('error', () => undefined);
@@ -145,23 +195,13 @@ export default defineHarnessModule({
       onError: (error: unknown) => onError('marketing.social', error),
     };
     const { app } = fakes.metaAds.graph;
-    const { ads: metaAds } = liveSocial({
-      ...signInOptions,
-      apps: {},
-      adApps: { meta: { clientId: app.appId, clientSecret: app.appSecret } },
-      network: fakes.metaAds.http,
-    });
-    const metaHooks = metaWebhookRoute({
-      verifyToken: 'test-verify-token',
-      leads: { secrets: [app.appSecret], receive: (notice) => receiveMetaLead(pools.migrator, runtime(), notice) },
-      onError: (error) => onError('meta.webhook', error),
-    });
+    const verifiedMedia = [`https://${MEDIA_HOST}`];
     const live = liveSocial({
       ...signInOptions,
       apps: fakes.socialApis.apps,
       ...(options.googleAds !== false ? { adApps: { google: fakes.socialApis.apps.googleAds } } : {}),
       network: fakes.http,
-      verifiedMedia: [`https://${MEDIA_HOST}`],
+      verifiedMedia,
       files: postgresFileStore(pools.migrator),
       links: records.links,
     });
@@ -171,6 +211,10 @@ export default defineHarnessModule({
       : null;
     const fakeNetworks = relayed?.networks ?? fakes.marketing.socialNetworks();
     const fakeSend = relayed?.send ?? fakes.marketing.socialProvider;
+    const liveSend: SendProvider = {
+      send: (request, { timeoutMs, mayWrite }) => rust.server().hook('marketing', 'social-send', { request, timeoutMs, mayWrite: mayWrite() }) as Promise<SendResult>,
+      lookup: (ref) => rust.server().hook('marketing', 'social-lookup', ref) as Promise<LookupResult>,
+    };
     const social: SendProvider = {
       ...(live.provider.timeoutMs === undefined ? {} : { timeoutMs: live.provider.timeoutMs }),
       send(request, sendOptions) {
@@ -179,29 +223,40 @@ export default defineHarnessModule({
           network = (JSON.parse(request.body) as { network?: unknown }).network;
         } catch {
         }
-        return typeof network === 'string' && liveNames.has(network) ? live.provider.send(request, sendOptions) : fakeSend.send(request, sendOptions);
+        return typeof network === 'string' && liveNames.has(network) ? liveSend.send(request, sendOptions) : fakeSend.send(request, sendOptions);
       },
       async lookup(ref) {
-        const found = await live.provider.lookup(ref);
+        const found = await liveSend.lookup(ref);
         return found === false ? fakeSend.lookup(ref) : found;
       },
     };
     const audienceTags = new Map<string, string>();
-    const marketing = createMarketing({
-      leadWebhook: { hookBase: 'https://hooks.mados.test', db, runtime },
-      networks: {
-        reviewSites: options.reviewSites === 'none' ? [] : [...fakes.marketing.reviewSites(), ...(options.reviewSites === 'google' ? liveReviewSites(live) : [])],
-        social: [...fakeNetworks, ...live.networks],
-        socialAvailability: { on: () => fakes.marketing.available.names, known: live.known },
-        feeds: webFeeds(fakes.http),
-        listings: fakes.marketing.listings.port,
-        ads: [...fakes.marketing.adNetworks(), ...live.ads, ...metaAds],
+    const feeds = webFeeds(fakes.http);
+    const confirm = signInOptions.signInConfirmation;
+    rust.bridge('fakes/marketing/confirmation', (ask) => confirm(ask as Parameters<typeof confirm>[0]));
+    bridgeToRust(
+      rust,
+      {
+        reviewSites: () => (options.reviewSites === 'none' ? [] : fakes.marketing.reviewSites()),
+        social: () => fakeNetworks,
+        ads: () => fakes.marketing.adNetworks(),
+        listings: () => [fakes.marketing.listings.port],
       },
-      files: postgresFileStore(pools.migrator),
-      links: records.links,
-      now,
-      reviewLinks: { reader: pools.migrator, runtime },
-    });
+      { http: fakes.http, 'meta-http': fakes.metaAds.http },
+      {
+        available: () => fakes.marketing.available.names,
+        options: () => ({
+          apps: fakes.socialApis.apps,
+          hookBase: signInOptions.hookBase,
+          verifiedMedia,
+          reviewSites: options.reviewSites ?? null,
+          googleAds: options.googleAds !== false,
+          relaySocial: options.relay?.social === true,
+          metaAds: { appId: app.appId, appSecret: app.appSecret },
+        }),
+        feeds: (url) => feeds.read(url),
+      },
+    );
     const siteReview = async (call: (tool: string, input: unknown) => Promise<Record<string, unknown>>, site: 'fake-reviews' | 'fake-profile'): Promise<string> => {
       const connected = (await call('review-sources.connect', { site, code: 'review-code' }))['source'] as { id?: string } | undefined;
       const listed = (await call('reviews.list', { site }))['reviews'] as { id: string; sourceId?: string; report?: { status?: string } | null }[] | undefined;
@@ -210,9 +265,7 @@ export default defineHarnessModule({
       return review.id;
     };
     return {
-      tools: marketing.tools,
-      undoTargets: marketing.undoTargets,
-      fileOwners: marketing.fileOwners,
+      tools: moduleTools('marketing'),
       exampleFills: {
         'reviews.report': async ({ call }) => ({ id: await siteReview(call, 'fake-reviews') }),
         'ad-leads.webhook.prepare': async ({ call }) => {
@@ -226,12 +279,6 @@ export default defineHarnessModule({
       },
       close: () => sidePool.end(),
       sendProviders: { social },
-      routes: [
-        marketing.leadWebhook,
-        { method: 'POST', path: META_WEBHOOK_PATH, fetch: (request) => metaHooks.fetch(request) },
-        { path: '/social/callback/:network', fetch: (request: Request) => live.callback(request) },
-        ...REVIEW_LINK_PATHS.map((path) => ({ path, fetch: (request: Request) => marketing.reviewLinks.fetch(request) })),
-      ],
       makers: {
         'reviews.report:report': async ({ call }) => {
           const id = await siteReview(call, 'fake-profile');

@@ -84,12 +84,12 @@ function UserHours({ userId }: { userId: string }) {
             <span className="text-body-medium text-text">{t('calendars.hours.zone')}</span>
             <ZonePicker id="my-hours-zone" value={hours.timeZone} onChange={(timeZone) => setDraft({ ...hours, timeZone })} label={t('calendars.hours.zone')} testId="my-hours-zone" />
           </div>
-          <WeeklyWindows hours={hours} onChange={setDraft} idPrefix="my-day" />
+          <WeeklyWindows hours={hours} onChange={setDraft} schedule={name} idPrefix="my-day" />
         </SettingsCardBody>
       </SettingsCard>
       <SettingsCard title={t('calendars.availability.overrides')} footer={footer}>
         <SettingsCardBody className="sm:grid-cols-1">
-          <DateOverrides hours={hours} onChange={setDraft} idPrefix="my-date" />
+          <DateOverrides hours={hours} onChange={setDraft} schedule={name} idPrefix="my-date" />
         </SettingsCardBody>
       </SettingsCard>
     </div>

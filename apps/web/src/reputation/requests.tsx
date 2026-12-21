@@ -9,7 +9,7 @@ import { useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
-import { ReadState } from '../money/common.tsx';
+import { ContactLabel, ReadState } from '../money/common.tsx';
 import { AskDialog } from './ask-dialog.tsx';
 import { PageTitle, SoftButton, TabLink, TabPage } from './parts.tsx';
 import { REQUEST_STATUSES, type ReputationSearch } from './search.ts';
@@ -107,7 +107,6 @@ function RequestList({ search, onAsk }: { search: ReputationSearch; onAsk: () =>
       empty={(d) => d.requests.length === 0}
       icon={Inbox}
       emptyTitle={filtered ? t('reputation.requests.noneMatch') : t('reputation.requests.empty')}
-      emptyDescription={filtered ? t('reputation.requests.noneMatchDescription') : t('reputation.requests.emptyDescription')}
       {...(filtered
         ? {}
         : {
@@ -138,7 +137,7 @@ function RequestList({ search, onAsk }: { search: ReputationSearch; onAsk: () =>
                 <TableRow key={r.id} data-testid="request-row">
                   <TableCell>
                     <span className="flex min-w-0 flex-col">
-                      <span className="truncate text-body-medium text-text">{r.contact?.name ?? t('money.contactHidden')}</span>
+                      <span className="truncate text-body-medium text-text">{r.contact ? (r.contact.name ?? r.contact.email ?? r.contact.phone ?? t('shared.record.unnamed')) : <ContactLabel id={r.contactId} row={undefined} loading={false} />}</span>
                       {r.contact?.email || r.contact?.phone ? <span className="truncate text-small text-text-muted">{r.contact.email ?? r.contact.phone}</span> : null}
                     </span>
                   </TableCell>

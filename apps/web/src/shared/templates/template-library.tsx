@@ -32,7 +32,7 @@ export interface TemplateBrowserProps {
   previewDevices?: readonly PreviewDevice[] | undefined;
   testPrefix?: string | undefined;
   toolbar?: ReactNode;
-  empty?: { title: string; description: string } | undefined;
+  empty?: { title: string; description?: string } | undefined;
   emptyAction?: ReactNode;
 }
 
@@ -132,7 +132,7 @@ function TypeBrowser({ type, category, also, sources, categorise, art, subAccoun
     const said = t(key);
     return said === key ? name.replace(/-/g, ' ') : said;
   };
-  const say = (key: 'all' | 'search' | 'noMatch' | 'emptyLine', fallback: MessageKey) => t(kind.words?.[key] ?? fallback);
+  const say = (key: 'all' | 'search' | 'noMatch', fallback: MessageKey) => t(kind.words?.[key] ?? fallback);
   const emptyTitle = kind.words?.empty ? t(kind.words.empty) : t('templates.empty', { type: t(typeNoun(type)) });
   const categoryCounts = useMemo(() => {
     if (extras?.categories) return extras.categories;
@@ -289,12 +289,12 @@ function TypeBrowser({ type, category, also, sources, categorise, art, subAccoun
           <EmptyState
             icon={kind.icon}
             title={empty?.title ?? emptyTitle}
-            description={empty?.description ?? say('emptyLine', 'templates.emptyLine')}
+            description={empty?.description}
             action={emptyAction}
             data-testid={`${p}s-empty`}
           />
         ) : shown.length === 0 ? (
-          <EmptyState icon={Search} title={say('noMatch', 'templates.noMatch')} description={t('templates.noMatchLine')} data-testid={`${p}s-no-match`} />
+          <EmptyState icon={Search} title={say('noMatch', 'templates.noMatch')} data-testid={`${p}s-no-match`} />
         ) : layout === 'grid' ? (
           <ul className="grid grid-cols-1 gap-4 @md:grid-cols-2 @2xl:grid-cols-3 @5xl:grid-cols-4" data-testid={`${p}s-grid`}>
             {shown.map((card) => (

@@ -190,6 +190,8 @@ export default {
     expect.equal(sent.invoice.status, 'sent', 'the invoice is sent');
     const mail = emailsTo(h, ident(h, 'ada@example.com')).slice(before).at(-1);
     expect.ok(mail && `${mail.text ?? ''}${mail.html ?? ''}`.includes(tokenOf(inv.payUrl)), 'the captured email to ada@example.com has the payment link');
+    const pdf = (mail?.attachments ?? []).find((a) => a.contentType === 'application/pdf');
+    expect.ok(pdf !== undefined && Buffer.from(pdf.contentBase64, 'base64').subarray(0, 5).toString('latin1') === '%PDF-', `and the PDF: ${JSON.stringify((mail?.attachments ?? []).map((a) => a.fileName))}`);
     await loggedBy(h, expect, inv.id, ACME_USER, 'the send');
   },
   'payments.invoice.send.ac2': async ({ h, expect }) => {

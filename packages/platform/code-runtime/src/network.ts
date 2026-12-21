@@ -8,8 +8,6 @@ import { Readable } from 'node:stream';
 import { isPublicAddress } from '@mados/shared/network';
 import ipaddr from 'ipaddr.js';
 
-export { isPublicAddress };
-
 export interface Network {
   lookup(host: string): Promise<string[]>;
   send(address: string, request: Request): Promise<Response>;
@@ -17,23 +15,6 @@ export interface Network {
 
 export class Refused extends Error {
   override readonly name = 'Refused';
-}
-
-export const NO_NETWORK: Network = {
-  lookup: () => Promise.reject(new Refused('Refused: this code reaches no network.')),
-  send: () => Promise.reject(new Refused('Refused: this code reaches no network.')),
-};
-
-export function normalHost(host: string): string | null {
-  const trimmed = host.trim().toLowerCase();
-  if (trimmed === '') return null;
-  const written = trimmed.includes(':') && !trimmed.startsWith('[') ? `[${trimmed}]` : trimmed;
-  try {
-    const url = new URL(`https://${written}/`);
-    return url.username || url.password || url.port ? null : url.hostname;
-  } catch {
-    return null;
-  }
 }
 
 const bare = (host: string): string => host.replace(/^\[(.*)\]$/, '$1');

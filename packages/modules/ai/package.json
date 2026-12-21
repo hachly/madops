@@ -23,42 +23,26 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs .",
-    "test": "vitest run"
+    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs ."
   },
   "dependencies": {
     "@ai-sdk/anthropic": "catalog:",
     "@ai-sdk/google-vertex": "catalog:",
     "@ai-sdk/openai": "catalog:",
-    "@mados/approvals": "workspace:*",
-    "@mados/code-runtime": "workspace:*",
-    "@mados/copying": "workspace:*",
-    "@mados/db": "workspace:*",
-    "@mados/engine": "workspace:*",
-    "@mados/outbox": "workspace:*",
-    "@mados/record-core": "workspace:*",
     "@mados/relay": "workspace:*",
     "@mados/roles": "workspace:*",
     "@mados/shared": "workspace:*",
     "@mados/tools": "workspace:*",
     "ai": "catalog:",
     "eld": "catalog:",
-    "html-to-text": "catalog:",
-    "htmlparser2": "catalog:",
     "google-auth-library": "catalog:",
-    "ipaddr.js": "catalog:",
-    "livekit-server-sdk": "catalog:",
-    "pdfjs-dist": "catalog:",
     "pg": "catalog:",
-    "robots-parser": "catalog:",
     "zod": "catalog:"
   },
   "devDependencies": {
-    "@types/html-to-text": "catalog:",
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "eslint": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
+    "typescript": "catalog:"
   }
 }

@@ -64,9 +64,3 @@ export function vertexGroundedSearch(options: Pick<GoogleVertexProviderSettings,
     },
   };
 }
-
-export function groundedAnswerId(call: { tool: string; ok: boolean; result?: unknown } | undefined): string | undefined {
-  if (call?.tool !== 'ai.web.search' || !call.ok || !call.result || typeof call.result !== 'object') return undefined;
-  const id = 'groundedAnswerId' in call.result ? call.result.groundedAnswerId : undefined;
-  return typeof id === 'string' && z.uuid().safeParse(id).success ? id : undefined;
-}

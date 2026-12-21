@@ -382,7 +382,7 @@ describe('the zone pickers', () => {
         },
         trigger: '#cal-zone',
       },
-      { name: 'Contact', path: (b) => b.path('Acme', `contacts/${contactId}`), trigger: '#contact-time-zone' },
+      { name: 'Contact', path: (b) => b.path('Acme', `contacts/${contactId}`), trigger: '#contact-time-zone[role="combobox"]' },
       { name: 'Company regional', path: () => '/agency/settings/company', agency: true, trigger: '[data-testid="company-general.time-zone"]' },
       { name: "The Sub-account's page", path: () => `/agency/clients/${acmeId()}`, agency: true, trigger: '#detail-zone' },
       {
@@ -429,7 +429,7 @@ describe('the zone pickers', () => {
             },
             trigger: '#cal-zone',
           },
-          { name: 'Contact', path: (b) => b.path('Acme', `contacts/${contactId}`), trigger: '#contact-time-zone' },
+          { name: 'Contact', path: (b) => b.path('Acme', `contacts/${contactId}`), trigger: '#contact-time-zone[role="combobox"]' },
         ]);
       });
       const expected = { today: [...TODAY], old: ['Asia/Calcutta'], twice: [], whole: true, shows: 'Asia/Calcutta', dark: theme === 'dark' };

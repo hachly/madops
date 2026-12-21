@@ -2,16 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createRoute, lazyRouteComponent, notFound, redirect, useParams, useSearch } from '@tanstack/react-router';
+import { createRoute, lazyRouteComponent, notFound, redirect, useParams } from '@tanstack/react-router';
 import { createRouter, parseSearchWith, stringifySearchWith } from '@tanstack/react-router';
 import * as account from './account/routes.tsx';
 import * as ai from './ai/routes.tsx';
-import { AuthRequestSignIn } from './account/sign-in/auth-request.tsx';
-import { SignInCallback } from './account/sign-in/callback.tsx';
-import { SignBack } from './account/sign-in/sign-back.tsx';
-import { InvitationAccept } from './account/sign-in/invitation.tsx';
-import { PasswordResetOpen, PasswordResetRequest } from './account/sign-in/password-reset.tsx';
-import { EmailConfirmOpen } from './account/sign-in/email-confirm.tsx';
 import { readSignInInfo } from './api/oidc.ts';
 import { readSession } from './api/session.ts';
 import { RouteError } from './shell/stale-build.tsx';
@@ -27,7 +21,6 @@ import * as sites from './sites/routes.tsx';
 import { ModulePage } from './pages/module-page.tsx';
 import { isSettingsSection, SettingsPage } from './pages/settings-page.tsx';
 import { ModuleSettingsPage, moduleSettingsSection } from './pages/module-settings-page.tsx';
-import { SignInPage } from './pages/sign-in-page.tsx';
 import { memberRoute, rootRoute, subAccountRoute } from './routes/base.tsx';
 import { landingOf } from './routes/home.ts';
 import { memberRoutes } from './portal/member.tsx';
@@ -62,7 +55,7 @@ const signInRoute = createRoute({
   loader: () => {
     void readSignInInfo();
   },
-  component: SignInPage,
+  component: lazyRouteComponent(() => import('./pages/sign-in-page.tsx'), 'SignInPage'),
 });
 
 const signInExternalRoute = createRoute({
@@ -80,11 +73,7 @@ const signInExternalRoute = createRoute({
       ...(failed === undefined ? {} : { failed }),
     };
   },
-  component: function SignInExternalScreen() {
-    const { authRequest, provider, id, token, failed } = useSearch({ from: '/sign-in/external' });
-    const external = failed !== undefined || id === undefined || token === undefined ? { failed: true as const } : { provider, code: `${id}:${token}` };
-    return <AuthRequestSignIn authRequest={authRequest} external={external} />;
-  },
+  component: lazyRouteComponent(() => import('./account/sign-in/auth-request.tsx'), 'SignInExternalScreen'),
 });
 
 const signBackRoute = createRoute({
@@ -95,13 +84,10 @@ const signBackRoute = createRoute({
     const failed = text(search, 'failed');
     return { provider: text(search, 'provider') ?? '', ...(from === undefined ? {} : { from }), ...(failed === undefined ? {} : { failed }) };
   },
-  component: function SignBackScreen() {
-    const { provider, from, failed } = useSearch({ from: '/sign-in/social' });
-    return <SignBack provider={provider} from={from ?? null} failed={failed !== undefined} />;
-  },
+  component: lazyRouteComponent(() => import('./account/sign-in/sign-back.tsx'), 'SignBackScreen'),
 });
 
-const signInCallbackRoute = createRoute({ getParentRoute: () => rootRoute, path: '/sign-in/callback', component: SignInCallback });
+const signInCallbackRoute = createRoute({ getParentRoute: () => rootRoute, path: '/sign-in/callback', component: lazyRouteComponent(() => import('./account/sign-in/callback.tsx'), 'SignInCallback') });
 
 const passwordResetRoute = createRoute({
   getParentRoute: () => rootRoute,
@@ -110,40 +96,28 @@ const passwordResetRoute = createRoute({
     const email = text(search, 'email');
     return email === undefined ? {} : { email };
   },
-  component: function PasswordResetScreen() {
-    const { email } = useSearch({ from: '/sign-in/reset' });
-    return <PasswordResetRequest {...(email === undefined ? {} : { email })} />;
-  },
+  component: lazyRouteComponent(() => import('./account/sign-in/password-reset.tsx'), 'PasswordResetScreen'),
 });
 
 const invitationOpenRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/auth/invitations/open',
   validateSearch: (search: Record<string, unknown>): { token: string } => ({ token: text(search, 'token') ?? '' }),
-  component: function InvitationOpenScreen() {
-    const { token } = useSearch({ from: '/auth/invitations/open' });
-    return <InvitationAccept token={token} />;
-  },
+  component: lazyRouteComponent(() => import('./account/sign-in/invitation.tsx'), 'InvitationOpenScreen'),
 });
 
 const passwordResetOpenRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/auth/password-reset/open',
   validateSearch: (search: Record<string, unknown>): { token: string } => ({ token: text(search, 'token') ?? '' }),
-  component: function PasswordResetOpenScreen() {
-    const { token } = useSearch({ from: '/auth/password-reset/open' });
-    return <PasswordResetOpen token={token} />;
-  },
+  component: lazyRouteComponent(() => import('./account/sign-in/password-reset.tsx'), 'PasswordResetOpenScreen'),
 });
 
 const emailConfirmRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/auth/email/confirm',
   validateSearch: (search: Record<string, unknown>): { token: string } => ({ token: text(search, 'token') ?? '' }),
-  component: function EmailConfirmScreen() {
-    const { token } = useSearch({ from: '/auth/email/confirm' });
-    return <EmailConfirmOpen token={token} />;
-  },
+  component: lazyRouteComponent(() => import('./account/sign-in/email-confirm.tsx'), 'EmailConfirmScreen'),
 });
 
 function ModuleScreen() {
@@ -219,6 +193,7 @@ const toolLinkRoute = createRoute({
 
 const memberSignInRoute = createRoute({ getParentRoute: () => memberRoute, path: 'sign-in', component: () => null });
 
+const partnerOperatorRoute = createRoute({ getParentRoute: () => rootRoute, path: '/operator/partners', component: lazyRouteComponent(() => import('./partners/program.tsx'), 'PartnerOperatorPage') });
 const operatorRoute = createRoute({ getParentRoute: () => rootRoute, path: '/operator', component: lazyRouteComponent(() => import('./operator/operator-page.tsx'), 'OperatorPage') });
 
 const galleryRoute = createRoute({ getParentRoute: () => rootRoute, path: '/gallery', component: lazyRouteComponent(() => import('@mados/ui/gallery'), 'Gallery') });
@@ -242,6 +217,7 @@ const routeTree = rootRoute.addChildren([
   invitationOpenRoute,
   toolLinkRoute,
   operatorRoute,
+  partnerOperatorRoute,
   subAccountRoute.addChildren([
     subAccountIndexRoute,
     ...account.routes,

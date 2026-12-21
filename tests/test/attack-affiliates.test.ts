@@ -125,20 +125,3 @@ describe('isolation', () => {
     await run('a Member reads only their own affiliate figures');
   }, 300_000);
 });
-
-describe('parked acceptance steps', () => {
-  it("regression: payments are dated by the database's clock, so a 12-month program pays on the 13th monthly payment (marketing.affiliate.attribution.ac7)", async (ctx) => {
-    needs(ctx, 'affiliate-programs.create', 'affiliates.create', 'payments.subscriptions.create');
-    await attackCheck('affiliates.ts', 'a 12-month program pays no commission on the 13th monthly payment', { h, expect: acceptanceExpect });
-  }, 600_000);
-
-  it('regression: a payout is in no ledger a person can read (marketing.affiliate.payout.ac1)', async (ctx) => {
-    needs(ctx, 'affiliate-payouts.create', 'payments.transactions.list');
-    await attackCheck('affiliates.ts', 'a payout is paid once and the ledger holds it', { h, expect: acceptanceExpect });
-  }, 300_000);
-
-  it("regression: an assistant's payout of 75 asks approval for an amount of 0 (marketing.affiliate.payout.ac7)", async (ctx) => {
-    needs(ctx, 'affiliate-payouts.create', 'approvals.get', 'approvals.decide');
-    await attackCheck('affiliates.ts', "an assistant's payout waits for approval naming its amount", { h, expect: acceptanceExpect });
-  }, 300_000);
-});

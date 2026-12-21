@@ -3,11 +3,10 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Combobox, type ComboboxOption } from '@mados/ui';
-import { useEffect, useMemo, useState } from 'react';
+import { useMemo, useState, type ReactNode } from 'react';
 import { useNamedToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
-import { EMPTY_FILTER } from '../records/list/filter-builder.tsx';
-import { buildFilter } from '../records/list/record-list.tsx';
+import { searchFilter, useSearchQuery } from './list-search.ts';
 import type { RecordKindConfig, RecordRow } from '../records/types.ts';
 
 export interface RecordPickerProps {
@@ -21,20 +20,18 @@ export interface RecordPickerProps {
   disabled?: boolean;
   id?: string;
   placeholder?: string;
+  footer?: ReactNode;
 }
 
 const PAGE = 20;
 
-export function RecordPicker({ kind, value, onChange, label, valueLabel, hint, clearable = false, disabled, id, placeholder }: RecordPickerProps) {
+export function RecordPicker({ kind, value, onChange, label, valueLabel, hint, clearable = false, disabled, id, placeholder, footer }: RecordPickerProps) {
   const { t } = useApp();
   const [opened, setOpened] = useState(false);
+  const [picked, setPicked] = useState<ComboboxOption>();
   const [query, setQuery] = useState('');
-  const [debounced, setDebounced] = useState('');
-  useEffect(() => {
-    const timer = setTimeout(() => setDebounced(query), 200);
-    return () => clearTimeout(timer);
-  }, [query]);
-  const filter = buildFilter(kind, EMPTY_FILTER, debounced);
+  const { query: debounced, update } = useSearchQuery();
+  const filter = searchFilter(kind, debounced);
   const found = useNamedToolQuery<Record<string, unknown>>(kind.tools.list, opened ? { ...kind.scope, limit: PAGE, ...(filter ? { filter } : {}) } : null);
   const rows = useMemo(() => {
     const list = found.data?.[kind.rowsKey];
@@ -51,15 +48,24 @@ export function RecordPicker({ kind, value, onChange, label, valueLabel, hint, c
   const listed = options.find((o) => o.id === value)?.label;
   const own = useNamedToolQuery<RecordRow>(kind.tools.get, value !== null && listed === undefined && valueLabel === undefined ? { id: value } : null);
   const ownName = own.data ? kind.name(own.data) || t('shared.record.unnamed') : undefined;
-  const chosen = listed ?? valueLabel ?? ownName;
+  const retainPick = own.loading || own.error?.code === 'network' || own.error?.code === 'internal';
+  const chosen = listed ?? valueLabel ?? ownName ?? (retainPick && picked?.id === value ? picked.label : undefined);
   return (
     <Combobox
       {...(id ? { id } : {})}
       options={options}
+      footer={footer}
       onOpen={() => setOpened(true)}
+      onClose={() => setOpened(false)}
       value={value}
-      onValueChange={(next) => onChange(next, rows.find((r) => r.id === next) ?? null)}
-      onQueryChange={setQuery}
+      onValueChange={(next) => {
+        setPicked(options.find((option) => option.id === next));
+        onChange(next, rows.find((r) => r.id === next) ?? null);
+      }}
+      onQueryChange={(text) => {
+        setQuery(text);
+        update(text);
+      }}
       loading={found.loading || query !== debounced}
       {...(chosen ? { valueLabel: chosen } : {})}
       {...(disabled !== undefined ? { disabled } : {})}

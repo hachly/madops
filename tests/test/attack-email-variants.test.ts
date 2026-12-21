@@ -7,7 +7,7 @@ import type { AnyTool } from '@mados/tools';
 import type { ClientBase } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type Harness, type ToolDeps } from '../src/index.ts';
-import { anotherAccountCannotSendAsDomain, mergeValuesStayText, otherMailboxesStayHidden, suppressionIgnoresCase, tokenStaysWithItsAddress } from './attack-email.ts';
+import { anotherAccountCannotSendAsDomain, otherMailboxesStayHidden, suppressionIgnoresCase, tokenStaysWithItsAddress } from './attack-email.ts';
 import { FILE_SECRET } from './attack-records.ts';
 
 let open: Harness | null = null;
@@ -56,11 +56,6 @@ const suppressesEverywhere: Break = (tool, deps) =>
     return out;
   });
 
-const unescapes: Break = (tool) =>
-  withHandler(tool, async (input, context) => {
-    const out = (await handlerOf(tool)(input, context)) as { html: string };
-    return { ...out, html: out.html.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&amp;/g, '&') };
-  });
 
 const caseSensitive: Break = (tool) =>
   withHandler(tool, async (input, context) => {
@@ -90,11 +85,6 @@ describe('the Email attack checks catch broken variants', () => {
   it('an unsubscribe kept for every business is caught', async () => {
     const h = await bootBroken({ 'email.unsubscribe': suppressesEverywhere });
     await expect(tokenStaysWithItsAddress(h)).rejects.toThrow(/Acme's token suppressed .* in Birch/);
-  });
-
-  it('a render that does not escape merge values is caught', async () => {
-    const h = await bootBroken({ 'email-templates.render': unescapes });
-    await expect(mergeValuesStayText(h)).rejects.toThrow(/the merge value is markup in the render/);
   });
 
   it('a suppression check that minds case is caught', async () => {

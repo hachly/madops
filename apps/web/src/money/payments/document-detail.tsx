@@ -12,8 +12,8 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useToast } from '../../shell/toasts.tsx';
 import { ContactName, errorOf, useAct } from '../common.tsx';
-import { DOCUMENT_READS } from './documents.tsx';
-import { RoleChip } from './prose-nodes.tsx';
+import { DOCUMENT_READS, useSendDocument } from './documents.tsx';
+import { RoleChip } from './prose-view.tsx';
 import { TONE } from './types.ts';
 import { downloadPdf } from './prose.ts';
 import { CountersignDialog } from './countersign.tsx';
@@ -27,6 +27,7 @@ export function DocumentDetail({ id, onClose }: { id: string | null; onClose: ()
   const api = useApi();
   const act = useAct();
   const copyDocument = useCopyDocument();
+  const { send, picker } = useSendDocument();
   const toast = useToast();
   const doc = useToolQuery('payments.documents.get', id ? { id } : null);
   const [withdrawing, setWithdrawing] = useState(false);
@@ -87,7 +88,7 @@ export function DocumentDetail({ id, onClose }: { id: string | null; onClose: ()
                 <Button
                   size="sm"
                   variant="primary"
-                  onClick={() => void act({ tool: 'payments.documents.send', input: { ids: [d.id], channels: ['email'] }, done: () => t('money.document.sent', { title: d.title }), refresh: DOCUMENT_READS, undoable: false })}
+                  onClick={() => send(d)}
                   data-testid="detail-send"
                 >
                   <Icon icon={Send} size="sm" />
@@ -174,15 +175,11 @@ export function DocumentDetail({ id, onClose }: { id: string | null; onClose: ()
                 ))}
               </ol>
             </section>
-            {d.sha256 ? (
-              <p className="text-caption text-text-muted">
-                {t('money.docDetail.sha')} <Mono className="break-all">{d.sha256}</Mono>
-              </p>
-            ) : null}
           </div>
         )}
         {d ? <WithdrawDialog open={withdrawing} id={d.id} title={d.title} onClose={() => setWithdrawing(false)} /> : null}
         {d && countersigning ? <CountersignDialog doc={d} open onClose={() => setCountersigning(false)} /> : null}
+        {picker}
       </SheetContent>
     </Sheet>
   );

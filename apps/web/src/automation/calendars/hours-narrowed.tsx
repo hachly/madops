@@ -9,7 +9,7 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useSettingsChange } from '../../settings/access.tsx';
 import { usePeople } from '../../shared/people.tsx';
-import { today } from './booking-parts.tsx';
+import { today } from './initial-range.ts';
 import { WeeklyWindows } from './hours-editor.tsx';
 import { REFRESH, officeHours } from './parts.tsx';
 import { WEEKDAYS, type BusinessHours, type Weekday } from './types.ts';
@@ -89,7 +89,7 @@ function UserHoursNarrowing({ userId, name, hours }: { userId: string; name: str
       {editing !== null ? (
         <div className="flex flex-col gap-2 border-y border-border py-3" data-testid="user-hours">
           <span className="text-caption text-text-muted">{t('calendars.settings.narrowed.editing', { name, zone: zonePlace(editing.timeZone) })}</span>
-          <WeeklyWindows hours={editing} onChange={setEditing} idPrefix={`user-${userId}`} />
+          <WeeklyWindows hours={editing} onChange={setEditing} schedule={name} idPrefix={`user-${userId}`} />
           <div className="flex gap-2">
             <Button variant="primary" size="sm" onClick={() => void save(editing)}>
               {t('calendars.settings.narrowed.save', { name })}

@@ -8,6 +8,7 @@ import { ArrowLeft, ChevronLeft, ChevronRight, MoreHorizontal, Trash2, UserX } f
 import { Suspense, useEffect, useState, type ReactNode } from 'react';
 import { useApi, useSession } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
+import { mayShow, useMay } from '../../shared/may.tsx';
 import { recordSideParts } from '../../areas/index.ts';
 import { ContactConversation } from '../../conversations/contact-conversation.tsx';
 import { ContactProfiles } from '../../conversations/social-profile.tsx';
@@ -24,7 +25,7 @@ import { ConversationLinksCard } from './conversation-links.tsx';
 import { DetailsColumn, useRecordEditing, type DetailsColumnProps, type RecordEditing } from './details.tsx';
 import { RelatedCard } from './links.tsx';
 import { RecordRail } from './rail.tsx';
-import { FilesCard } from './side-cards.tsx';
+import { FilesCard } from './files-card.tsx';
 import { Timeline } from './timeline.tsx';
 
 export interface RecordPageSlots {
@@ -120,6 +121,7 @@ function ContactColumns({ editing, subAccountId, details }: {
   const api = useApi();
   const { may, probe } = useContactMay();
   const row = editing.row;
+  const conversations = mayShow(may, 'conversations.list');
   const [section, setSection] = useState<'details' | 'conversation' | 'activity'>('details');
   const sections = [
     { id: 'details', label: t('records.object.details') },
@@ -128,7 +130,7 @@ function ContactColumns({ editing, subAccountId, details }: {
   ] as const;
   const phoneSections = (
     <div role="group" aria-label={t('records.contact.sections')} className="hidden gap-1 border-b border-border max-sm:pointer-coarse:flex">
-      {sections.map(({ id, label }) => (
+      {sections.filter(({ id }) => id !== 'conversation' || conversations).map(({ id, label }) => (
         <button
           key={id}
           type="button"
@@ -145,9 +147,11 @@ function ContactColumns({ editing, subAccountId, details }: {
     <div data-flat className="flex flex-col divide-y divide-border max-sm:pointer-coarse:h-full @5xl:h-full @5xl:flex-row @5xl:divide-x @5xl:divide-y-0 rtl:@5xl:divide-x-reverse">
       {probe}
       {details(row ? contactTabs(t, row, subAccountId, may, () => api.cache.invalidate('contacts.get', 'contacts.list')) : [], { phoneSections, phoneSummaryOnly: section !== 'details' })}
-      <div className={cn('flex h-160 min-w-0 flex-col @5xl:h-auto @5xl:min-h-0 @5xl:flex-1', section === 'conversation' ? 'max-sm:pointer-coarse:min-h-0 max-sm:pointer-coarse:flex-1' : 'max-sm:pointer-coarse:hidden')}>
-        {row ? <ContactConversation contactId={row.id} subAccountId={subAccountId} /> : null}
-      </div>
+      {conversations ? (
+        <div className={cn('flex h-160 min-w-0 flex-col @5xl:h-auto @5xl:min-h-0 @5xl:flex-1', section === 'conversation' ? 'max-sm:pointer-coarse:min-h-0 max-sm:pointer-coarse:flex-1' : 'max-sm:pointer-coarse:hidden')}>
+          {row ? <ContactConversation contactId={row.id} subAccountId={subAccountId} /> : null}
+        </div>
+      ) : null}
       {row ? (
         <RecordRail
           key={row.id}
@@ -155,9 +159,9 @@ function ContactColumns({ editing, subAccountId, details }: {
           initial="activity"
           label={t('records.rail.label')}
           testIdPrefix="contact-tab-"
-          foldable
-          className={cn('@5xl:min-h-0 @5xl:shrink-0', section === 'activity' ? 'max-sm:pointer-coarse:flex-1' : 'max-sm:pointer-coarse:hidden')}
-          panelClassName="@5xl:w-70 @6xl:w-86"
+          foldable={conversations}
+          className={cn('@5xl:min-h-0', conversations ? '@5xl:shrink-0' : '@5xl:flex-1', section === 'activity' ? 'max-sm:pointer-coarse:flex-1' : 'max-sm:pointer-coarse:hidden')}
+          panelClassName={cn(conversations && '@5xl:w-70 @6xl:w-86')}
           railClassName="@6xl:w-13 border-s border-border"
         />
       ) : null}
@@ -172,6 +176,7 @@ export function RecordPage({ kind, subAccountId, recordId, headerExtra, headerAc
   const navigate = useNavigate();
   const editing = useRecordEditing(kind, recordId);
   const { record, row } = editing;
+  const { may, probe } = useMay([kind.tools.delete], { failedIsNone: true });
 
   const { session } = useSession();
   const seenName = row ? kind.name(row) : null;
@@ -187,7 +192,6 @@ export function RecordPage({ kind, subAccountId, recordId, headerExtra, headerAc
         data-testid="record-not-found"
         icon={UserX}
         title={t('records.page.notFound', { record: kindWord(t, kind, 'one') })}
-        description={t('records.page.notFoundDescription')}
         action={
           <Button asChild>
             <Link {...listPath}>{t('records.page.backTo', { records: kindWord(t, kind, 'many') })}</Link>
@@ -236,7 +240,9 @@ export function RecordPage({ kind, subAccountId, recordId, headerExtra, headerAc
     }
   };
 
-  const menu = (
+  const extras = row ? menuItems?.(row) : null;
+  const canDelete = mayShow(may, kind.tools.delete);
+  const menu = row && (extras || canDelete) ? (
     <Menu>
       <MenuTrigger asChild>
         <Button variant="ghost" size="icon-sm" className={kind.kind === 'contact' ? 'pointer-coarse:relative tap-area' : undefined} aria-label={t('records.page.more')} data-testid="record-menu">
@@ -244,14 +250,16 @@ export function RecordPage({ kind, subAccountId, recordId, headerExtra, headerAc
         </Button>
       </MenuTrigger>
       <MenuContent align="end">
-        {row ? menuItems?.(row) : null}
-        <MenuItem className="text-danger" onSelect={() => void remove()} data-testid="record-delete">
-          <Icon icon={Trash2} size="sm" />
-          {t('records.page.delete')}
-        </MenuItem>
+        {extras}
+        {canDelete ? (
+          <MenuItem className="text-danger" onSelect={() => void remove()} data-testid="record-delete">
+            <Icon icon={Trash2} size="sm" />
+            {t('records.page.delete')}
+          </MenuItem>
+        ) : null}
       </MenuContent>
     </Menu>
-  );
+  ) : null;
 
   const contact = kind.kind === contactKind.kind;
   const details = (tabs: ReturnType<typeof contactTabs>, className: string, phone?: PhoneDetails) => (
@@ -278,6 +286,7 @@ export function RecordPage({ kind, subAccountId, recordId, headerExtra, headerAc
 
   return (
     <div className={cn('@container', contact ? 'h-full' : 'flex min-h-full flex-col')} data-testid="record-page">
+      {probe}
       {contact ? (
         <ContactColumns editing={editing} subAccountId={subAccountId} details={(tabs, phone) => details(tabs, cn('@5xl:w-70 @5xl:shrink-0 @6xl:w-80', phone.phoneSummaryOnly ? 'max-sm:pointer-coarse:shrink-0' : 'max-sm:pointer-coarse:flex-1'), phone)} />
       ) : (

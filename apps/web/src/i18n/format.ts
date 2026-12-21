@@ -2,26 +2,21 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { clockOf } from '@mados/shared/local-time';
 import { currencyDisplay } from '@mados/shared/money';
 import { decimalMarkOf } from '@mados/shared/money-text';
-import { displayPhone } from '@mados/shared/phone';
 
 export type HourCycle = 'h12' | 'h23';
 
-export function hourCycleOf(country: string | null | undefined): HourCycle | null {
-  const clock = clockOf(country);
-  return clock === null ? null : clock === '24h' ? 'h23' : 'h12';
-}
-
 export interface FormatOptions {
   locale: string;
+  dateLocale: string;
   timeZone: string;
   hourCycle: HourCycle;
 }
 
 export interface Formatters {
   date: (value: Date) => string;
+  calendarDate: (value: Date) => string;
   month: (value: Date) => string;
   time: (value: Date) => string;
   dateTime: (value: Date) => string;
@@ -29,8 +24,16 @@ export interface Formatters {
   number: (value: number) => string;
   money: (value: number, currency: string) => string;
   micros: (amountMicros: number | bigint, currency: string) => string;
+  unitPrice: (amountMicros: number | bigint, currency: string) => string;
   list: (values: readonly string[]) => string;
-  phone: (value: string) => string;
+}
+
+function shownMicros(format: Intl.NumberFormat, amountMicros: number | bigint): string {
+  const micros = typeof amountMicros === 'bigint' ? amountMicros : BigInt(Math.round(amountMicros));
+  const abs = micros < 0n ? -micros : micros;
+  const unit = 10n ** BigInt(Math.max(0, 6 - (format.resolvedOptions().maximumFractionDigits ?? 2)));
+  if (abs > 0n && abs * 2n < unit) return `${micros < 0n ? '-' : ''}<${format.format(microsToDecimal(unit) as Intl.StringNumericLiteral)}`;
+  return format.format(microsToDecimal(micros) as Intl.StringNumericLiteral);
 }
 
 export function microsToDecimal(amountMicros: number | bigint): string {
@@ -119,25 +122,51 @@ export function fromZonedInput(value: string, timeZone: string): string | null {
   return new Date(at).toISOString();
 }
 
-export function createFormatters({ locale, timeZone, hourCycle }: FormatOptions): Formatters {
-  const date = new Intl.DateTimeFormat(locale, { timeZone, dateStyle: 'medium' });
-  const month = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', month: 'long', year: 'numeric' });
-  const time = new Intl.DateTimeFormat(locale, { timeZone, hour: 'numeric', minute: '2-digit', hourCycle });
-  const dateTime = new Intl.DateTimeFormat(locale, { timeZone, dateStyle: 'medium', timeStyle: 'short', hourCycle });
-  const zoned = new Intl.DateTimeFormat(locale, { timeZone, hour: 'numeric', minute: '2-digit', hourCycle, timeZoneName: 'short' });
-  const number = new Intl.NumberFormat(locale);
-  const list = new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' });
+export function clockOptions(hourCycle: HourCycle) {
+  return { hour: hourCycle === 'h23' ? '2-digit' : 'numeric', minute: '2-digit', hourCycle } as const;
+}
+
+export function createFormatters({ locale, dateLocale, timeZone, hourCycle }: FormatOptions): Formatters {
+  const clock = clockOptions(hourCycle);
+  let date: Intl.DateTimeFormat | undefined;
+  let calendarDate: Intl.DateTimeFormat | undefined;
+  let month: Intl.DateTimeFormat | undefined;
+  let time: Intl.DateTimeFormat | undefined;
+  let dateTime: Intl.DateTimeFormat | undefined;
+  let zoned: Intl.DateTimeFormat | undefined;
+  let number: Intl.NumberFormat | undefined;
+  let list: Intl.ListFormat | undefined;
+  const currencies = new Map<string, Intl.NumberFormat>();
+  const unitPrices = new Map<string, Intl.NumberFormat>();
+  function money(currency: string): Intl.NumberFormat {
+    let format = currencies.get(currency);
+    if (!format) {
+      format = new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: currencyDisplay(locale, currency) });
+      currencies.set(currency, format);
+    }
+    return format;
+  }
+  function unitPrice(currency: string): Intl.NumberFormat {
+    let format = unitPrices.get(currency);
+    if (!format) {
+      const digits = money(currency).resolvedOptions().maximumFractionDigits ?? 2;
+      format = new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: currencyDisplay(locale, currency), minimumFractionDigits: digits, maximumFractionDigits: Math.max(digits, 6) });
+      unitPrices.set(currency, format);
+    }
+    return format;
+  }
   return {
-    list: (values) => list.format(values),
-    phone: (value) => displayPhone(value),
-    date: (v) => date.format(v),
-    month: (v) => month.format(v),
-    time: (v) => time.format(v),
-    dateTime: (v) => dateTime.format(v),
-    zonedTime: (v) => zoned.format(v),
-    number: (v) => number.format(v),
-    money: (v, currency) => new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: currencyDisplay(locale, currency) }).format(v),
-    micros: (v, currency) => new Intl.NumberFormat(locale, { style: 'currency', currency, currencyDisplay: currencyDisplay(locale, currency) }).format(microsToDecimal(v) as Intl.StringNumericLiteral),
+    list: (values) => (list ??= new Intl.ListFormat(locale, { style: 'long', type: 'conjunction' })).format(values),
+    date: (v) => (date ??= new Intl.DateTimeFormat(dateLocale, { timeZone })).format(v),
+    calendarDate: (v) => (calendarDate ??= new Intl.DateTimeFormat(dateLocale, { timeZone: 'UTC' })).format(v),
+    month: (v) => (month ??= new Intl.DateTimeFormat(dateLocale, { timeZone: 'UTC', month: 'long', year: 'numeric' })).format(v),
+    time: (v) => (time ??= new Intl.DateTimeFormat(dateLocale, { timeZone, ...clock })).format(v),
+    dateTime: (v) => (dateTime ??= new Intl.DateTimeFormat(dateLocale, { timeZone, year: 'numeric', month: 'numeric', day: 'numeric', ...clock })).format(v),
+    zonedTime: (v) => (zoned ??= new Intl.DateTimeFormat(dateLocale, { timeZone, ...clock, timeZoneName: 'short' })).format(v),
+    number: (v) => (number ??= new Intl.NumberFormat(locale)).format(v),
+    money: (v, currency) => (v !== 0 && Math.abs(v) < 1 ? shownMicros(money(currency), Math.round(v * 1_000_000)) : money(currency).format(v)),
+    micros: (v, currency) => shownMicros(money(currency), v),
+    unitPrice: (v, currency) => unitPrice(currency).format(microsToDecimal(v) as Intl.StringNumericLiteral),
   };
 }
 
@@ -154,11 +183,4 @@ export function deviceRegion(): string | null {
   }
 }
 
-export function deviceHourCycle(): HourCycle {
-  try {
-    const cycle = new Intl.DateTimeFormat(undefined, { hour: 'numeric' }).resolvedOptions().hourCycle;
-    return cycle === 'h23' || cycle === 'h24' ? 'h23' : 'h12';
-  } catch {
-    return 'h12';
-  }
-}
+export { deviceHourCycle } from './device-clock.ts';

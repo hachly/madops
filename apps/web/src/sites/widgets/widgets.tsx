@@ -170,7 +170,6 @@ function ChatLibrary({ trash, query, onNew }: { trash: boolean; query: string | 
           <EmptyState
             icon={trash ? Trash2 : MessagesSquare}
             title={trash ? t('sites.trash.nothing') : t('sites.chat.emptyTitle')}
-            description={trash ? '' : t('sites.chat.emptyDescription')}
             action={
               trash ? undefined : (
                 <Button variant="primary" onClick={onNew} data-testid="chat-new-empty">

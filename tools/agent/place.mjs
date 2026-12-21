@@ -18,9 +18,10 @@ const config = hasMachines ? await import(remoteUrl('config').href) : null;
 /**
  * @typedef {'check' | 'check-one' | 'verify'} Kind
  * @typedef {object} Machines
- * @property {(options: { root: string, kind: Kind, args: string[] }) => Promise<void>} maybeRemote
+ * @property {(options: { root: string, kind: Kind, args: string[], capMin?: number }) => Promise<void>} maybeRemote
  * @property {(options: { root: string, kind: Kind, args: string[] }) => Promise<number | { unreachable: string }>} runAnywhere
- * @property {(options: { root: string }) => Promise<void>} maybeShardedImpacted
+ * @property {(options: { root: string, server: 'rust', plan: import('./impacted.mjs').Plan }) => Promise<void>} maybeShardedImpacted
+ * @property {(options: { root: string, server: 'rust', why: string }) => Promise<void>} fullSuite
  */
 
 /** @param {string[]} args */

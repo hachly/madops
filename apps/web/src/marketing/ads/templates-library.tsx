@@ -41,10 +41,9 @@ export function TemplateLibrary({ account, onBack, onUsed }: { account: AdAccoun
         onClose={onBack}
         type="ad"
         title={t('ads.templates.title')}
-        description={t('ads.templates.line', { account: account.name, network: account.networkLabel })}
         context={{ pageName }}
         chooseLabel={t('ads.templates.choose')}
-        empty={{ title: t('ads.templates.empty'), description: t('ads.templates.emptyLine') }}
+        empty={{ title: t('ads.templates.empty') }}
         onChoose={(card) => void use(card)}
         testPrefix="ads-template"
       />
@@ -66,11 +65,8 @@ export function TemplateLibrary({ account, onBack, onUsed }: { account: AdAccoun
               </div>
             </>
           ) : (
-            <div className="flex flex-col gap-2" role="status">
-              <div className="h-2 w-full overflow-hidden rounded-full bg-chip">
-                <div className="h-full w-1/3 animate-pulse rounded-full bg-accent" />
-              </div>
-              <p className="text-body text-text-muted">{t('ads.templates.addingSteps')}</p>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-chip" role="status">
+              <div className="h-full w-1/3 animate-pulse rounded-full bg-accent" />
             </div>
           )}
         </DialogContent>

@@ -3,7 +3,6 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { microsToDecimal } from '../../i18n/format.ts';
-import type { MessageKey } from '../../i18n/translator.ts';
 import { useApp } from '../../app-context.tsx';
 import { useFigureText as useMetricText } from '../../money/reporting/charts.tsx';
 import { MetricStat } from '../../money/reporting/widgets.tsx';
@@ -12,19 +11,14 @@ import { metricsInput, type AdFilter, type AdPeriod } from './campaigns-parts.ts
 import type { StatColumn } from './statistics-table.tsx';
 
 const SALES = [
-  { key: 'revenue', metric: 'ads.revenue', riseIsGood: true },
-  { key: 'roi', metric: 'ads.roi', riseIsGood: true },
-  { key: 'sales', metric: 'ads.sales', riseIsGood: true },
-  { key: 'costPerSale', metric: 'ads.cost-per-sale', riseIsGood: false },
+  { key: 'revenue', label: 'ads.campaigns.figure.revenue', metric: 'ads.revenue', riseIsGood: true },
+  { key: 'roi', label: 'ads.campaigns.figure.roi', metric: 'ads.roi', riseIsGood: true },
+  { key: 'sales', label: 'ads.campaigns.figure.sales', metric: 'ads.sales', riseIsGood: true },
+  { key: 'costPerSale', label: 'ads.campaigns.figure.costPerSale', metric: 'ads.cost-per-sale', riseIsGood: false },
 ] as const;
 const METRICS = SALES.map((s) => s.metric);
 
 type Row = MetricResult['rows'][number];
-
-function useSaleWords(): { label: (key: string) => string; hint: (key: string) => string } {
-  const { t } = useApp();
-  return { label: (key) => t(`ads.campaigns.figure.${key}` as MessageKey), hint: (key) => t(`ads.campaigns.figure.${key}.hint` as MessageKey) };
-}
 
 function saleCell(row: Row | undefined, unit: MetricResult['unit']): string {
   if (!row || row.value === null) return '';
@@ -34,7 +28,7 @@ function saleCell(row: Row | undefined, unit: MetricResult['unit']): string {
 }
 
 export function useSaleColumns<R extends { id: string; currency: string }>(period: AdPeriod, filter: AdFilter | undefined): StatColumn<R>[] {
-  const words = useSaleWords();
+  const { t } = useApp();
   const text = useMetricText();
   const span = periodInput({ from: period.from, to: period.to }, period.zone);
   const reads = useMetrics(METRICS, span ? { period: span, timeZone: period.zone, breakdowns: ['adCampaignId'], ...(filter ? { filter } : {}) } : null);
@@ -47,8 +41,7 @@ export function useSaleColumns<R extends { id: string; currency: string }>(perio
     return [
       {
         key: sale.key,
-        label: words.label(sale.key),
-        hint: words.hint(sale.key),
+        label: t(sale.label),
         numeric: true,
         cell: (r) => {
           const row = rowOf(r);
@@ -62,7 +55,6 @@ export function useSaleColumns<R extends { id: string; currency: string }>(perio
 
 export function SaleTiles({ period, campaignId, testId }: { period: AdPeriod; campaignId: string; testId: string }) {
   const { t } = useApp();
-  const words = useSaleWords();
   const reads = useMetrics(METRICS, metricsInput(period, { field: 'adCampaignId', op: 'is', value: campaignId }));
   const shown = SALES.flatMap((sale, i) => {
     const result = reads[i]?.data;
@@ -72,7 +64,7 @@ export function SaleTiles({ period, campaignId, testId }: { period: AdPeriod; ca
   return (
     <section className="grid grid-cols-2 gap-3 lg:grid-cols-4" aria-label={t('ads.statistics.sales')} data-testid={testId}>
       {shown.map((s) => (
-        <MetricStat key={s.metric} label={words.label(s.key)} hint={words.hint(s.key)} result={s.result} riseIsGood={s.riseIsGood} testId={`ads-statistics-${s.key}`} />
+        <MetricStat key={s.metric} label={t(s.label)} result={s.result} riseIsGood={s.riseIsGood} testId={`ads-statistics-${s.key}`} />
       ))}
     </section>
   );

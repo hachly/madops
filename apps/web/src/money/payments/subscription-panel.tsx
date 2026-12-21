@@ -85,7 +85,7 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
             <div className="flex flex-wrap items-center gap-2">
               <Badge tone={TONE[s.status] ?? 'neutral'}>{t(`money.status.${s.status}` as MessageKey)}</Badge>
               {startsLater && detail?.startsAt ? <Badge tone="accent">{t('money.subscriptionPanel.startsBadge', { date: localDate(detail.startsAt.slice(0, 10)) })}</Badge> : null}
-              {s.cancelAtPeriodEnd ? <Badge tone="warning">{t('money.subscriptionPanel.endsOn', { date: format.date(new Date(s.currentPeriodEnd)) })}</Badge> : null}
+              {s.cancelAtPeriodEnd && s.status === 'paused' ? <Badge tone="warning">{t('money.subscription.endsAtPeriodEnd')}</Badge> : null}
             </div>
             {s.scheduledChange ? (
               <Notice
@@ -140,7 +140,6 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
               ) : null}
             </div>
             <DetailList title={t('money.subscriptionPanel.plan')}>
-              <DetailRow label={t('money.subscription.product')}>{detail?.productName ?? (priced ? priced.product.name : '—')}</DetailRow>
               <DetailRow label={t('money.subscriptionPanel.price')} testId="subscription-sold-at">
                 <Mono>{detail?.unitAmount && detail.recurring ? priceLabel({ id: detail.priceId, amount: detail.unitAmount, recurring: detail.recurring, active: true }) : priced ? priceLabel(priced.price) : '—'}</Mono>
               </DetailRow>
@@ -155,7 +154,11 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
                   {localDate(detail.startsAt.slice(0, 10))}
                 </DetailRow>
               ) : null}
-              <DetailRow label={t('money.subscriptionPanel.coupon')}>{s.couponCode ? <Mono>{s.couponCode}</Mono> : t('money.subscriptionPanel.none')}</DetailRow>
+              {s.couponCode ? (
+                <DetailRow label={t('money.subscriptionPanel.coupon')}>
+                  <Mono>{s.couponCode}</Mono>
+                </DetailRow>
+              ) : null}
               <DetailRow label={s.status === 'paused' ? t('money.subscriptionPanel.resumes') : s.cancelAtPeriodEnd ? t('money.subscriptionPanel.ends') : t('money.subscription.renews')}>
                 {s.status === 'cancelled' ? '—' : s.status === 'paused' ? (s.resumesOn ? format.date(new Date(`${s.resumesOn}T12:00:00`)) : t('money.subscriptionPanel.byHand')) : format.date(new Date(s.currentPeriodEnd))}
               </DetailRow>
@@ -198,43 +201,42 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
               ) : null}
               <DetailRow label={t('money.transactionPanel.provider')}>{accountName(s.paymentAccountId) ?? '—'}</DetailRow>
             </DetailList>
-            <section className="flex flex-col gap-2">
-              <h3 className="text-heading text-text">{t('money.subscriptionPanel.charges')}</h3>
-              {!charges.data ? (
-                <Skeleton className="h-row w-full" />
-              ) : mine.length === 0 ? (
-                <p className="text-body text-text-muted">{t('money.subscriptionPanel.noCharges')}</p>
-              ) : (
-                <Table data-testid="subscription-charges">
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>{t('money.transaction.date')}</TableHead>
-                      <TableHead>{t('money.transaction.kind')}</TableHead>
-                      <TableHead className="text-end">{t('money.invoice.amount')}</TableHead>
-                      <TableHead>{t('money.payments.status')}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {mine.map((x) => (
-                      <TableRow key={x.id}>
-                        <TableCell>{format.date(new Date(x.at))}</TableCell>
-                        <TableCell>{t(`money.transaction.${x.kind}` as MessageKey)}</TableCell>
-                        <TableCell className="text-end">
-                          <Mono>{x.kind === 'refund' ? `−${money(x.amount)}` : money(x.amount)}</Mono>
-                        </TableCell>
-                        <TableCell>
-                          <Badge tone={TONE[shownStatus(x)] ?? 'neutral'}>{t(`money.status.${shownStatus(x)}` as MessageKey)}</Badge>
-                        </TableCell>
+            {charges.data && mine.length === 0 ? null : (
+              <section className="flex flex-col gap-2">
+                <h3 className="text-heading text-text">{t('money.subscriptionPanel.charges')}</h3>
+                {!charges.data ? (
+                  <Skeleton className="h-row w-full" />
+                ) : (
+                  <Table data-testid="subscription-charges">
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>{t('money.transaction.date')}</TableHead>
+                        <TableHead>{t('money.transaction.kind')}</TableHead>
+                        <TableHead className="text-end">{t('money.invoice.amount')}</TableHead>
+                        <TableHead>{t('money.payments.status')}</TableHead>
                       </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              )}
-            </section>
+                    </TableHeader>
+                    <TableBody>
+                      {mine.map((x) => (
+                        <TableRow key={x.id}>
+                          <TableCell>{format.date(new Date(x.at))}</TableCell>
+                          <TableCell>{t(`money.transaction.${x.kind}` as MessageKey)}</TableCell>
+                          <TableCell className="text-end">
+                            <Mono>{x.kind === 'refund' ? `−${money(x.amount)}` : money(x.amount)}</Mono>
+                          </TableCell>
+                          <TableCell>
+                            <Badge tone={TONE[shownStatus(x)] ?? 'neutral'}>{t(`money.status.${shownStatus(x)}` as MessageKey)}</Badge>
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                  </Table>
+                )}
+              </section>
+            )}
             {detail && detail.invoices.length > 0 ? (
               <section className="flex flex-col gap-2" data-testid="subscription-invoices">
                 <h3 className="text-heading text-text">{t('money.subscriptionPanel.invoices')}</h3>
-                <p className="text-small text-text-muted">{t('money.subscriptionPanel.invoicesAbout')}</p>
                 <ul className="flex flex-col divide-y divide-border rounded-md border border-border">
                   {detail.invoices.map((inv) => (
                     <li key={inv.id} className="flex items-center justify-between gap-3 px-3 py-2 text-body">
@@ -269,7 +271,7 @@ export function SubscriptionPanel({ subscription, onClose }: { subscription: Sub
         <ConfirmDialog
           open={confirm === 'retry'}
           title={t('money.subscriptionPanel.retryTitle')}
-          description={card ? t('money.subscriptionPanel.retryDescription', { card: cardLabel(card) }) : t('money.subscriptionPanel.retryDescriptionNoCard')}
+          {...(card ? { description: t('money.subscriptionPanel.retryDescription', { card: cardLabel(card) }) } : {})}
           confirm={t('money.subscriptionPanel.retry')}
           keep={t('records.cancel')}
           tone="primary"
@@ -338,7 +340,7 @@ function ChangePlanDialog({ open, subscription, onClose }: { open: boolean; subs
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('money.subscriptionPanel.changeTitle')} description={t('money.subscriptionPanel.changeDescription')} closeLabel={t('shell.close')} data-testid="subscription-change-dialog">
+      <DialogContent title={t('money.subscriptionPanel.changeTitle')} closeLabel={t('shell.close')} data-testid="subscription-change-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -565,7 +567,7 @@ export function AddSubscriptionDialog({ open, contactId: fixedContact, onClose }
   const resultOf = (key: string) => results?.find((x) => x.key === key) ?? null;
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : close())}>
-      <DialogContent title={t('money.subscription.new')} description={t('money.subscriptionPanel.newDescription')} closeLabel={t('shell.close')} className="sm:max-w-3xl" data-testid="subscription-dialog">
+      <DialogContent title={t('money.subscription.new')} closeLabel={t('shell.close')} className="sm:max-w-3xl" data-testid="subscription-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -656,10 +658,7 @@ export function AddSubscriptionDialog({ open, contactId: fixedContact, onClose }
                 <Input id="subscription-coupon" value={coupon} onChange={(e) => setCoupon(e.target.value.toUpperCase())} placeholder={t('money.subscriptionPanel.couponOptional')} />
               </FieldRow>
               <FieldRow label={t('money.subscriptionPanel.startsOn')} htmlFor="subscription-starts">
-                <div className="flex flex-col gap-1">
-                  <Input id="subscription-starts" type="date" min={today} value={startsOn} onChange={(e) => setStartsOn(e.target.value || today)} className="w-48" data-testid="subscription-starts-on" />
-                  <p className="text-small text-text-muted">{later ? t('money.subscriptionPanel.startsOnLater', { date: format.date(new Date(`${startsOn}T12:00:00`)) }) : t('money.subscriptionPanel.startsOnToday')}</p>
-                </div>
+                <Input id="subscription-starts" type="date" min={today} value={startsOn} onChange={(e) => setStartsOn(e.target.value || today)} className="w-48" data-testid="subscription-starts-on" />
               </FieldRow>
               <FieldRow label={t('money.subscriptionPanel.paymentMethod')} htmlFor="subscription-card">
                 {!who ? (
@@ -697,7 +696,6 @@ export function AddSubscriptionDialog({ open, contactId: fixedContact, onClose }
                   <Mono className="text-text">{totals.map(money).join(' · ')}</Mono>
                 </div>
               ) : null}
-              <p className="text-small text-text-muted">{later ? t('money.subscriptionPanel.chargeNoteRowsLater') : t('money.subscriptionPanel.chargeNoteRows')}</p>
             </>
           )}
           <div className="flex justify-end gap-2 pt-2">

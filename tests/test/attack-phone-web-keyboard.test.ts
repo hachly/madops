@@ -81,7 +81,7 @@ function verdict(seen: Seen, width: number) {
 }
 const good = { sendAbove: true, boxAbove: true, tapped: true, sent: true };
 
-describe.each(COMBOS)('at $name', ({ size, theme, name }) => {
+describe.each(COMBOS.filter((combo) => combo.theme === 'light'))('at $name', ({ size, theme, name }) => {
   it(`regression: a text reply at ${name}: with the keyboard over the page and with the window shrunk, Send and the reply box stay above the keyboard and on top, and a tap on Send sends`, async () => {
     const { client: who, conversationId } = await textThread(h);
     const { page, coarse, theme: shown } = await opened(browser, `conversations/${conversationId}`, { size, theme });

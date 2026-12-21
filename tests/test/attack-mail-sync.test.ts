@@ -445,16 +445,18 @@ describe('the service, end to end', () => {
     must(!fake(h, 'gmail').sent(SAM_MAILBOX).some((x) => x.text.includes(answer)), 'and never through his Gmail');
   });
 
-  it('regression: a one-to-one email Sam writes from the inbox, naming no sender, goes through our sending instead of his connected mailbox', async () => {
+  it("a one-to-one email Sam writes from the inbox, naming no sender, goes from the business's sender, never silently through his connected mailbox, which he can still pick", async () => {
     const sam = await samBox(h);
-    await defaultSender(h);
+    const business = await defaultSender(h);
     const bob = ok<{ id: string }>(await rest(h, OWNER).call('contacts.create', { firstName: 'Bob', email: `bob.${stamp()}@example.com` }), 'adding Bob');
     const s = `First words ${stamp()}`;
     const out = await rest(h, 'Sam').call('conversations.send', { contactId: bob.id, channel: 'email', subject: s, body: s });
-    const sent = ok<{ mailboxId?: string | null }>(out, 'Sam writes to Bob');
+    const sent = ok<{ mailboxId?: string | null; from?: string | null }>(out, 'Sam writes to Bob');
     const mine = ok<{ mailboxes: { id: string; status: string }[] }>(await rest(h, 'Sam').call('mailboxes.list', {}), "Sam's mailboxes").mailboxes.filter((b) => b.status === 'connected').map((b) => b.id);
     must(mine.includes(sam.id), 'Sam has his Gmail connected');
-    must(sent.mailboxId !== null && sent.mailboxId !== undefined && mine.includes(sent.mailboxId), `it goes through one of his connected mailboxes: ${said(out)}`);
+    must((sent.mailboxId ?? null) === null && sent.from === business, `it goes from the business's sender ${business}, not his mailbox: ${said(out)}`);
+    const picked = ok<{ mailboxId?: string | null; from?: string | null }>(await rest(h, 'Sam').call('conversations.send', { contactId: bob.id, channel: 'email', from: SAM_MAILBOX, subject: s, body: `${s} again` }), 'Sam picks his Gmail');
+    must(picked.mailboxId === sam.id, `picked, it goes through his Gmail: ${JSON.stringify(picked)}`);
   });
 
   it('regression: the 30-day backfill counts from the first pull, not from connecting: a pull the provider holds back drops mail from the start of the window', async () => {

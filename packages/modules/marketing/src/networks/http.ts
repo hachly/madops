@@ -5,7 +5,7 @@
 import { Trouble, Unreached } from '@mados/networks';
 import type { Refusal } from '../providers.ts';
 
-export { Trouble, Unreached, callerFor, cut, fetchOnce, kindOfStatus, num, obj, pause, retryAfter, str, type Answer, type Call, type Caller, type TroubleKind } from '@mados/networks';
+export { Trouble, Unreached, callerFor, cut, fetchOnce, kindOfStatus, num, obj, pause, retryAfter, str, type Answer, type Call, type Caller } from '@mados/networks';
 
 export function refusalOf(error: unknown, label: string): Refusal {
   if (error instanceof Trouble) {

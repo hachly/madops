@@ -313,13 +313,11 @@ const checks: AttackChecks = {
     expect.ok(await shows(row(site.id), 30_000), `the Sites list shows '${site.name}' (the page shows: ${await words(page)})`);
     expect.ok((await counts()).some((n) => n > 0), `the Sites list has the app's menu and top bar (${menuParts.join(', ')}: ${(await counts()).join(', ')})`);
     await row(site.id).locator('[data-testid="project-name"]').click();
-    expect.ok(await shows(page.locator('[data-testid="editor-frame"]'), 30_000, 'attached'), `the website's name opens the editor (the page shows: ${await words(page)})`);
+    expect.ok(await shows(page.getByTestId('site-canvas'), 30_000), `the website's name opens the editor (the page shows: ${await words(page)})`);
     expect.ok(new URL(page.url()).pathname.endsWith(`/sites/${site.id}/editor`), `at the editor's address (${page.url()})`);
     expect.equal(await counts(), [0, 0, 0], 'with no app menu, top bar or wallet');
-    await page.locator('[data-testid="editor-back"]').click();
-    expect.ok(await shows(page.locator(`[data-testid="project-page"][data-project-id="${site.id}"]`), 30_000), `the editor's back link leads to the website's page (the page shows: ${await words(page)})`);
-    await page.goto(at('sites'));
-    expect.ok(await shows(row(site.id), 30_000), 'the list again');
+    await page.getByTestId('site-canvas').getByRole('link', { name: 'Sites', exact: true }).click();
+    expect.ok(await shows(row(site.id), 30_000), `the editor's back link leads to the Sites list (the page shows: ${await words(page)})`);
     await row(site.id).locator('[data-testid="project-actions"]').click();
     const settings = page.locator('[data-testid="project-settings"]');
     expect.ok(await shows(settings, 10_000), "the website's row menu offers Settings");
@@ -328,7 +326,7 @@ const checks: AttackChecks = {
     await page.goto(at('sites'));
     expect.ok(await shows(row(funnel.id), 30_000), `the list shows '${funnel.name}'`);
     await row(funnel.id).locator('[data-testid="project-name"]').click();
-    expect.ok(await shows(page.locator('[data-testid="editor-frame"]'), 30_000, 'attached'), `the funnel's name opens the editor (the page shows: ${await words(page)})`);
+    expect.ok(await shows(page.getByTestId('site-canvas'), 30_000), `the funnel's name opens the editor (the page shows: ${await words(page)})`);
     await page.goto(at('sites'));
     expect.ok(await shows(row(form.projectId), 30_000), `the list shows '${form.name}'`);
     await row(form.projectId).locator('[data-testid="project-actions"]').click();
@@ -337,7 +335,7 @@ const checks: AttackChecks = {
     await page.keyboard.press('Escape');
     await row(form.projectId).locator('[data-testid="project-name"]').click();
     expect.ok(await shows(page.locator(`[data-testid="form-builder"][data-form-id="${form.id}"]`), 30_000), `the form's name opens its builder (the page shows: ${await words(page)})`);
-    expect.equal(await page.locator('[data-testid="editor-frame"]').count(), 0, 'not the editor');
+    expect.equal(await page.getByTestId('site-canvas').count(), 0, 'not the editor');
   },
 };
 

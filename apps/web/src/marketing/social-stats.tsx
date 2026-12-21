@@ -88,7 +88,7 @@ export function SocialStatistics() {
                     <Icon icon={Clock} size="sm" className="text-text-muted" />
                     {t('marketing.stats.bestAt', { day: t(`marketing.slots.weekday.${String(best.data.best.weekday)}` as MessageKey), time: `${String(best.data.best.hour).padStart(2, '0')}:00` })}
                   </p>
-                  <p className="text-small text-text-muted">{t('marketing.stats.bestBasis', { average: format.number(best.data.best.averageEngagement), posts: best.data.best.posts, zone: best.data.timeZone })}</p>
+                  <p className="text-small text-text-muted">{t('marketing.zone', { zone: best.data.timeZone })}</p>
                 </>
               ) : best.data ? (
                 <p className="text-body text-text-muted">{t('marketing.stats.noBest')}</p>

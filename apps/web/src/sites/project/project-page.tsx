@@ -10,11 +10,12 @@ import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
-import { ParkedTag, Unparked, useParked } from '../../shell/parked.tsx';
-import { BackToList, StatusBadge, typeKey } from '../common.tsx';
+import { Unparked, useParked } from '../../shell/parked.tsx';
+import { BackToList, StatusBadge } from '../common.tsx';
 import { FormProject } from '../forms/form-page.tsx';
 import { FORM_TYPES, type Project } from '../types.ts';
 import { ProjectTitle } from '../projects/rename.tsx';
+import { UploadSite } from '../projects/upload.tsx';
 import { ProjectActions } from './actions.tsx';
 import { BlocksPart } from './blocks.tsx';
 import { ConsentPart } from './consent-part.tsx';
@@ -95,8 +96,9 @@ function ProjectView({ project, subAccountId }: { project: Project; subAccountId
   const [adding, setAdding] = useState(false);
   const backendParked = useParked('app-backends') === true;
   const chosen = search.page !== undefined || search.view !== undefined;
-  const parts = PARTS.filter((part) => !part.types || part.types.includes(project.type));
-  const view: ProjectView = parts.find((part) => part.view === search.view)?.view ?? 'page';
+  const uploaded = project.source === 'static';
+  const parts = PARTS.filter((part) => (uploaded ? ['domain', 'versions', 'analytics', 'consent'].includes(part.view) : !part.types || part.types.includes(project.type)) && !(part.view === 'backend' && backendParked && search.view !== 'backend'));
+  const view: ProjectView = parts.find((part) => part.view === search.view)?.view ?? (uploaded ? 'domain' : 'page');
   const page = project.pages.find((p) => p.id === search.page) ?? project.pages[0] ?? null;
   const go = (next: ProjectSearch) => void navigate({ to: '/s/$subAccountId/sites/$projectId', params: { subAccountId, projectId: project.id }, search: { ...next, type: project.type } });
   const steps = project.type === 'funnel';
@@ -113,7 +115,6 @@ function ProjectView({ project, subAccountId }: { project: Project; subAccountId
         title={<ProjectTitle project={project} />}
         description={
           <span className="flex flex-wrap items-center gap-2">
-            <span>{t(typeKey(project.type))}</span>
             <StatusBadge status={project.status} />
             {project.live && address ? (
               <a href={project.live.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 hover:text-text hover:underline">
@@ -121,10 +122,9 @@ function ProjectView({ project, subAccountId }: { project: Project; subAccountId
                 <Icon icon={ExternalLink} size="xs" />
               </a>
             ) : null}
-            <Mono className="text-mono-meta">{t(project.status === 'draft' ? 'sites.versions.number' : 'sites.project.draftVersion', { version: project.version })}</Mono>
           </span>
         }
-        actions={<ProjectActions project={project} {...(view === 'page' && page ? { pageId: page.id } : {})} />}
+        actions={<>{uploaded ? <UploadSite subAccountId={subAccountId} project={project} /> : null}<ProjectActions project={project} {...(view === 'page' && page ? { pageId: page.id } : {})} /></>}
       />
       {project.notes.length > 0 ? (
         <div className="px-4 pt-3 md:px-6">
@@ -137,8 +137,8 @@ function ProjectView({ project, subAccountId }: { project: Project; subAccountId
         </div>
       ) : null}
       <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-        <aside className={`${writing ? 'hidden' : chosen ? 'hidden md:flex' : 'flex'} w-full shrink-0 flex-col gap-4 border-border p-4 md:w-72 md:border-e`} aria-label={t('sites.project.parts')}>
-          <nav className="flex flex-col gap-1" aria-label={steps ? t('sites.project.steps') : t('sites.project.pages')}>
+        <aside className={`${writing ? 'hidden' : chosen ? 'hidden md:flex' : 'flex'} w-full shrink-0 flex-col gap-4 border-border p-4 md:w-72 md:border-e`} aria-label={t(uploaded ? 'module.settings' : 'sites.project.parts')}>
+          {uploaded ? null : <nav className="flex flex-col gap-1" aria-label={steps ? t('sites.project.steps') : t('sites.project.pages')}>
             <div className="flex items-center justify-between px-2 pb-1">
               <h2 className="text-caption-medium text-text-muted">{steps ? t('sites.project.steps') : t('sites.project.pages')}</h2>
               <Button size="icon-sm" variant="ghost" aria-label={steps ? t('sites.page.addStep') : t('sites.page.add')} onClick={() => setAdding(true)} data-testid="add-page">
@@ -159,14 +159,13 @@ function ProjectView({ project, subAccountId }: { project: Project; subAccountId
                 </li>
               ))}
             </ol>
-          </nav>
+          </nav>}
           <nav className="flex flex-col gap-0.5" aria-label={t('sites.project.more')}>
             <h2 className="px-2 pb-1 text-caption-medium text-text-muted">{t('sites.project.more')}</h2>
             {parts.map((part) => (
               <PartButton key={part.view} current={view === part.view} onClick={() => go({ view: part.view })} testId={`part-${part.view}`}>
                 <Icon icon={part.icon} size="sm" className="shrink-0 text-text-muted" />
                 <span className="truncate">{t(part.label)}</span>
-                {part.view === 'backend' && backendParked ? <ParkedTag className="ms-auto" /> : null}
               </PartButton>
             ))}
           </nav>
@@ -175,7 +174,7 @@ function ProjectView({ project, subAccountId }: { project: Project; subAccountId
           {chosen && !writing ? (
             <button type="button" className="inline-flex items-center gap-1 self-start text-small text-text-muted hover:text-text md:hidden" onClick={() => go({})} data-testid="back-to-parts">
               <Icon icon={ArrowLeft} size="xs" className="rtl:-scale-x-100" />
-              {steps ? t('sites.project.steps') : t('sites.project.pages')}
+              {uploaded ? t('module.settings') : steps ? t('sites.project.steps') : t('sites.project.pages')}
             </button>
           ) : null}
           {view === 'page' && page ? <PageDetail key={page.id} project={project} page={page} subAccountId={subAccountId} /> : null}
@@ -191,7 +190,7 @@ function ProjectView({ project, subAccountId }: { project: Project; subAccountId
           {view === 'languages' ? <LanguagesPart project={project} /> : null}
           {view === 'blocks' ? <BlocksPart project={project} /> : null}
           {view === 'git' ? <GitPart project={project} /> : null}
-          {view === 'consent' ? <ConsentPart project={project} onCode={() => go({ view: 'code' })} /> : null}
+          {view === 'consent' ? <ConsentPart project={project} onCode={uploaded ? null : () => go({ view: 'code' })} /> : null}
           {view === 'redirects' ? <RedirectsPart project={project} /> : null}
           {view === 'seo' ? <SeoPart project={project} /> : null}
           {view === 'backend' ? (

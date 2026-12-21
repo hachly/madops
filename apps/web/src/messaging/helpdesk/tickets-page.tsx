@@ -84,7 +84,7 @@ function Queue({ subAccountId }: { subAccountId: string }) {
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="tickets-page">
       <div className="flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto p-4 md:p-6">
-        <PageHeader className="p-0 md:px-0" title={t('helpdesk.tickets.title')} description={t('helpdesk.tickets.description')} />
+        <PageHeader className="p-0 md:px-0" title={t('helpdesk.tickets.title')} />
         <div className="flex flex-wrap items-center gap-2" role="group" aria-label={t('helpdesk.tickets.filters')}>
           <Select value={status} onValueChange={(v) => setStatus(v as StatusView)}>
             <SelectTrigger aria-label={t('conversations.ticket.status')} className="w-48" data-testid="tickets-status">
@@ -153,7 +153,7 @@ function Queue({ subAccountId }: { subAccountId: string }) {
             ))}
           </div>
         ) : tickets.length === 0 ? (
-          <EmptyState icon={LifeBuoy} title={t('helpdesk.tickets.empty')} description={t('helpdesk.tickets.emptyDescription')} />
+          <EmptyState icon={LifeBuoy} title={t('helpdesk.tickets.empty')} />
         ) : (
           <Table aria-label={t('helpdesk.tickets.title')}>
             <TableHeader>
@@ -207,9 +207,7 @@ function Queue({ subAccountId }: { subAccountId: string }) {
                           <Mono className="text-mono-meta">{format.dateTime(new Date(due.dueAt))}</Mono>
                           <Badge tone={SLA_TONE[due.state]}>{t(`conversations.sla.${due.state}` as MessageKey)}</Badge>
                         </span>
-                      ) : (
-                        <span className="text-text-muted">{t('conversations.sla.none')}</span>
-                      )}
+                      ) : null}
                     </TableCell>
                     <TableCell>
                       <Mono className="text-mono-meta text-text-secondary">{format.dateTime(new Date(ticket.createdAt))}</Mono>
@@ -227,6 +225,7 @@ function Queue({ subAccountId }: { subAccountId: string }) {
 
 function SlaLine({ word, target }: { word: MessageKey; target: Ticket['sla']['response'] }) {
   const { t, format } = useApp();
+  if (target.state === 'none') return null;
   return (
     <span className="flex items-center gap-2 text-small text-text-muted">
       {t(word)}
@@ -296,10 +295,12 @@ function TicketHeader({ ticket, onChanged }: { ticket: Ticket; onChanged: () => 
           {t('helpdesk.tickets.assignee')}
           <PersonPicker label={t('helpdesk.tickets.assignee')} value={ticket.assigneeId} clearable onChange={(assigneeId) => update({ assigneeId }, 'helpdesk.ticket.assigned')} />
         </div>
-        <div className="flex flex-col gap-1">
-          <SlaLine word="conversations.sla.response" target={ticket.sla.response} />
-          <SlaLine word="conversations.sla.resolution" target={ticket.sla.resolution} />
-        </div>
+        {ticket.sla.response.state === 'none' && ticket.sla.resolution.state === 'none' ? null : (
+          <div className="flex flex-col gap-1">
+            <SlaLine word="conversations.sla.response" target={ticket.sla.response} />
+            <SlaLine word="conversations.sla.resolution" target={ticket.sla.resolution} />
+          </div>
+        )}
       </div>
     </section>
   );
@@ -326,16 +327,10 @@ function TicketView({ subAccountId, ticketId }: { subAccountId: string; ticketId
             {t('helpdesk.ticket.back')}
           </Link>
         </Button>
-        {ticket.data ? (
-          <span className="flex items-center gap-2">
-            <StatusBadge status={ticket.data.status} />
-            <PriorityBadge priority={ticket.data.priority} />
-          </span>
-        ) : null}
       </div>
       {error ? (
         <div className="flex flex-1 items-center justify-center">
-          <EmptyState icon={SearchX} title={error.code === 'not_found' ? t('helpdesk.ticket.notFound') : t('conversations.ticket.error')} description={error.message} />
+          <EmptyState icon={SearchX} title={error.code === 'not_found' ? t('helpdesk.ticket.notFound') : t('conversations.ticket.error')} description={error.code === 'not_found' ? undefined : error.message} />
         </div>
       ) : !ticket.data || !conversation.data ? (
         <div className="flex flex-col gap-3 p-6" aria-busy>

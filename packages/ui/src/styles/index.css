@@ -64,6 +64,29 @@
   }
 }
 
+@keyframes step-in {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@utility step-in {
+  animation: step-in 200ms cubic-bezier(0, 0, 0.2, 1) both;
+}
+
+@utility palette-steel {
+  --accent: var(--steel-accent);
+  --accent-text: var(--steel-accent-text);
+  --accent-soft: var(--steel-accent-soft);
+  --accent-border: var(--steel-accent-border);
+  --primary: var(--steel-primary);
+  --primary-text: var(--steel-primary-text);
+  --text-accent: var(--steel-text-accent);
+  --focus: var(--steel-text-accent);
+  --focus-ring: var(--steel-focus-ring);
+}
+
 @utility tap-area {
   @media (pointer: coarse) {
     &::after {
@@ -89,9 +112,11 @@ code {
   background-color: var(--surface);
   box-shadow: inset 0 1px 0 0 var(--glass-edge), var(--shadow-menu);
   @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-    background-color: var(--glass);
-    -webkit-backdrop-filter: blur(var(--blur-glass)) saturate(1.6);
-    backdrop-filter: blur(var(--blur-glass)) saturate(1.6);
+    &:where(:not(.sticky)) {
+      background-color: var(--glass);
+      -webkit-backdrop-filter: blur(var(--blur-glass)) saturate(1.6);
+      backdrop-filter: blur(var(--blur-glass)) saturate(1.6);
+    }
   }
   @media (prefers-reduced-transparency: reduce) {
     background-color: var(--surface);
@@ -103,16 +128,10 @@ code {
 @utility glass-pane {
   background-color: var(--surface);
   box-shadow: inset 0 1px 0 0 var(--glass-edge), var(--shadow-menu);
-  @supports ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
-    background-color: var(--glass-pane);
-    -webkit-backdrop-filter: blur(var(--blur-glass));
-    backdrop-filter: blur(var(--blur-glass));
-  }
-  @media (prefers-reduced-transparency: reduce) {
-    background-color: var(--surface);
-    -webkit-backdrop-filter: none;
-    backdrop-filter: none;
-  }
+}
+
+@utility content-visibility-auto {
+  content-visibility: auto;
 }
 
 @utility scrollbar-quiet {

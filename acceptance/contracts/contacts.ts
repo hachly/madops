@@ -271,7 +271,7 @@ export const DuplicatePair = z.object({
 export const DuplicatesList = contract({
   name: 'contacts.duplicates.list',
   input: z.object({}),
-  output: z.object({ pairs: z.array(DuplicatePair) }),
+  output: z.object({ pairs: z.array(DuplicatePair), groups: z.array(z.object({ field: z.string(), value: z.string(), contactIds: z.array(Id) })) }),
   errors: {},
 });
 
@@ -308,6 +308,17 @@ export const MergeApply = contract({
     forbidden: 'no delete in Contacts',
     invalid_input: 'fields[].path "previewId": a conflict, either Contact changed since the preview; "keepId"/"mergeId": no preview and not both Contacts named, the same Contact twice, or (mergeId) what blocks the merge',
     not_found: 'the preview, or a Contact it names, is missing or hidden',
+  },
+});
+
+export const MergeMany = contract({
+  name: 'contacts.merge.many',
+  input: z.object({ keepId: Id, mergeIds: z.array(Id).min(1).max(100), pick: z.record(z.string(), Id).optional() }),
+  output: z.object({ contact: Contact, mergedIds: z.array(Id) }),
+  errors: {
+    forbidden: 'no delete in Contacts',
+    invalid_input: 'fields[].path "mergeIds": keepId among them, or one of them cannot be merged (the message names it and nothing is merged); "pick.<field>": no such field, or a Contact outside the group',
+    not_found: 'keepId, or a Contact in mergeIds, is missing or hidden',
   },
 });
 
@@ -354,5 +365,5 @@ export const ScoreModify = contract({
 export const CONTACTS_CONTRACTS = [
   ContactCreate, ContactGet, ContactUpdate, ContactUpsert, ContactDelete, ContactRestore, ContactErase, ErasureGet, ContactExportData,
   LayoutSet, LayoutGet, ContactList, SearchQuery, ImportStart, ImportGet, ExportStart, ExportGet, SettingsUpdate,
-  DuplicatesList, DuplicatesDismiss, MergePreview, MergeApply, DndSet, ScoreRulesGet, ScoreRulesSet, ScoreModify,
+  DuplicatesList, DuplicatesDismiss, MergePreview, MergeApply, MergeMany, DndSet, ScoreRulesGet, ScoreRulesSet, ScoreModify,
 ];

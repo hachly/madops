@@ -3,9 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomBytes, randomUUID, scryptSync, timingSafeEqual } from 'node:crypto';
-import { createAppBackends } from '@mados/app-backends';
-import { createCodeRuntime } from '@mados/code-runtime';
+import { bridgeMethods } from '../rust-server.ts';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 function appUserPasswords() {
   const people = new Map<string, { subject: string; salt: Buffer; hash: Buffer }>();
@@ -43,14 +43,9 @@ async function backendProject({ call }: ObjectMakerContext): Promise<string> {
 export default defineHarnessModule({
   name: 'app-backends',
   after: ['records', 'sites'],
-  compose({ pools, now, fakes, runtime, catalog, harness }) {
-    const guidePrice = (item: string, units: number): number => {
-      const guide = harness().workerParts.reservations?.guidePrice;
-      if (!guide) throw new Error('no Wallet price book');
-      return guide(item, units);
-    };
-    const codeRuntime = createCodeRuntime({ network: fakes.http });
-    const backends = createAppBackends({ pools, codeRuntime, runtime, catalog, passwords: appUserPasswords(), now, guidePrice });
+  compose({ pools, rust }) {
+    const passwords = appUserPasswords();
+    bridgeMethods((route, handler) => rust.bridge(route, handler), 'fakes/app-backends/passwords', passwords, ['setPassword', 'checkPassword', 'endSessions']);
     const appUser = async (context: ObjectMakerContext): Promise<string> => {
       const made = context.made['projectId'];
       const projectId = typeof made === 'string' ? made : await backendProject(context);
@@ -63,14 +58,11 @@ export default defineHarnessModule({
       return id;
     };
     return {
-      tools: backends.tools,
-      undoTargets: backends.undoTargets,
-      principals: { scopedCredentials: backends.principals.sessions, sources: { members: backends.principals.members, apps: backends.principals.apps } },
+      tools: moduleTools('app-backends'),
       makers: {
         'sites.backend:project': backendProject,
         'sites.backend.users:user': appUser,
       },
-      close: () => codeRuntime.close(),
     };
   },
 });

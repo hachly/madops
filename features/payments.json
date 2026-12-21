@@ -1765,38 +1765,6 @@
       ]
     },
     {
-      "id": "payments.tap-to-pay.charge",
-      "title": "Take an in-person payment on a phone",
-      "behaviour": "In the team app, staff take an in-person card payment for real-world goods and services with tap to pay, through a Payment account that supports it. The payment links to the Contact, invoice or booking like any other. The team app never sells our plans or Wallet top-ups.",
-      "tools": ["payments.terminal.charge"],
-      "surfaces": ["mobile"],
-      "dependsOn": ["payments.account.connect"],
-      "acceptance": [
-        {
-          "id": "ac1", "kind": "happy", "as": "User role", "via": "mobile",
-          "needs": ["payments.invoice.create"],
-          "given": "Ada has an unpaid invoice, and Acme's Payment account supports tap to pay",
-          "when": "they take her card by tapping it on the phone in the mobile app",
-          "then": "the invoice is paid, the payment is linked to it, and the Activity log names the User",
-          "test": "acceptance/payments/tap-to-pay.spec.ts#payments.tap-to-pay.charge.ac1"
-        },
-        {
-          "id": "ac2", "kind": "permission", "as": "custom Role with view but not edit in Payments", "via": "mobile",
-          "given": "Ada has an unpaid invoice",
-          "when": "they start a tap to pay charge in the mobile app",
-          "then": "refused with the permission error; nothing is charged",
-          "test": "acceptance/payments/tap-to-pay.spec.ts#payments.tap-to-pay.charge.ac2"
-        },
-        {
-          "id": "ac3", "kind": "failure", "as": "User role", "via": "mobile",
-          "given": "Acme's Payment account does not support tap to pay",
-          "when": "they open a charge in the mobile app",
-          "then": "tap to pay is not offered, and the app says which Payment account would support it",
-          "test": "acceptance/payments/tap-to-pay.spec.ts#payments.tap-to-pay.charge.ac3"
-        }
-      ]
-    },
-    {
       "id": "payments.document.template",
       "title": "Build document templates",
       "behaviour": "Proposals, contracts and other documents are templates in the same builder as pages and emails, with the Brand's styles, page breaks, headers and footers, line items, totals and tax, and signature, initials and date fields. Fields can come from any Record and show as readable labels. Templates have versions and undo, and any agent or the visual editor can edit them.",

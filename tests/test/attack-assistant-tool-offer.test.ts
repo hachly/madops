@@ -155,7 +155,7 @@ describe('an ask that names a thing in plain words is offered its tools on the f
 
     const ten = await ask(ADMIN, 'Show me the workflows, bookings, campaigns, pipelines, smart lists, contacts, tasks, opportunities, invoices and sites.');
     const workflows = h.registry.tools
-      .filter((t) => t.principals.includes('in-app-assistant') && t.scope !== 'account')
+      .filter((t) => t.principals.includes('in-app-assistant') && t.scope !== 'account' && t.nestedIn === undefined)
       .map((t) => t.name.split('.'))
       .filter((parts) => parts[0] === 'workflows' && (parts.length === 2 || (parts.length === 3 && parts[2] === 'list')))
       .map((parts) => parts.join('.'));

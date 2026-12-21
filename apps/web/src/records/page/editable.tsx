@@ -19,6 +19,7 @@ export interface EditableProps {
   onSave: (value: unknown) => void;
   invalid: boolean;
   form?: boolean;
+  readOnly?: boolean;
 }
 
 type Control = 'text' | 'number' | 'money' | 'date' | 'datetime' | 'long' | 'rich' | 'choice' | 'checkbox' | 'users' | 'readonly';
@@ -114,7 +115,7 @@ function initialText(control: Control, value: unknown, locale: string, timeZone:
   return asText(value);
 }
 
-export function Editable({ of: ref, row, id, label, onSave, invalid, form = false }: EditableProps) {
+export function Editable({ of: ref, row, id, label, onSave, invalid, form = false, readOnly = false }: EditableProps) {
   const { t, prefs, format } = useApp();
   const control = controlOf(ref);
   const value = valueOf(row, ref);
@@ -127,10 +128,10 @@ export function Editable({ of: ref, row, id, label, onSave, invalid, form = fals
     if (editing && !form) inputRef.current?.focus();
   }, [editing, form]);
 
-  if (control === 'readonly') {
+  if (readOnly || control === 'readonly') {
     return (
-      <div id={id} className="flex min-h-control items-center text-body text-text">
-        <Value of={ref} row={row} />
+      <div id={id} className="flex min-h-control items-center px-3 text-body wrap-anywhere text-text">
+        <Value of={ref} row={row} full />
       </div>
     );
   }

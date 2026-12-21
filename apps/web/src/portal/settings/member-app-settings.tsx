@@ -30,7 +30,7 @@ export function MemberAppSection() {
   const app = useToolQuery('memberships.app.branded.get', {});
   return (
     <div className="flex flex-col gap-4" data-testid="member-app-settings">
-      <SectionHeader title={t('settings.section.member-app')} description={t('settings.section.member-app.description')} />
+      <SectionHeader title={t('settings.section.member-app')} />
       <ReadOnlyNotice />
       {app.error ? <ReadError error={app.error} onRetry={() => void app.refresh()} /> : null}
       {app.data ? <AppForms key={JSON.stringify(app.data)} app={app.data} /> : app.error ? null : <Skeleton className="h-40 w-full" />}
@@ -93,10 +93,7 @@ function AppForms({ app }: { app: BrandedApp }) {
             const account = app.developerAccounts.find((a) => a.platform === platform);
             return (
               <li key={platform} className="flex flex-col gap-2 border-b border-border p-3 last:border-b-0" data-testid={`member-app-${platform}`}>
-                <div className="flex items-center gap-2">
-                  <span className="flex-1 text-body-medium text-text">{t(`portal.app.store.${platform}` as MessageKey)}</span>
-                  {account ? <Badge tone="success">{t('portal.app.accountAdded')}</Badge> : <Badge tone="neutral">{t('portal.app.noAccount')}</Badge>}
-                </div>
+                <span className="text-body-medium text-text">{t(`portal.app.store.${platform}` as MessageKey)}</span>
                 <div className="flex flex-wrap items-center gap-2">
                   <Input
                     className="min-w-0 flex-1"
@@ -118,8 +115,8 @@ function AppForms({ app }: { app: BrandedApp }) {
           })}
         </ul>
       </Card>
+      {app.builds.length === 0 ? null : (
       <Card title={t('portal.app.builds')} data-testid="member-app-builds">
-        {app.builds.length === 0 ? <p className="p-3 text-body text-text-muted">{t('portal.app.noBuilds')}</p> : null}
         <ul className="flex flex-col">
           {app.builds.map((b) => (
             <li key={b.id} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">
@@ -131,6 +128,7 @@ function AppForms({ app }: { app: BrandedApp }) {
           ))}
         </ul>
       </Card>
+      )}
     </>
   );
 }

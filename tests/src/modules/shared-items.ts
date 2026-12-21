@@ -3,20 +3,18 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomUUID } from 'node:crypto';
-import { createSharedItems } from '@mados/shared-items';
 import { holdQueued, type HeldQueue } from '../hold.ts';
 import { defineHarnessModule } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 export default defineHarnessModule({
   name: 'shared-items',
   after: ['records'],
   compose({ catalog, harness }) {
-    const shared = createSharedItems();
     let held: Promise<HeldQueue> | null = null;
     const holdPushes = (): Promise<HeldQueue> => (held ??= holdQueued(harness(), 'engine.jobs', 'claimed_until', { kind: 'shared-items.push' }, { keep: true }));
     return {
-      tools: shared.tools,
-      undoTargets: shared.undoTargets,
+      tools: moduleTools('shared-items'),
       close: async () => {
         await (await held)?.release();
       },

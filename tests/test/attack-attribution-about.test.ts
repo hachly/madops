@@ -23,8 +23,8 @@ afterAll(async () => {
 const ADMIN = 'Acme Admin';
 type Model = 'first' | 'latest';
 const ABOUT: Record<Model, string> = {
-  first: 'Where each Contact first came from, and the revenue won from them.',
-  latest: 'Where each Contact came from most recently, and the revenue won from them.',
+  first: 'Where each Contact first came from, and the revenue won from them',
+  latest: 'Where each Contact came from most recently, and the revenue won from them',
 };
 
 function shotDir(): string {

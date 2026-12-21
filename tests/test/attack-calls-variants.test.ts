@@ -3,18 +3,8 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { newId } from '@mados/shared';
-import {
-  SEES_EVERYTHING,
-  ToolError,
-  createMemoryOperationStore,
-  createPostgresOperationStore,
-  type OperationStore,
-  type PermissionCheck,
-  type Runtime,
-  type ToolCaller,
-} from '@mados/tools';
-import { findProviderConnection, type TenantDatabase } from '@mados/db';
-import type { ClientBase } from 'pg';
+import { SEES_EVERYTHING, ToolError, type PermissionCheck, type Runtime, type ToolCaller } from '@mados/tools';
+import { findProviderConnection } from '@mados/db';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { BootOptions, Harness } from '../src/index.ts';
 import {
@@ -55,23 +45,6 @@ const providerSensitiveAllowed = (check: PermissionCheck): PermissionCheck => ({
   },
 });
 
-const keepsFailedNestedWrites = (db: TenantDatabase): Pick<TenantDatabase, 'withTenantClient'> => ({
-  withTenantClient: (tenant, fn) =>
-    db.withTenantClient(tenant, (client) => {
-      const query = client.query.bind(client) as (...args: unknown[]) => unknown;
-      const wrapped = new Proxy(client, {
-        get(target, prop, receiver) {
-          if (prop === 'query') {
-            return (...args: unknown[]) =>
-              typeof args[0] === 'string' && /^ROLLBACK TO SAVEPOINT nested_/.test(args[0]) ? Promise.resolve({ rows: [], rowCount: 0 }) : query(...args);
-          }
-          const value: unknown = Reflect.get(target, prop, receiver);
-          return typeof value === 'function' ? (value as (...a: unknown[]) => unknown).bind(target) : value;
-        },
-      }) as ClientBase;
-      return fn(wrapped as Parameters<typeof fn>[0]);
-    }),
-});
 
 const asTopLevelCalls =
   (runtime: () => Runtime) =>
@@ -83,24 +56,7 @@ const freshNestedIds = (context: Parameters<NonNullable<CallHooks['caller']>>[0]
   call: (name, input) => context.tools.call(name, input, { key: newId() }),
 });
 
-function forgetsEvents(): OperationStore {
-  const store = createPostgresOperationStore();
-  return {
-    claim: (key, record, tx) => (key.operationId.startsWith('event:') ? Promise.resolve({ status: 'claimed' }) : store.claim(key, record, tx)),
-    complete: (key, result, tx) => (key.operationId.startsWith('event:') ? Promise.resolve() : store.complete(key, result, tx)),
-    release: (key, tx) => (key.operationId.startsWith('event:') ? Promise.resolve() : store.release(key, tx)),
-  };
-}
 
-function keyedWithoutPrincipal(): OperationStore {
-  const store = createMemoryOperationStore();
-  const any = <K extends { principalKind: string; principalId: string }>(key: K): K => ({ ...key, principalKind: 'any', principalId: 'any' });
-  return {
-    claim: (key, record, tx) => store.claim(any(key), record, tx),
-    complete: (key, result, tx) => store.complete(any(key), result, tx),
-    release: (key, tx) => store.release(any(key), tx),
-  };
-}
 
 interface Variant {
   check: string;
@@ -123,7 +79,7 @@ const VARIANTS: Variant[] = [
     check: 'a failed nested call leaves nothing',
     broken: "a transaction that never rolls back to a nested call's savepoint",
     run: (h) => failedNestedCallLeavesNothing(h),
-    options: { runtimeDatabase: keepsFailedNestedWrites },
+    options: { runtimeFault: 'keep-failed-writes' },
     caught: /the failed nested call kept its contacts.update/,
   },
   {
@@ -198,14 +154,14 @@ const VARIANTS: Variant[] = [
     check: 'events replay',
     broken: 'an operation store that forgets provider events',
     run: (h) => eventsReplay(h),
-    options: { operations: forgetsEvents() },
+    options: { runtimeFault: 'forget-events' },
     caught: /two deliveries wrote 2 entries/,
   },
   {
     check: 'event ids are their connections',
     broken: 'operations keyed without their principal',
     run: (h) => eventIdsAreTheirConnections(h),
-    options: { operations: keyedWithoutPrincipal() },
+    options: { runtimeFault: 'operation-without-principal' },
     caught: /B's event with A's event id wrote 0 entries/,
   },
   {

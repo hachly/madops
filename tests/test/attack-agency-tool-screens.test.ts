@@ -475,7 +475,7 @@ describe('who is offered what, and the tools still refuse', () => {
     }
   }, LONG);
 
-  it('Sam on a Role with Clients edit but not manage settings: the locks read only (a locked one says so, an unlocked one shows nothing), and clients.settings.lock refuses him', async () => {
+  it('Sam on a Role with Clients edit but not manage settings: no lock shows, locked or not, and clients.settings.lock refuses him', async () => {
     const acme = sub('Acme');
     ok(await owner().call('clients.settings.lock', { id: acme, settings: ['name'], locked: true }), 'Harbor locks the name');
     try {
@@ -487,11 +487,10 @@ describe('who is offered what, and the tools still refuse', () => {
         const may = mayAnswered(page, 'clients.settings.lock');
         await page.goto(`/agency/clients/${acme}`);
         await may;
-        const name = page.getByTestId('client-lock-name');
-        await name.waitFor({ state: 'visible', timeout: WAIT });
+        await page.getByTestId('client-general').waitFor({ state: 'visible', timeout: WAIT });
         await page.waitForTimeout(500);
-        expect(await name.innerText()).toContain('Locked by the agency');
         expect(await page.getByRole('switch', { name: /^Lock / }).count(), 'no lock switch').toBe(0);
+        expect(await page.getByTestId('client-lock-name').count(), 'a locked setting shows nothing').toBe(0);
         expect(await page.getByTestId('client-lock-timeZone').count(), 'an unlocked setting shows nothing').toBe(0);
         expect(code(await rest('Sam').call('clients.settings.lock', { id: acme, settings: ['name'], locked: false }))).toBe('forbidden');
       });
@@ -502,7 +501,7 @@ describe('who is offered what, and the tools still refuse', () => {
   }, LONG);
 });
 
-describe('the client page\'s "Locked by the agency" switches', () => {
+describe('the client page\'s "Locked" switches', () => {
   it("Harbor locks Acme's name, Brand, time zone, logo and address from the switches; Acme's Admin finds each locked in Business profile and refused by clients.update, while Harbor's Owner still changes them", async () => {
     const acme = sub('Acme');
     const browser = await h.browser();
@@ -536,7 +535,7 @@ describe('the client page\'s "Locked by the agency" switches', () => {
       expect(await admin.locator('#profile-zone').isDisabled(), 'the time zone').toBe(true);
       expect(await admin.locator('#profile-line1').isDisabled(), 'the address').toBe(true);
       expect(await admin.getByTestId('profile-logo-choose').isDisabled(), 'the logo').toBe(true);
-      expect(await admin.getByText('Managed by your agency').count(), 'each says why').toBeGreaterThanOrEqual(3);
+      expect(await admin.getByText('Set for the whole Account').count(), 'a locked field carries no note: it is disabled').toBe(0);
 
       const d = rest('Acme Admin', 'Acme');
       const errorsBefore = h.unexpectedErrors.length;

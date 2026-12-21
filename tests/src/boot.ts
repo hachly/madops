@@ -2,72 +2,45 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomBytes } from 'node:crypto';
-import { createApprovalSource, createApprovalTools } from '@mados/approvals';
+import { createApprovalSource } from '@mados/approvals';
 import { apart, createTenantDatabase, type TenantDatabase } from '@mados/db';
-import { WorkflowVersions, chargeHoldGate, maintain, markGrantRevoked, workflowAiStepSource, workflowSource, writeHoldsSource, type SendProvider } from '@mados/engine';
-import { holdMoneyCallsBy } from '@mados/payments';
-import {
-  createAuthenticate,
-  createFakeOidcProvider,
-  provisionBrandHost,
-  requestOrigin,
-  type CredentialLookup,
-  type MemberLookup,
-  type ScopedCredentialLookup,
-  type FakeOidcProvider,
-  type GrantLookup,
-  type ProxyTrust,
-  type RefusalReason,
-} from '@mados/identity';
-import { NO_NETWORK, createCodeRuntime, scriptRunner } from '@mados/code-runtime';
-import { settleRelays } from '@mados/outbox';
-import type { RecordsModule, RecordsOptions } from '@mados/records';
+import { WorkflowVersions, maintain, markGrantRevoked, workflowAiStepSource, workflowSource, writeHoldsSource, type SendProvider } from '@mados/engine';
+import { createFakeOidcProvider, provisionBrandHost, requestOrigin, type MemberLookup, type ScopedCredentialLookup, type FakeOidcProvider, type GrantLookup, type ProxyTrust, type RefusalReason } from '@mados/identity';
+import type { PhoneOptions } from '@mados/phone';
+import type { SlackApi } from '@mados/integrations';
+import { DEFAULT_FILE_ORIGIN, type RecordsOptions } from '@mados/records';
 import type { WalletLimits } from '@mados/wallet';
 import { createPermissionCheck, laterSwitches, createRoleStore, type AgentGrant, type ApprovalSource, type GrantSource, type PrincipalSources, type RoleStore, type Source } from '@mados/roles';
 import { newId, type Principal, type TenantContext } from '@mados/shared';
-import {
-  NoteStore,
-  createApiApp,
-  recipientLinks,
-  createNotesTools,
-  createPostgresOperationStore,
-  scheduleOperationSweep,
-  createRegistry,
-  createRuntime,
-  journalGaps,
-  syncToolRights,
-  restRoute,
-  type AnyTool,
-  type InboundArchive,
-  type OperationStore,
-  type PermissionCheck,
-  type Turnstile,
-  type Registry,
-  type Reservations,
-  type Runtime,
-  type Surface,
-} from '@mados/tools';
+import { NoteStore, createNotesTools, indexTools, journalGaps, restRoute, type AnyTool, type CliManifest, type InboundArchive, type PermissionCheck, type Turnstile, type Registry, type Runtime, type Surface } from '@mados/tools';
 import pg from 'pg';
 import { loadGeneratedClient, type ClientFetch, type GeneratedClientModule } from './client.ts';
 import { cloneTemplate, dropDatabase, type DatabaseTarget } from './database.ts';
 import { emptyInstallTemplate } from './template.ts';
 import { startBrowser, type HarnessBrowser, type HarnessBrowserOptions } from './browser.ts';
-import { startHarnessDispatcher, type HarnessDispatcher } from './dispatch.ts';
+import { type HarnessDispatcher } from './dispatch.ts';
 import { cliDriver, internalDriver, mcpDriver, primeCli, restDriver, type Driver } from './drivers.ts';
 import { RELAY_EVENT_PATH } from '@mados/relay';
-import { takenRelayEvents } from '@mados/platform-module';
-import { startHarnessEngine, type DeployCheck, type HarnessEngine } from './engine.ts';
+import { takenRelayEvents, type OwnProviderService } from '@mados/platform-module';
+import { type HarnessEngine } from './engine.ts';
 import { REVOKE_PATH, SIGN_IN_PATHS, signIn, tokenHandler } from './sign-in.ts';
-import { createStepContracts, type StepContracts } from './step-contracts.ts';
+import { httpBridge, bridged, rustDispatcher, rustEngine, rustRuntime, startRustServer, type BridgeHandler, type RustServer } from './rust-server.ts';
+import type { RuntimeFault } from './runtime-faults.ts';
+import { permissionOverrides, rustApprovalSource, rustCheck } from './rust-permissions.ts';
+import { moduleTools, RustTools } from './rust-tools.ts';
+import { SETUP_TOKEN } from './modules/account.ts';
+import { NEUTRAL_DOMAIN } from './modules/brands.ts';
+import { signupHosts } from './seed.ts';
+import { createStepContracts } from './step-contracts.ts';
 import { createFakeProviders, type FakeProviders } from './fakes.ts';
 import { createGrantStore, type GrantInput, type GrantStore, type HarnessGrant } from './grants.ts';
-import { SHARED_PRINCIPALS, loadHarnessModules, type ExampleFill, type HarnessModuleDeps, type HarnessModuleParts, type HarnessPrincipals, type ObjectMaker, type UndoStateReader } from './modules/define.ts';
+import { SHARED_PRINCIPALS, loadHarnessModules, type RecordsModule, type RustSeam, type ExampleFill, type HarnessModuleParts, type HarnessPrincipals, type ObjectMaker, type UndoStateReader } from './modules/define.ts';
 import { createPrincipalStores, type HarnessImport, type HarnessLiveAgent, type HarnessMember, type HarnessOperatorAccess, type PrincipalStores } from './principals.ts';
 import { currentBrandOf, defaultBrandOf, readWorld, type BrandInfo, type SubAccountInfo, type UserInfo, type World } from './world.ts';
 
 export interface ToolDeps {
+  fixtures: RustTools;
   sideDb: TenantDatabase;
   pools: { app: pg.Pool; migrator: pg.Pool };
   db: TenantDatabase;
@@ -81,20 +54,24 @@ export interface ToolDeps {
 
 export type ToolFactory = (deps: ToolDeps) => AnyTool[];
 
-export const defaultTools: ToolFactory = ({ db, now, modules }) => [
+export const defaultTools: ToolFactory = ({ modules, fixtures }) => [
   ...createNotesTools(new NoteStore()),
-  ...createApprovalTools({ db, now }),
-  ...modules.flatMap((module) => module.tools),
+  ...[...moduleTools('approvals'), ...modules.flatMap((module) => module.tools)].map((tool) => fixtures.original(tool)),
 ];
 
 export interface BootOptions {
   turnstile?: Turnstile;
   tools?: ToolFactory;
+  providers?: {
+    own?: OwnProviderService;
+    phone?: (deps: Pick<ToolDeps, 'pools' | 'sideDb' | 'fakes'>) => Pick<PhoneOptions, 'carrier' | 'files' | 'links'>;
+    slack?: SlackApi;
+  };
   permissions?: (check: PermissionCheck) => PermissionCheck;
   approvals?: (source: ApprovalSource) => ApprovalSource;
   now?: () => number;
-  operations?: OperationStore;
-  runtimeDatabase?: (db: TenantDatabase) => Pick<TenantDatabase, 'withTenantClient'>;
+  runtimeFault?: RuntimeFault;
+  afterRecordRead?: () => Promise<void>;
   runtimeRegistry?: (registry: Registry) => Registry;
   database?: DatabaseTarget;
   pools?: { app?: number; migrator?: number; side?: number };
@@ -120,13 +97,6 @@ function relayFromEnv(value: string | undefined): BootOptions['relay'] {
   if (value === undefined || value === '' || value === '0') return undefined;
   const named = value === '1' ? ['phone', 'texts', 'email'] : value.split(',').map((name) => name.trim());
   return { ai: named.includes('ai'), phone: named.includes('phone'), texts: named.includes('texts'), email: named.includes('email'), channels: named.includes('channels'), social: named.includes('social'), calendars: named.includes('calendars'), mailboxes: named.includes('mailboxes'), payments: named.includes('payments') };
-}
-
-export class LostCommit extends Error {
-  constructor(tool: string) {
-    super(`the harness lost ${tool}'s commit after its handler ran`);
-    this.name = 'LostCommit';
-  }
 }
 
 export interface HarnessClock {
@@ -191,6 +161,7 @@ export interface PlacedVisitor {
 }
 
 export interface Harness {
+  readonly rust: RustServer;
   readonly database: DatabaseTarget;
   readonly pools: { admin: pg.Pool; migrator: pg.Pool; app: pg.Pool };
   readonly db: TenantDatabase;
@@ -220,12 +191,7 @@ export interface Harness {
   currentStep: string | null;
   readonly engine: HarnessEngine | null;
   readonly workerParts: {
-    readonly permissions: PermissionCheck;
-    readonly operations: OperationStore;
-    readonly versions: WorkflowVersions;
-    readonly reservations: Reservations | null;
     readonly sendProviders: Readonly<Record<string, SendProvider>>;
-    readonly stepContracts: StepContracts;
   };
   readonly clock: HarnessClock;
   browser(options?: HarnessBrowserOptions): Promise<HarnessBrowser>;
@@ -333,17 +299,6 @@ function fail(message: string): never {
 const VARIANTS_ON_PURPOSE = /\/tests\/test\/(?:[^/]+-variants\.test\.ts|fixture-tools\.ts):/;
 const listed = (stack: string): boolean => VARIANTS_ON_PURPOSE.test(stack);
 
-function hosted(database: Pick<TenantDatabase, 'withTenantClient'>, host: () => string | undefined): Pick<TenantDatabase, 'withTenantClient'> {
-  return {
-    withTenantClient: (ctx, fn) =>
-      database.withTenantClient(ctx, async (client) => {
-        const at = host();
-        if (at !== undefined) await client.query(`SELECT set_config('mados.request_host', $1, true)`, [at]);
-        return fn(client);
-      }),
-  };
-}
-
 const HARNESS_EDGE: ProxyTrust = {
   trustedProxies: ['127.0.0.1'],
   peerAddress: (request) => (request.headers.has('x-forwarded-for') ? '127.0.0.1' : undefined),
@@ -362,11 +317,9 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
     for (const module of [...composed].reverse()) await module.close?.();
   };
   const endPools = async () => {
-    holdMoneyCallsBy(null);
     for (const pool of [app, side, migrator, admin]) pool.on('error', () => undefined);
     await Promise.allSettled([app.end(), side.end(), migrator.end(), admin.end()]);
   };
-  holdMoneyCallsBy(chargeHoldGate(migrator));
   try {
     if (owned) await admin.query(FAULTS_SQL);
     const world = await readWorld(migrator);
@@ -456,7 +409,7 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
     fakes.bindClock(now);
     const linkKey = randomBytes(32);
     const source = createApprovalSource({ db, now, linkKey });
-    const approvals = options.approvals ? options.approvals(source) : source;
+    const approvals = options.approvals ? options.approvals(rustApprovalSource(source)) : source;
     const versions = new WorkflowVersions(migrator, now);
     await maintain(migrator);
     const handed: Required<Pick<HarnessPrincipals, 'sources'>> & Omit<HarnessPrincipals, 'sources'> = { sources: {} };
@@ -491,28 +444,8 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
       sendLimits: { on: (tenant, grantId) => handed.sources.sendLimits?.on(tenant, grantId) ?? Promise.resolve(false) },
       approvals,
     };
-    const grantLookup: GrantLookup = {
+    const standInMember: MemberLookup = {
       async find(query) {
-        return (await grants.lookup.find(query)) ?? (await handed.grants?.lookup.find(query)) ?? null;
-      },
-    };
-    const credentials: CredentialLookup = {
-      find: (query) => handed.credentials?.find(query) ?? Promise.resolve(null),
-      findClient: (query) => handed.credentials?.findClient?.(query) ?? Promise.resolve(null),
-    };
-    const scopedCredentials: ScopedCredentialLookup = {
-      async find(query) {
-        for (const one of shared.scopedCredentials) {
-          const found = (await one.find(query)) ?? null;
-          if (found !== null) return found;
-        }
-        return null;
-      },
-    };
-    const memberSubjects: MemberLookup = {
-      async find(query) {
-        const handedMember = (await handed.memberSubjects?.find(query)) ?? null;
-        if (handedMember !== null) return handedMember;
         const standIn = principals.members.all().find((m) => m.accountId === query.accountId && m.subject === query.subject && m.active);
         if (!standIn) return null;
         const { rows } = await migrator.query<{ brand_id: string }>('SELECT brand_id FROM sub_accounts WHERE id = $1 AND account_id = $2', [standIn.subAccountId, standIn.accountId]);
@@ -525,13 +458,10 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
     let composedRuntime: Runtime | null = null;
     let built: Harness | null = null;
     const check = createPermissionCheck({ db, sources });
-    const permissions = options.permissions ? options.permissions(check) : check;
-    const recordHooks: HarnessModuleDeps['recordHooks'] = { undoTargets: {}, fileOwners: {}, tools: {} };
+    const permissions = options.permissions ? options.permissions(rustCheck(check)) : check;
     const stepContracts = createStepContracts();
-    const deployChecks: DeployCheck[] = [];
     let recordsModule: RecordsModule | undefined;
     let recordProducer: { name: string; module: string } | null = null;
-    let reservations: { module: string; value: Reservations } | null = null;
     const makers: Record<string, ObjectMaker> = harnessMakers(migrator, world);
     const declaredBy = new Map<string, string>(Object.keys(makers).map((name) => [name, 'the harness (boot.ts)']));
     const makerOwners: Record<string, string[]> = {};
@@ -542,8 +472,25 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
     const webhooks = new Map<string, { tool: string; module: string }>();
     const sendProviders = new Map<string, { provider: SendProvider; module: string }>();
     const trust: ProxyTrust = options.trust ?? HARNESS_EDGE;
+    const bridgeRoutes: Record<string, BridgeHandler> = {};
+    let rust: RustServer | null = null;
+    const rustSeam: RustSeam = {
+      bridge(route, handler) {
+        if (bridgeRoutes[route]) throw new Error(`two harness modules serve the Rust bridge route ${route}`);
+        bridgeRoutes[route] = handler;
+      },
+      server() {
+        if (!rust) throw new Error('the Rust server starts once every module has composed');
+        return rust;
+      },
+    };
+    const fixtures = new RustTools(rustSeam, now);
     const relayed = options.relay ?? relayFromEnv(process.env['E2E_RELAY']);
-    const moduleOptions: BootOptions = relayed ? { ...options, relay: relayed } : options;
+    const moduleOptions: BootOptions = { ...options, ...(relayed ? { relay: relayed } : {}) };
+    const wrap = options.records?.wrap;
+    if (wrap) {
+      moduleOptions.records = { ...options.records, wrap: (records) => wrap({ ...records, tools: records.tools.map((tool) => fixtures.original(tool)) }) };
+    }
     for (const module of await loadHarnessModules()) {
       const parts = await module.compose({
         pools: { app, migrator },
@@ -555,7 +502,6 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
         records: recordsModule,
         options: moduleOptions,
         onError: (source, error) => unexpectedErrors.push({ tool: source, error }),
-        recordHooks,
         catalog: () => catalog,
         runtime: () => {
           if (!composedRuntime) throw new Error('the runtime is made once every module has composed');
@@ -568,16 +514,10 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
         stepContracts,
         linkKey,
         trust,
+        rust: rustSeam,
       });
-      if (parts.deployCheck) deployChecks.push(parts.deployCheck);
       composed.push({ ...parts, name: module.name });
-      Object.assign(recordHooks.undoTargets, parts.undoTargets);
-      Object.assign(recordHooks.fileOwners, parts.fileOwners);
       if (parts.records) recordsModule = parts.records;
-      if (parts.reservations) {
-        if (reservations) throw new Error(`harness modules ${reservations.module} and ${module.name} both give the Wallet's reservations`);
-        reservations = { module: module.name, value: parts.reservations };
-      }
       if (parts.recordProducer !== undefined) {
         if (recordProducer) {
           throw new Error(`harness modules ${recordProducer.module} and ${module.name} both declare a Record producer (${recordProducer.name}, ${parts.recordProducer}); one module makes the Records the suites point at`);
@@ -650,129 +590,31 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
       return composedRuntime;
     };
     const toolAdvance: ((ms: number) => Promise<void>)[] = [];
-    const tools = (options.tools ?? defaultTools)({ pools: { app, migrator }, db, sideDb, fakes, now, records, modules: composed, runtime: composedRuntimeOf, onAdvance: (work) => toolAdvance.push(work) });
-    const registry = createRegistry(tools);
-    primeCli(registry);
-    await syncToolRights(migrator, registry);
+    const tools = (options.tools ?? defaultTools)({ fixtures, pools: { app, migrator }, db, sideDb, fakes, now, records, modules: composed, runtime: composedRuntimeOf, onAdvance: (work) => toolAdvance.push(work) });
+    const registry = indexTools(tools);
     const journal = await journalGaps(migrator, registry);
     if (journal.tools.length > 0) throw new Error(`The recovery journal misses what these tools end:\n- ${journal.tools.join('\n- ')}`);
-    for (const tool of tools) recordHooks.tools[tool.name] = tool;
-    const operations = options.operations ?? createPostgresOperationStore();
     catalog = registry.tools;
-    const requestHost = new AsyncLocalStorage<string>();
-    const runtime = createRuntime({
-      registry: options.runtimeRegistry ? options.runtimeRegistry(registry) : registry,
-      permissions,
-      database: hosted(options.runtimeDatabase ? options.runtimeDatabase(db) : db, () => requestHost.getStore()),
-      sideDatabase: sideDb,
-      operations,
-      now,
-      onUnexpectedError: (error, tool) => {
-        if (!(error instanceof LostCommit)) unexpectedErrors.push({ tool, error });
-      },
-      ...(reservations ? { reservations: reservations.value } : {}),
-      ...(options.inbound ? { inbound: options.inbound } : {}),
-    });
-    composedRuntime = runtime;
-    const dispatch =
-      (options.dispatch ?? options.engine === true)
-        ? startHarnessDispatcher({
-            system: migrator,
-            database: db,
-            registry,
-            permissions,
-            operations,
-            fakes,
-            now,
-            ...(typeof options.dispatch === 'object' ? { rates: options.dispatch.rates } : {}),
-            providers: Object.fromEntries([...sendProviders].map(([channel, given]) => [channel, given.provider])),
-            ...(reservations ? { reservations: reservations.value } : {}),
-            onError: (source, error) => unexpectedErrors.push({ tool: source, error }),
-          })
-        : null;
-    if (dispatch) composed.push({ name: 'dispatch', tools: [], close: () => dispatch.stop() });
-    const sweep = scheduleOperationSweep(migrator, { onError: (error) => unexpectedErrors.push({ tool: 'operations.sweep', error }) });
-    composed.push({ name: 'operations', tools: [], close: () => sweep.stop() });
+    const runtimeRegistry = options.runtimeRegistry?.(registry) ?? registry;
+    fixtures.register(tools, registry, runtimeRegistry);
+    const dispatch = (options.dispatch ?? options.engine === true) ? rustDispatcher(rustSeam) : null;
     let holding: readonly string[] = [];
-    const held = new Map<string, number>();
     const moveModules = async (ms: number) => {
       await migrator.query(
         `UPDATE tool_attempts SET last_at = last_at - make_interval(secs => $1::double precision / 1000), paused_until = paused_until - make_interval(secs => $1::double precision / 1000),
            told_at = told_at - make_interval(secs => $1::double precision / 1000), forget_at = forget_at - make_interval(secs => $1::double precision / 1000)`,
         [ms],
       );
-      for (const module of composed) {
-        if (holding.includes(module.name)) {
-          held.set(module.name, (held.get(module.name) ?? 0) + ms);
-          continue;
-        }
-        const waited = held.get(module.name) ?? 0;
-        held.delete(module.name);
-        await module.advance?.(ms + waited);
-      }
+      await rustSeam.server().each('advance', { ms, holding });
       for (const work of toolAdvance) await work(ms);
     };
-    const engine = options.engine
-      ? startHarnessEngine({
-          target: database,
-          system: migrator,
-          database: db,
-          registry,
-          permissions,
-          operations,
-          versions,
-          now,
-          clock,
-          onError: (source, error) => unexpectedErrors.push({ tool: source, error }),
-          ...(dispatch ? { dispatch } : {}),
-          ...(reservations ? { reservations: reservations.value } : {}),
-          moved: moveModules,
-          stepContracts,
-          deployChecks: () => deployChecks,
-        })
-      : null;
-    if (engine) composed.push({ name: 'engine', tools: [], close: () => engine.stop() });
-    let browser: Promise<HarnessBrowser> | null = null;
-    composed.push({ name: 'browser', tools: [], close: async () => (browser ? (await browser.catch(() => null))?.close() : undefined) });
+    const engine = options.engine ? rustEngine(rustSeam, stepContracts, async (ms) => {
+      clock.offsetMs += ms;
+      await moveModules(ms);
+    }) : null;
     const refusals: RefusalReason[] = [];
-    const authenticate = createAuthenticate({
-      now,
-      pool: app,
-      provider,
-      grants: grantLookup,
-      credentials,
-      scoped: scopedCredentials,
-      members: memberSubjects,
-      trust,
-      onRefusal: (reason) => refusals.push(reason),
-    });
-    const losing = new Map<string, number>();
-    const apiRuntime: Runtime = {
-      ...runtime,
-      run(name, input, callOptions) {
-        const left = losing.get(name) ?? 0;
-        if (left <= 0) return runtime.run(name, input, callOptions);
-        losing.set(name, left - 1);
-        return runtime.run(name, input, {
-          ...callOptions,
-          beforeRelease: async (client, data) => {
-            await callOptions.beforeRelease?.(client, data);
-            throw new LostCommit(name);
-          },
-        });
-      },
-    };
-    const mcpScripts = createCodeRuntime({ network: NO_NETWORK });
-    composed.push({ name: 'mcp-scripts', tools: [], close: () => mcpScripts.close() });
-    const apiApp = createApiApp({ runtime: apiRuntime, authenticate, linkKey, hostOf: (request) => requestOrigin(request, trust)?.host ?? new URL(request.url).host, codeMode: scriptRunner(mcpScripts) });
     const hostOf = (request: Request): string => requestOrigin(request, trust)?.host ?? new URL(request.url).host;
-    for (const route of composed.flatMap((module) => module.routes ?? [])) {
-      const { host } = route;
-      const method = route.method ?? 'GET';
-      if (host) apiApp.on(method, route.path, async (c, next) => (host(hostOf(c.req.raw)) ? route.fetch(c.req.raw) : next()));
-      else apiApp.on(method, route.path, (c) => route.fetch(c.req.raw));
-    }
-    {
+    const relayReceiver = () => {
       const { relay } = fakes;
       const receivers: Record<string, (body: string) => Promise<Response>> = {};
       for (const [provider, declared] of webhooks) {
@@ -780,38 +622,102 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
         if (tool) receivers[declared.tool] = (body) => Promise.resolve(api.request(`https://${world.brands[0]?.host ?? 'localhost'}${restRoute(tool).path}`, { method: 'POST', body, headers: { 'content-type': 'application/json' } }));
       }
       for (const module of composed) Object.assign(receivers, module.relayReceivers ?? {});
-      const take = relay.route(receivers, takenRelayEvents(migrator));
-      apiApp.on('POST', RELAY_EVENT_PATH, (c) => take(c.req.raw));
-    }
+      return relay.route(receivers, takenRelayEvents(migrator));
+    };
     const standIn = () => {
       if (!built) throw new Error('the harness is made once boot returns');
       return signIn(built);
     };
     const tokens = tokenHandler({ pool: migrator, now, standIn });
-    apiApp.get(SIGN_IN_PATHS.authorization, (c) => standIn().authorize(c.req.raw, hostOf(c.req.raw)));
-    for (const path of [SIGN_IN_PATHS.token, REVOKE_PATH]) apiApp.all(path, (c) => tokens.fetch(c.req.raw, hostOf(c.req.raw)));
-    const viaApp = (request: Request) => requestHost.run(hostOf(request), () => Promise.resolve(apiApp.fetch(request)));
-    const recipient = recipientLinks(composed.flatMap((module) => module.recipientLinks?.(viaApp) ?? []));
-    const throughFront = (request: Request) => (recipient.matches(request) ? requestHost.run(hostOf(request), () => recipient.fetch(request)) : null);
+    const receiveRelay = relayReceiver();
+    {
+      const { inbound, turnstile, afterRecordRead } = options;
+      const withTenantClient = Reflect.get(db, 'withTenantClient');
+      rustSeam.bridge('runtime/renew-claim', async ({ tenant }) => {
+        if (db.withTenantClient === withTenantClient) return {};
+        return db.withTenantClient(tenant as TenantContext, () => Promise.resolve({ path: '{claim,until}' }));
+      });
+      if (afterRecordRead) rustSeam.bridge('runtime/record-read', async () => {
+        await afterRecordRead();
+        return {};
+      });
+      if (inbound) {
+        rustSeam.bridge('inbound/keep', ({ event }) => inbound.keep(event as Parameters<InboundArchive['keep']>[0]));
+        rustSeam.bridge('inbound/open', ({ message }) => inbound.open(message));
+      }
+      const senders = { ...fakes.sendProviders(), ...Object.fromEntries([...sendProviders].map(([channel, given]) => [channel, given.provider])) };
+      rust = await startRustServer({
+        app: database.app,
+        migrator: database.migrator,
+        now,
+        frozen: () => baseNow !== Date.now,
+        trust,
+        env: {
+          MADOS_HARNESS_FAULT: afterRecordRead ? 'pause-record-read' : options.runtimeFault ?? '',
+          MADOS_HARNESS_BULK_POLL_MS: String(options.records?.bulkPollMs ?? 50),
+          ...(options.runtimeFault === 'single-client' ? { MADOS_DB_APP_POOL: '1' } : {}),
+          ...permissionOverrides(rustSeam, options, permissions, approvals),
+          MADOS_HARNESS_SENDERS: JSON.stringify(Object.entries(senders).map(([channel, { timeoutMs, retryWithoutReceipt }]) => ({ channel, timeoutMs, retryWithoutReceipt }))),
+          MADOS_NEUTRAL_DOMAIN: NEUTRAL_DOMAIN,
+          MADOS_FILE_ORIGIN: options.records?.fileOrigin ?? DEFAULT_FILE_ORIGIN,
+          MADOPS_HARNESS_FILE_SECRET: options.records?.fileSecret ? JSON.stringify([...options.records.fileSecret]) : '',
+          MADOS_SIGNUP_HOSTS: signupHosts(options.empty).join(','),
+          MADOS_SETUP_TOKEN: SETUP_TOKEN,
+          MADOS_HARNESS_INBOUND: inbound ? '1' : '',
+          ...(turnstile ? { MADOS_HARNESS_TURNSTILE_SITE_KEY: turnstile.siteKey } : {}),
+        },
+        bridge: Object.assign(bridgeRoutes, {
+          jwks: ({ issuer }) => Promise.resolve(provider.jwks(String(issuer))),
+          'grants/find': (query) => grants.lookup.find(query as unknown as Parameters<GrantLookup['find']>[0]),
+          'sources/grants': ({ tenant }) => grants.source.find(tenant as TenantContext),
+          'sources/operators': ({ tenant }) => principals.operators.source.find(tenant as TenantContext),
+          'sources/liveAgents': ({ tenant }) => principals.liveAgents.source.find(tenant as TenantContext),
+          'sources/imports': ({ tenant }) => principals.imports.source.find(tenant as TenantContext),
+          'sources/members': ({ tenant }) => principals.members.source.find(tenant as TenantContext),
+          'members/subjects': (query) => standInMember.find(query as unknown as Parameters<MemberLookup['find']>[0]),
+          ...(turnstile ? { 'turnstile/verify': bridged((response, hostname, prompt) => turnstile.verify(String(response), String(hostname), prompt as Parameters<Turnstile['verify']>[2])) } : {}),
+          ...httpBridge(fakes.http),
+          'fakes/relay/fetch': async ({ method, url, headers, bodyBase64 }) => {
+            const body = typeof bodyBase64 === 'string' ? Buffer.from(bodyBase64, 'base64') : null;
+            const answer = await fakes.relay.fetch(new Request(String(url), { method: String(method), headers: headers as [string, string][], ...(body ? { body } : {}) }));
+            return { status: answer.status, body: await answer.text() };
+          },
+          ...Object.fromEntries(
+            Object.entries(senders).flatMap(([channel, sender]): [string, BridgeHandler][] => [
+              [`fakes/engine/send/${channel}`, ({ request, timeoutMs, mayWrite }) => sender.send(request as Parameters<SendProvider['send']>[0], { timeoutMs: Number(timeoutMs), mayWrite: () => mayWrite === true })],
+              [`fakes/engine/lookup/${channel}`, ({ ref, options: asked }) => sender.lookup(String(ref), asked as Parameters<SendProvider['lookup']>[1])],
+            ]),
+          ),
+        } satisfies Record<string, BridgeHandler>),
+      });
+      const started = rust;
+      composed.push({ name: 'rust-server', tools: [], close: () => started.close().finally(() => fixtures.close()) });
+    }
+    let browser: Promise<HarnessBrowser> | null = null;
+    composed.push({ name: 'browser', tools: [], close: async () => (browser ? (await browser.catch(() => null))?.close() : undefined) });
+    const toRust = async (request: Request): Promise<Response> => {
+      const path = new URL(request.url).pathname;
+      if (path === SIGN_IN_PATHS.authorization && request.method === 'GET') return standIn().authorize(request, hostOf(request));
+      if (path === SIGN_IN_PATHS.token || path === REVOKE_PATH) return tokens.fetch(request, hostOf(request));
+      if (path === RELAY_EVENT_PATH && request.method === 'POST') return receiveRelay(request);
+      return rustSeam.server().fetch(request);
+    };
     const api = {
-      request: (url: string, init: RequestInit = {}) => {
-        const target = new URL(url, 'http://localhost');
-        if (recipient.matches(new Request(target, { method: init.method ?? 'GET', headers: init.headers ?? {} }))) return throughFront(new Request(target, init)) as Promise<Response>;
-        return requestHost.run(hostOf(new Request(new URL(url, 'http://localhost'), { headers: init.headers ?? {} })), () => apiApp.request(url, init));
-      },
-      fetch: (request: Request) => throughFront(request) ?? requestHost.run(hostOf(request), () => apiApp.fetch(request)),
+      request: (url: string, init: RequestInit = {}) => toRust(new Request(new URL(url, 'http://localhost'), init)),
+      fetch: toRust,
+    };
+    const harnessRuntime = rustRuntime(runtimeRegistry, now, rust);
+    composedRuntime = harnessRuntime;
+    const fromRust = async (server: RustServer) => {
+      const { unexpected, refusals: refused } = await server.drain();
+      unexpectedErrors.push(...unexpected);
+      refusals.push(...(refused as RefusalReason[]));
     };
     fakes.relay.bindInstall((request) => Promise.resolve(api.fetch(request)));
     const sendTo: ClientFetch = options.fetch ? options.fetch(api) : (url, init) => Promise.resolve(api.request(url, init));
     const settleWork = async () => {
-      if (!dispatch) {
-        for (const module of composed) await module.drain?.();
-        return;
-      }
-      await dispatch.settle();
-      for (const module of composed) await module.settle?.();
-      await settleRelays();
-      await dispatch.settle();
+      await rustSeam.server().each('settle');
+      await fromRust(rustSeam.server());
     };
     let settling = 0;
     let settlingSince = 0;
@@ -843,7 +749,20 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
       await settle();
       return { status: response.status, body: await response.text(), answeredAt };
     });
-    const client = await loadGeneratedClient(registry);
+    const catalogue = await rust.harness('catalogue') as {
+      manifest: CliManifest;
+      routes: GeneratedClientModule['ROUTES'];
+      bindings: { name: string; ingress: boolean; includes: string[] }[];
+    };
+    // Providers attach signed ingress and compute included tools during server startup.
+    for (const { name, ingress, includes } of catalogue.bindings) {
+      const tool = registry.get(name);
+      if (!tool) continue;
+      if (ingress) tool.ingress ??= { verify() { throw new Error(`${name} verifies in madops-server`); } };
+      if (includes.length) tool.includes = includes;
+    }
+    primeCli(registry, catalogue.manifest);
+    const client = await loadGeneratedClient(registry, catalogue.routes);
     const roles = createRoleStore(db);
 
     const subAccountOf = (name: string | null | undefined): SubAccountInfo | null =>
@@ -898,7 +817,7 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
         (sub ? world.brands.find((b) => b.id === sub.brandId) : undefined) ??
         world.brands.find((b) => b.accountId === accountId && b.isDefault) ??
         (world.install?.accountId === accountId ? world.install : undefined);
-      const driver = internalDriver({ registry, runtime, tenant, surface });
+      const driver = internalDriver({ registry, client, runtime: harnessRuntime, tenant, surface });
       const settled: Driver = {
         surface: driver.surface,
         async call(tool, input, callOptions) {
@@ -970,12 +889,13 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
     }
 
     const harness: Harness = {
+      rust,
       database,
       pools: { admin, migrator, app },
       db,
       world,
       registry,
-      runtime,
+      runtime: harnessRuntime,
       inbound: options.inbound ?? null,
       fakes,
       grants,
@@ -1000,27 +920,23 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
       engine,
       dispatch,
       workerParts: {
-        permissions,
-        operations,
-        versions,
-        reservations: reservations?.value ?? null,
         sendProviders: { ...fakes.sendProviders(), ...Object.fromEntries([...sendProviders].map(([channel, given]) => [channel, given.provider])) },
-        stepContracts,
       },
       browser(options) {
         browser ??= startBrowser(harness, options);
         return browser;
       },
       async restart(name) {
-        const module = composed.find((m) => m.name === name);
-        if (!module) throw new Error(`no module ${name} is composed in this harness`);
-        if (!module.restart) throw new Error(`the ${name} module gives no restart in tests/src/modules/${name}.ts`);
-        await module.restart();
+        const server = rustSeam.server();
+        if (name === 'jobs') {
+          await fromRust(server);
+          await server.restart();
+        } else await server.hook(name, 'restart');
         await settle();
       },
       loseCommit(tool, times = 1) {
         if (!registry.get(tool)) throw new Error(`no tool named ${tool} to lose the commit of`);
-        losing.set(tool, (losing.get(tool) ?? 0) + times);
+        rustSeam.server().loseCommit(tool, times);
       },
       clock: {
         now,
@@ -1036,7 +952,6 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
             if (engine) await engine.advance(ms);
             else {
               clock.offsetMs += ms;
-              await dispatch?.move(ms);
               await moveModules(ms);
             }
           } finally {
@@ -1306,6 +1221,7 @@ export async function boot(options: BootOptions = {}): Promise<Harness> {
       },
     };
     built = harness;
+    if (options.database) await rust.hook('account', 'settle');
     return harness;
   } catch (err) {
     await closeModules().catch(() => undefined);

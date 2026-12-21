@@ -4,7 +4,8 @@
 
 import { Button, Card, Notice, PageHeader, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import type { ReactNode } from 'react';
-import { useToolQuery, type Query } from '../../api/api-context.tsx';
+import type { Query } from '../../api/api-context.tsx';
+import { useMetric } from '../../api/metric-reads.ts';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
@@ -47,7 +48,7 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
   const base = span ? { period: span, timeZone: period.zone } : null;
   const reads = COLUMNS.map((column) => {
     const filter = filterOf(column.status);
-    return useToolQuery('metrics.query', base ? { ...base, metric: column.metric, breakdowns: [column.by], ...(filter ? { filter } : {}) } : null);
+    return useMetric(base ? { ...base, metric: column.metric, breakdowns: [column.by], ...(filter ? { filter } : {}) } : null);
   });
   const results = reads.map((q) => q.data as MetricResult | undefined);
   const refused = COLUMNS.filter((_, i) => reads[i]?.error && reads[i]?.data === undefined);
@@ -88,9 +89,8 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
           {loading && people.length === 0 ? (
             <Skeleton className="m-4 h-24" />
           ) : people.length === 0 ? (
-            <div className="flex min-h-32 flex-col items-center justify-center gap-1 px-4 text-center" data-testid="staff-report-empty">
-              <span className="text-body-medium text-text">{t('money.report.noData')}</span>
-              <span className="max-w-80 text-small text-text-muted">{t('money.staff.none')}</span>
+            <div className="p-4" data-testid="staff-report-empty">
+              <EmptyFigure />
             </div>
           ) : (
             <div className="overflow-x-auto">
@@ -123,7 +123,7 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
         </Card>
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {CHARTS.map((chart) => (
-            <ChartCard key={chart.id} title={t(`money.staff.chart.${chart.id}` as MessageKey)} metric={COLUMNS[chart.column].metric} query={reads[chart.column]} testId={`staff-report-chart-${chart.id}`} />
+            <ChartCard key={chart.id} title={t(`money.staff.chart.${chart.id}` as MessageKey)} query={reads[chart.column]} testId={`staff-report-chart-${chart.id}`} />
           ))}
         </div>
       </div>
@@ -131,12 +131,12 @@ export function StaffReport({ search, go }: { search: ReportingSearch; go: (next
   );
 }
 
-function ChartCard({ title, metric, query, testId }: { title: string; metric: string; query: Query<unknown> | undefined; testId: string }) {
+function ChartCard({ title, query, testId }: { title: string; query: Query<unknown> | undefined; testId: string }) {
   const result = query?.data as MetricResult | undefined;
   if (result === undefined && query?.error) return null;
   let body: ReactNode;
   if (result === undefined) body = <Skeleton className="h-40 w-full" />;
-  else if (!result.rows.some(hasValue)) body = <EmptyFigure metric={metric} />;
+  else if (!result.rows.some(hasValue)) body = <EmptyFigure />;
   else body = <BreakdownChart result={result} caption={title} kind="bar" />;
   return (
     <Card title={title} className="min-h-64" data-testid={testId}>

@@ -29,7 +29,7 @@ export function VersionsSection({ agent }: { agent: LiveAgent }) {
   const [comparing, setComparing] = useState<number | null>(null);
   const list = versions.data?.versions ?? [];
   return (
-    <SectionCard id="versions" title={t('ai.agent.section.versions')} description={t('ai.agent.versions.description')}>
+    <SectionCard id="versions" title={t('ai.agent.section.versions')}>
       {versions.loading ? <Skeleton className="h-row w-full" /> : null}
       {versions.data && list.length === 0 ? <p className="text-body text-text-muted">{t('ai.agent.versions.none')}</p> : null}
       <ul className="flex flex-col divide-y divide-border">
@@ -120,7 +120,6 @@ export function LogSection({ agent }: { agent: LiveAgent }) {
     <SectionCard
       id="log"
       title={t('ai.agent.section.log')}
-      description={t('ai.agent.log.description')}
       actions={
         <Button size="sm" variant="ghost" onClick={() => void exportLog()} data-testid="export-log">
           <Icon icon={Download} size="sm" />
@@ -342,7 +341,7 @@ function Gaps({ gaps }: { gaps: KnowledgeGap[] }) {
   const [answer, setAnswer] = useState('');
   const [kbId, setKbId] = useState('');
   return (
-    <Field label={t('ai.agent.log.gaps')} hint={t('ai.agent.log.gapsHint')}>
+    <Field label={t('ai.agent.log.gaps')}>
       <ul className="flex flex-col divide-y divide-border">
         {gaps.map((gap) => (
           <li key={gap.question} className="flex flex-col gap-2 py-2" data-testid="knowledge-gap">

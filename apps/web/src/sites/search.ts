@@ -32,6 +32,7 @@ export function validateProjectSearch(search: Record<string, unknown>): ProjectS
 }
 
 export interface SitesSearch {
+  run?: string;
   type?: ListType;
   status?: 'draft' | 'published';
   q?: string;
@@ -41,6 +42,7 @@ export interface SitesSearch {
 export function validateSitesSearch(search: Record<string, unknown>): SitesSearch {
   const status = search['status'];
   return {
+    ...(typeof search['run'] === 'string' ? { run: search['run'] } : {}),
     ...(isListType(search['type']) ? { type: search['type'] } : {}),
     ...(status === 'draft' || status === 'published' ? { status } : {}),
     ...(typeof search['q'] === 'string' && search['q'] ? { q: search['q'] } : {}),
@@ -61,9 +63,20 @@ export function validateStudioSearch(search: Record<string, unknown>): StudioSea
 }
 
 export interface EditorSearch {
+  legacy?: boolean;
+  work?: string;
+  version?: number;
+  run?: string;
   page?: string;
 }
 
 export function validateEditorSearch(search: Record<string, unknown>): EditorSearch {
-  return typeof search['page'] === 'string' && search['page'] ? { page: search['page'] } : {};
+  const version = Number(search['version']);
+  return {
+    ...(typeof search['work'] === 'string' ? { work: search['work'] } : {}),
+    ...(String(search['legacy']) === '1' || search['legacy'] === true ? { legacy: true } : {}),
+    ...(typeof search['page'] === 'string' && search['page'] ? { page: search['page'] } : {}),
+    ...(Number.isSafeInteger(version) && version > 0 ? { version } : {}),
+    ...(typeof search['run'] === 'string' ? { run: search['run'] } : {}),
+  };
 }

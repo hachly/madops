@@ -6,6 +6,7 @@ import { Skeleton } from '@mados/ui';
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { useSession } from '../api/api-context.tsx';
 import { useBoot } from '../api/boot.ts';
+import { localDemo } from '../api/dev-sign-in.ts';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { ToolCallError } from '../api/tools.ts';
 import { visitorClient } from '../api/visitor.ts';
@@ -25,11 +26,13 @@ export function BrandLook({ children }: { children: ReactNode }) {
   const refused = part !== undefined && !part.ok;
   const failed = boot.error !== null && boot.data === undefined;
   const { adoptBrand } = useApp();
+  const [ready, setReady] = useState(false);
   const [tries, setTries] = useState(1);
   useLayoutEffect(() => {
     if (!theme) return;
     frameAdopted = true;
     adoptBrand(theme);
+    setReady(true);
   }, [theme, adoptBrand]);
   const { refresh } = boot;
   useEffect(() => {
@@ -44,13 +47,14 @@ export function BrandLook({ children }: { children: ReactNode }) {
     }, RETRY_MS * 2 ** (tries - 1));
     return () => window.clearTimeout(timer);
   }, [refused, failed, tries, refresh, adoptBrand]);
-  if (theme === undefined && !refused && !failed) return null;
+  if ((!ready || theme === undefined) && !refused && !failed) return null;
   return <>{children}</>;
 }
 
 let hostLook: Promise<HostLook | null> | null = null;
 
 function readHostLook(): Promise<HostLook | null> {
+  if (localDemo) return Promise.resolve(null);
   hostLook ??= (async () => {
     for (let attempt = 1; attempt <= TRIES; attempt++) {
       try {

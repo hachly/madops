@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, FieldRow, Icon, Input, Label, Notice, Skeleton, Switch } from '@mados/ui';
+import { Button, Card, FieldRow, Icon, Input, Label, Notice, Skeleton, Switch } from '@mados/ui';
 import { Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
@@ -42,7 +42,7 @@ export function SendWindowsSection() {
   };
   return (
     <div className="flex flex-col gap-4" data-testid="send-windows">
-      <SectionHeader title={t('settings.section.send-windows')} description={t('settings.section.send-windows.description')} />
+      <SectionHeader title={t('settings.section.send-windows')} />
       <ReadOnlyNotice />
       {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       {!query.data && !query.error ? <Skeleton className="h-32 w-full" /> : null}
@@ -103,10 +103,7 @@ function WindowCard({ window: w, accountScope }: { window: SendWindow; accountSc
   return (
     <Card data-testid="send-window" data-purpose={w.purpose}>
       <div className="flex flex-col gap-3 p-4">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h3 className="text-body-medium text-text">{purposeName(w.purpose, t)}</h3>
-          {locked ? <Badge tone="neutral">{t('automation.sendWindows.lockedByAccount')}</Badge> : null}
-        </div>
+        <h3 className="text-body-medium text-text">{purposeName(w.purpose, t)}</h3>
         {error && !fieldError('window.opens') && !fieldError('window.closes') ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error.message} /> : null}
         <div className="flex items-center gap-2">
           <Switch id={`window-on-${id}`} checked={on} disabled={locked} onCheckedChange={setOn} data-testid="send-window-on" />
@@ -128,9 +125,7 @@ function WindowCard({ window: w, accountScope }: { window: SendWindow; accountSc
               </p>
             ) : null}
           </div>
-        ) : (
-          <p className="text-small text-text-muted">{t('automation.sendWindows.anyHour')}</p>
-        )}
+        ) : null}
         <FieldRow label={t('automation.sendWindows.cap')} htmlFor={`window-cap-${id}`} error={capValid ? fieldError('capPerDay') : t('automation.sendWindows.capInvalid')}>
           <Input
             id={`window-cap-${id}`}
@@ -146,10 +141,7 @@ function WindowCard({ window: w, accountScope }: { window: SendWindow; accountSc
         {accountScope ? (
           <div className="flex items-start gap-2">
             <Switch id={`window-lock-${id}`} checked={lock} onCheckedChange={setLock} data-testid="send-window-lock" />
-            <div className="flex flex-col">
-              <Label htmlFor={`window-lock-${id}`}>{t('automation.sendWindows.lock')}</Label>
-              <span className="text-caption text-text-muted">{t('automation.sendWindows.lockDescription')}</span>
-            </div>
+            <Label htmlFor={`window-lock-${id}`}>{t('automation.sendWindows.lock')}</Label>
           </div>
         ) : null}
         {locked ? null : (

@@ -330,7 +330,7 @@ describe("a User's own item", () => {
   };
   let bounced: Promise<void> | null = null;
   const bothBounced = () => (bounced ??= bounce([h.world.user(OWNER).email, h.world.user(ACME_ADMIN).email]));
-  const bouncing = (items: readonly Item[]) => items.filter((i) => i.kind === 'own-email-bounced').map((i) => i.detail.match(/to (\S+@\S+) came back/)?.[1] ?? '?');
+  const bouncing = (items: readonly Item[]) => items.filter((i) => i.kind === 'own-email-bounced').map((i) => i.detail.match(/email to (\S+@\S+)$/)?.[1] ?? '?');
 
   it('their own address bouncing shows to them wherever they stand, and to no one else', async () => {
     await bothBounced();

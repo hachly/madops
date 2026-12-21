@@ -11,13 +11,13 @@ import type { ToolInput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { errorOf, todayIn, useAct, useMoney } from '../../money/common.tsx';
+import { errorOf, todayIn, useAct, useCurrency, useMoney } from '../../money/common.tsx';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { PersonName } from '../../shared/people.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { Chip, Field, Refusal, SaveBar, toolWords } from '../common.tsx';
 import type { Routine, RoutineRun, Schedule, Trigger } from '../types.ts';
-import { GrantFields, grantInput, GrantStatusBadge, SpentLine, ToolPicker, useCurrency, type GrantDraft } from './parts.tsx';
+import { GrantFields, grantInput, GrantStatusBadge, SpentLine, ToolPicker, type GrantDraft } from './parts.tsx';
 import { newRepeat, RepeatEditor } from '../../shared/repeat-editor.tsx';
 import { useBusinessZone } from '../../shared/business-zone.ts';
 
@@ -72,7 +72,7 @@ function NewRoutine({ subAccountId }: { subAccountId: string }) {
   const problem = (path: string) => error?.fieldMessage(path) ?? null;
   return (
     <div className="flex min-h-full flex-col" data-testid="new-routine">
-      <PageHeader title={t('ai.list.createRoutine')} description={t('ai.routine.newDescription')} actions={<BackLink subAccountId={subAccountId} />} />
+      <PageHeader title={t('ai.list.createRoutine')} actions={<BackLink subAccountId={subAccountId} />} />
       <form
         className="flex max-w-180 flex-col gap-4 px-4 py-4 md:px-6"
         onSubmit={(e) => {
@@ -204,7 +204,6 @@ function Takeover({ routine, onDone }: { routine: Routine; onDone: (r: Routine) 
     <Notice
       tone="warning"
       title={t('ai.routine.takeover.title')}
-      description={t('ai.routine.takeover.description')}
       action={
         <Button
           size="sm"
@@ -311,7 +310,7 @@ function GrantCard({ routine, onSaved }: { routine: Routine; onSaved: (r: Routin
         <Refusal error={error} />
         <dl className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           <div className="flex flex-col gap-0.5">
-            <dt className="text-small text-text-muted">{t('ai.grant.statusLabel')}</dt>
+            <dt className="text-small text-text-muted">{t('ai.list.status')}</dt>
             <dd>
               <GrantStatusBadge status={grant.status} />
             </dd>
@@ -320,7 +319,6 @@ function GrantCard({ routine, onSaved }: { routine: Routine; onSaved: (r: Routin
             <dt className="text-small text-text-muted">{t('ai.grant.spent')}</dt>
             <dd className="flex flex-wrap items-center gap-1.5" data-testid="grant-spent">
               <SpentLine spent={grant.spent} cap={grant.spendingCap} />
-              {atCap ? <Badge tone="danger">{t('ai.grant.atCap')}</Badge> : null}
             </dd>
           </div>
           <div className="flex flex-col gap-0.5">
@@ -385,9 +383,8 @@ function StartsCard({ routine, onSaved }: { routine: Routine; onSaved: (r: Routi
   return (
     <Card title={t('ai.routine.section.starts')} data-testid="routine-starts">
       <div className="flex flex-col gap-3 p-3">
-        <p className="text-body text-text-muted">{t('ai.routine.startsDescription')}</p>
         <Refusal error={error} />
-        <Field label={t('ai.routine.tagTrigger')} hint={t('ai.routine.tagTriggerHint')}>
+        <Field label={t('ai.routine.tagTrigger')}>
           <ul className="flex flex-wrap gap-1.5">
             {tags.map((x) => (
               <li key={x}>
@@ -515,7 +512,6 @@ function RoutineMemory({ routineId, subAccountId }: { routineId: string; subAcco
             </li>
           ))}
         </ul>
-        <p className="text-small text-text-muted">{t('ai.routine.connectors')}</p>
       </div>
     </Card>
   );

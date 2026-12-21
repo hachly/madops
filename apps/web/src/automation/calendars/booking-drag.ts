@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type PointerEvent as ReactPointerEvent } from 'react';
 
 const MOUSE_FROM = 5;
 const HOLD_MS = 400;
@@ -58,15 +58,15 @@ export function useBookingDrag<O>({ onMove, onDrop, onCancel }: DragOptions<O>) 
     return () => document.removeEventListener('touchmove', hold);
   }, []);
 
-  const clear = () => {
+  const clear = useCallback(() => {
     const p = press.current;
     if (p && p.timer !== null) window.clearTimeout(p.timer);
     press.current = null;
     setTouching(null);
     return p;
-  };
+  }, []);
 
-  const start = (p: Press<O>) => {
+  const start = useCallback((p: Press<O>) => {
     p.active = true;
     afterDrag.current = p.key;
     try {
@@ -75,9 +75,9 @@ export function useBookingDrag<O>({ onMove, onDrop, onCancel }: DragOptions<O>) 
     }
     if (p.touch) setTouching(p.key);
     callbacks.current.onMove({ key: p.key, origin: p.origin, dx: 0, dy: 0, x: p.x, y: p.y });
-  };
+  }, []);
 
-  const handlers = (key: string, origin: O): DragHandlers => ({
+  const handlers = useCallback((key: string, origin: O): DragHandlers => ({
     onPointerDown: (event: ReactPointerEvent<HTMLElement>) => {
       afterDrag.current = null;
       const touch = event.pointerType === 'touch';
@@ -124,13 +124,13 @@ export function useBookingDrag<O>({ onMove, onDrop, onCancel }: DragOptions<O>) 
     onContextMenu: (event: ReactMouseEvent<HTMLElement>) => {
       if (press.current?.touch) event.preventDefault();
     },
-  });
+  }), [clear, start]);
 
-  const clickEndsDrag = (key: string) => {
+  const clickEndsDrag = useCallback((key: string) => {
     if (afterDrag.current !== key) return false;
     afterDrag.current = null;
     return true;
-  };
+  }, []);
 
   return { handlers, clickEndsDrag, touching };
 }

@@ -39,17 +39,14 @@ function StoreProducts({ project, chosen: saved }: { project: Project; chosen: s
   };
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-store-view">
-      <div className="flex flex-col gap-0.5">
-        <h2 className="text-title-sm text-text">{t('sites.store.title')}</h2>
-        <p className="text-body text-text-muted">{t('sites.store.description')}</p>
-      </div>
+      <h2 className="text-title-sm text-text">{t('sites.store.title')}</h2>
       <div className="relative w-full sm:w-72">
         <Icon icon={Search} size="sm" className="pointer-events-none absolute start-2 top-1/2 -translate-y-1/2 text-text-muted" />
         <Input className="ps-8" aria-label={t('sites.store.search')} placeholder={t('sites.store.search')} value={query} onChange={(e) => setQuery(e.target.value)} />
       </div>
       {products.error ? <ReadNotice title={t('sites.list.readError')} error={products.error} /> : null}
       {!products.data && !products.error ? <Skeleton className="h-row w-full" /> : null}
-      {products.data && products.data.products.length === 0 ? <EmptyState icon={Package} title={t('sites.store.noProducts')} description={t('sites.store.noProductsDescription')} /> : null}
+      {products.data && products.data.products.length === 0 ? <EmptyState icon={Package} title={t('sites.store.noProducts')} /> : null}
       {shown.length > 0 ? (
         <ul className="flex flex-col divide-y divide-border rounded-md border border-border" data-testid="store-products">
           {shown.map((p) => (

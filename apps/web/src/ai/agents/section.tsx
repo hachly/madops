@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon } from '@mados/ui';
+import { Button, cn, Icon } from '@mados/ui';
 import { BookOpen, Clock, FileText, History, ListOrdered, MessagesSquare, PhoneCall, Plus, Reply, ScrollText, Send, ShieldCheck, SlidersHorizontal, Target, UserRound, Wallet, Zap, type LucideIcon } from 'lucide-react';
 import { useRouterState } from '@tanstack/react-router';
 import { useEffect, useRef, useState, type ReactNode } from 'react';
@@ -103,7 +103,7 @@ export function CardIcon({ id }: { id: string }) {
   return icon ? <Icon icon={icon} className="shrink-0 text-text-muted" /> : null;
 }
 
-export function SectionCard<T>({ id, title, description, summary, state, children, actions, fixed = false, invite = null }: { id: string; title: string; description?: ReactNode; summary?: string | null; state?: SectionState<T>; children: ReactNode; actions?: ReactNode; fixed?: boolean; invite?: { text: string; action: string } | null }) {
+export function SectionCard<T>({ id, title, description, summary, state, children, actions, fixed = false, invite = null }: { id: string; title: string; description?: ReactNode; summary?: string | null; state?: SectionState<T>; children: ReactNode; actions?: ReactNode; fixed?: boolean; invite?: { action: string } | null }) {
   const { t } = useApp();
   const [open, setOpen] = useState(fixed || summary === null);
   const target = useRouterState({ select: (s) => s.location.hash }) === id;
@@ -124,14 +124,15 @@ export function SectionCard<T>({ id, title, description, summary, state, childre
   }, [jumping, id]);
   const shown = open || state?.dirty === true || state?.error != null;
   const line = summary ?? description;
+  const body = shown || invite !== null || Boolean(line);
   return (
     <section ref={ref} id={id} tabIndex={-1} className="flex min-w-0 scroll-mt-4 flex-col rounded-lg border border-border bg-surface" data-testid={`section-${id}`} data-open={shown}>
-      <header className="flex min-h-12 items-center gap-3 px-4 pt-3">
+      <header className={cn('flex min-h-12 items-center gap-3 px-4 pt-3', !body && 'pb-3')}>
         <CardIcon id={id} />
         <h2 className="min-w-0 flex-1 truncate text-heading text-text">{title}</h2>
         {shown ? actions : null}
         {fixed ? null : (
-          <Button size="sm" variant="ghost" aria-expanded={shown} aria-controls={`${id}-body`} onClick={() => setOpen(!shown)} disabled={shown && state?.dirty === true} data-testid={`section-${id}-fold`}>
+          <Button size="sm" variant="ghost" aria-expanded={shown} {...(body ? { 'aria-controls': `${id}-body` } : {})} onClick={() => setOpen(!shown)} disabled={shown && state?.dirty === true} data-testid={`section-${id}-fold`}>
             {shown ? t('ai.agent.fold.done') : t('ai.agent.fold.edit')}
           </Button>
         )}
@@ -149,18 +150,17 @@ export function SectionCard<T>({ id, title, description, summary, state, childre
           {state ? <SaveBar dirty={state.dirty} busy={state.busy} onSave={() => void state.save()} onDiscard={state.discard} testId={`section-${id}`} /> : null}
         </>
       ) : invite ? (
-        <div id={`${id}-body`} className="flex items-center justify-between gap-3 ps-11 pe-4 pb-4">
-          <p className="text-body text-text-secondary">{invite.text}</p>
+        <div id={`${id}-body`} className="flex items-center ps-11 pe-4 pb-4">
           <Button size="sm" variant="secondary" className="shrink-0" onClick={() => setOpen(true)} data-testid={`section-${id}-invite`}>
             <Icon icon={Plus} size="sm" />
             {invite.action}
           </Button>
         </div>
-      ) : (
+      ) : line ? (
         <button type="button" id={`${id}-body`} className="block w-full truncate ps-11 pe-4 pb-4 text-start text-body text-text-secondary hover:text-text" onClick={() => setOpen(true)} data-testid={`section-${id}-summary`}>
           {line}
         </button>
-      )}
+      ) : null}
     </section>
   );
 }

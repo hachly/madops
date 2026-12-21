@@ -90,7 +90,7 @@ interface Feed {
 }
 
 export function SocialFeeds() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const act = useAct();
   const list = useToolQuery('social.feeds.list', {});
   const [making, setMaking] = useState(false);
@@ -133,7 +133,7 @@ export function SocialFeeds() {
           {t('marketing.feeds.new')}
         </Button>
       </div>
-      <ReadState query={list} empty={(d) => d.feeds.length === 0} icon={Rss} emptyTitle={t('marketing.feeds.empty')} emptyDescription={t('marketing.feeds.emptyDescription')} testId="feeds">
+      <ReadState query={list} empty={(d) => d.feeds.length === 0} icon={Rss} emptyTitle={t('marketing.feeds.empty')} testId="feeds">
         {(d) => (
           <div className="grid gap-3 lg:grid-cols-2">
             {d.feeds.map((f) => (
@@ -142,7 +142,6 @@ export function SocialFeeds() {
                   <p className="truncate text-small text-text-muted">{f.url}</p>
                   <p className="text-body">{f.mode === 'schedule' ? t('marketing.feeds.schedules', { slots: slotWords(t, f.slots) }) : t('marketing.feeds.drafts')}</p>
                   {f.lastError ? <Notice tone="danger" title={f.lastError} /> : null}
-                  <p className="text-small text-text-muted">{f.checkedAt ? t('marketing.feeds.checked', { when: format.dateTime(new Date(f.checkedAt)) }) : ''}</p>
                   <div className="flex flex-wrap gap-2">
                     <Button size="sm" onClick={() => startEdit(f)} data-testid={`feed-edit-${f.id}`}>
                       {t('marketing.edit')}
@@ -161,7 +160,7 @@ export function SocialFeeds() {
         )}
       </ReadState>
       <Dialog open={making} onOpenChange={setMaking}>
-        <DialogContent title={editing ? t('marketing.feeds.edit') : t('marketing.feeds.new')} description={t('marketing.feeds.description')} closeLabel={t('shell.close')} data-testid="feed-dialog">
+        <DialogContent title={editing ? t('marketing.feeds.edit') : t('marketing.feeds.new')} closeLabel={t('shell.close')} data-testid="feed-dialog">
           <form
             className="flex flex-col gap-4"
             onSubmit={(e) => {
@@ -175,7 +174,7 @@ export function SocialFeeds() {
             </FieldRow>
             <AccountBoxes value={form.accountIds} onChange={(accountIds) => setForm({ ...form, accountIds })} />
             <FieldRow label={t('marketing.feeds.format')} htmlFor="feed-format">
-              <Input id="feed-format" value={form.format} onChange={(e) => setForm({ ...form, format: e.target.value })} placeholder={t('marketing.feeds.formatHint')} />
+              <Input id="feed-format" value={form.format} onChange={(e) => setForm({ ...form, format: e.target.value })} />
             </FieldRow>
             <label className="flex items-center gap-2 text-body text-text-secondary">
               <Switch checked={form.mode === 'schedule'} onCheckedChange={(c) => setForm({ ...form, mode: c ? 'schedule' : 'draft', slots: c && form.slots.length === 0 ? [{ weekday: 1, time: '09:00' }] : form.slots })} />
@@ -252,7 +251,7 @@ export function SocialQueues() {
           {t('marketing.queues.new')}
         </Button>
       </div>
-      <ReadState query={list} empty={(d) => d.queues.length === 0} icon={ListOrdered} emptyTitle={t('marketing.queues.empty')} emptyDescription={t('marketing.queues.emptyDescription')} testId="queues">
+      <ReadState query={list} empty={(d) => d.queues.length === 0} icon={ListOrdered} emptyTitle={t('marketing.queues.empty')} testId="queues">
         {(d) => (
           <div className="grid gap-3 lg:grid-cols-2">
             {d.queues.map((q) => (
@@ -278,7 +277,7 @@ export function SocialQueues() {
         )}
       </ReadState>
       <Dialog open={making} onOpenChange={setMaking}>
-        <DialogContent title={editing ? t('marketing.queues.edit') : t('marketing.queues.new')} description={t('marketing.queues.description')} closeLabel={t('shell.close')} data-testid="queue-dialog">
+        <DialogContent title={editing ? t('marketing.queues.edit') : t('marketing.queues.new')} closeLabel={t('shell.close')} data-testid="queue-dialog">
           <form
             className="flex flex-col gap-4"
             onSubmit={(e) => {
@@ -416,10 +415,9 @@ export function ImportDialog({ open, onClose }: { open: boolean; onClose: () => 
         if (!o) close();
       }}
     >
-      <DialogContent title={t('marketing.import.title')} description={t('marketing.import.description')} closeLabel={t('shell.close')} className="sm:max-w-2xl" data-testid="import-dialog">
+      <DialogContent title={t('marketing.import.title')} closeLabel={t('shell.close')} className="sm:max-w-2xl" data-testid="import-dialog">
         <div className="flex min-w-0 flex-col gap-3">
           <div className="flex flex-wrap items-center gap-2">
-            <p className="min-w-0 flex-1 basis-56 text-small text-text-muted">{t('marketing.import.templateHint')}</p>
             <Button size="sm" onClick={() => void template()} data-testid="import-template">
               <Icon icon={Download} size="sm" />
               {t('marketing.import.template')}
@@ -460,7 +458,7 @@ export function ImportDialog({ open, onClose }: { open: boolean; onClose: () => 
             <Notice
               tone={imported ? 'success' : result.rejected > 0 ? 'warning' : 'info'}
               title={imported ? t('marketing.import.done', { scheduled: result.scheduled, drafted: result.drafted, rejected: result.rejected }) : t('marketing.import.checked', { ready, rejected: result.rejected })}
-              description={imported ? undefined : ready > 0 ? t('marketing.import.checkedNext', { count: ready }) : t('marketing.import.nothingReady')}
+              {...(!imported && ready === 0 ? { description: t('marketing.import.nothingReady') } : {})}
               data-testid="import-summary"
             />
           ) : null}
@@ -520,7 +518,7 @@ export function CampaignTemplates() {
     <div className="flex justify-end">
       <TemplatePickerButton type="social" chooseLabel={t('marketing.templates.use')} onChoose={(card) => void use(card)} testId="campaign-templates-library" />
     </div>
-    <ReadState query={list} empty={(d) => d.templates.length === 0} icon={LayoutTemplate} emptyTitle={t('marketing.templates.empty')} emptyDescription={t('marketing.templates.emptyDescription')} testId="templates">
+    <ReadState query={list} empty={(d) => d.templates.length === 0} icon={LayoutTemplate} emptyTitle={t('marketing.templates.empty')} testId="templates">
       {(d) => (
         <div className="grid gap-3 lg:grid-cols-2" data-testid="campaign-templates">
           {d.templates.map((tpl) => (

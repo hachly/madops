@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
+import { Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
+import { Link, useParams } from '@tanstack/react-router';
 import { useId, type ReactNode } from 'react';
 import { ReadCache, useApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
@@ -15,10 +16,10 @@ interface DuplicateRules {
   matchFirst: 'email' | 'phone';
 }
 
-function Row({ label, hint, children }: { label: string; hint: string; children: (id: string) => ReactNode }) {
+function Row({ label, children }: { label: string; children: (id: string) => ReactNode }) {
   const id = useId();
   return (
-    <SettingsField half label={label} htmlFor={id} hint={hint}>
+    <SettingsField half label={label} htmlFor={id}>
       {children(id)}
     </SettingsField>
   );
@@ -29,7 +30,7 @@ export function ContactsSettingsSection() {
   const query = useToolQuery('contacts.settings.get', {});
   return (
     <SettingsSection width="form" data-testid="settings-contacts">
-      <SectionHeader title={t('settings.section.contacts')} description={t('settings.section.contacts.description')} />
+      <SectionHeader title={t('settings.section.contacts')} />
       <ReadOnlyNotice />
       {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       <DuplicateRulesCard />
@@ -45,6 +46,7 @@ export function DuplicateRulesCard() {
   const { change } = useSettingsChange();
   const rules = query.data;
   const key = ReadCache.key('contacts.settings.get', {});
+  const { subAccountId } = useParams({ strict: false });
 
   const set = (next: Partial<DuplicateRules>) => {
     if (!rules) return;
@@ -69,9 +71,20 @@ export function DuplicateRulesCard() {
 
   if (query.error) return null;
   return (
-    <SettingsCard title={t('settings.section.contacts')} description={t('settings.section.contacts.description')} data-testid="contacts-duplicate-rules">
+    <SettingsCard
+      data-testid="contacts-duplicate-rules"
+      footer={
+        subAccountId ? (
+          <Button variant="secondary" asChild>
+            <Link to="/s/$subAccountId/contacts/duplicates" params={{ subAccountId }} data-testid="contacts-duplicates-open">
+              {t('settings.contacts.duplicatesList')}
+            </Link>
+          </Button>
+        ) : null
+      }
+    >
       <SettingsCardBody>
-        <Row label={t('settings.contacts.duplicates')} hint={t('settings.contacts.duplicatesHint')}>
+        <Row label={t('settings.contacts.duplicates')}>
           {(id) =>
             rules ? (
               <Select value={rules.duplicates} disabled={refused !== null} onValueChange={(value) => set({ duplicates: value as DuplicateRules['duplicates'] })}>
@@ -88,7 +101,7 @@ export function DuplicateRulesCard() {
             )
           }
         </Row>
-        <Row label={t('settings.contacts.matchFirst')} hint={t('settings.contacts.matchFirstHint')}>
+        <Row label={t('settings.contacts.matchFirst')}>
           {(id) =>
             rules ? (
               <Select value={rules.matchFirst} disabled={refused !== null} onValueChange={(value) => set({ matchFirst: value as DuplicateRules['matchFirst'] })}>

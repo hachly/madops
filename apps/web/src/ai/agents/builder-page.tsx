@@ -181,10 +181,7 @@ function AgentBuilder({ subAccountId, agentId }: { subAccountId: string; agentId
               {agent.voice?.on === true ? null : (
                 <>
                   <label className="flex items-center justify-between gap-3 rounded-md border border-border bg-surface px-3 py-2.5 text-body text-text">
-                    <span className="flex flex-col">
-                      <span>{t('ai.builder.showAdvanced')}</span>
-                      <span className="text-body text-text-secondary">{t('ai.builder.showAdvancedHint')}</span>
-                    </span>
+                    <span>{t('ai.builder.showAdvanced')}</span>
                     <Switch checked={advanced} onCheckedChange={setAdvanced} data-testid="show-advanced" />
                   </label>
                   {advanced ? <AdvancedCard agent={agent} /> : null}
@@ -244,7 +241,7 @@ function ChoicesRow({ agent }: { agent: LiveAgent }) {
       <Choice label={t('ai.builder.language')} id="choice-language" width="w-44">
         <Select value={language} disabled={!calls} onValueChange={(next) => voiceSet({ languages: [next] }, t('ai.builder.savedLanguage'))}>
           <SelectTrigger id="choice-language" data-testid="choice-language">
-            <SelectValue placeholder={t('ai.builder.callsOffShort')} />
+            <SelectValue />
           </SelectTrigger>
           <SelectContent>
             {languages.map((l) => (
@@ -288,7 +285,7 @@ function languageName(code: string): string {
 }
 
 function InstructionsEditor({ agent }: { agent: LiveAgent }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const s = useSection(
     agent,
     (a) => ({ greeting: a.greeting ?? '', prompt: a.instructions.prompt ?? '' }),
@@ -306,9 +303,6 @@ function InstructionsEditor({ agent }: { agent: LiveAgent }) {
         placeholder={t('ai.builder.promptPlaceholder')}
         data-testid="agent-prompt"
       />
-      <p className="-mt-2 text-end text-caption text-text-muted" data-testid="agent-prompt-words">
-        {t('ai.builder.words', { count: format.number(s.draft.prompt.trim() ? s.draft.prompt.trim().split(/\s+/).length : 0) })}
-      </p>
       <Field label={t('ai.builder.opening')} htmlFor="agent-greeting" error={s.problem('greeting')}>
         <Textarea id="agent-greeting" rows={2} className="text-body leading-relaxed" value={s.draft.greeting} onChange={(e) => s.setDraft({ ...s.draft, greeting: e.target.value })} data-testid="agent-greeting" />
       </Field>
@@ -346,12 +340,11 @@ function AnswerCalls({ agent }: { agent: LiveAgent }) {
   const on = agent.voice?.on === true;
   const voiceId = agent.voice?.voiceId ?? voices.data?.voices[0]?.id;
   return (
-    <Card title={t('ai.agent.voice.on')} data-testid="answer-calls">
-      <label className="flex items-center justify-between gap-3 px-3 pb-3 text-body text-text">
-        <span className="text-text-secondary">{t('ai.builder.answerCallsHint')}</span>
-        <Switch checked={on} onCheckedChange={(next) => void act({ tool: 'live-ai-agents.voice.set', input: { id: agent.id, on: next, ...(voiceId ? { voiceId } : {}) }, done: () => t(next ? 'ai.builder.callsOn' : 'ai.builder.callsOffDone'), refresh: AGENT_READS })} data-testid="voice-switch" />
-      </label>
-    </Card>
+    <Card
+      title={t('ai.agent.voice.on')}
+      data-testid="answer-calls"
+      actions={<Switch aria-label={t('ai.agent.voice.on')} checked={on} onCheckedChange={(next) => void act({ tool: 'live-ai-agents.voice.set', input: { id: agent.id, on: next, ...(voiceId ? { voiceId } : {}) }, done: () => t(next ? 'ai.builder.callsOn' : 'ai.builder.callsOffDone'), refresh: AGENT_READS })} data-testid="voice-switch" />}
+    />
   );
 }
 
@@ -359,7 +352,7 @@ function RepliesCard({ agent }: { agent: LiveAgent }) {
   const { t } = useApp();
   const s = useSection(agent, (a) => ({ mode: a.mode }), (d) => ({ mode: d.mode }));
   return (
-    <SectionCard id="replies" title={t('ai.agent.mode')} description={t(`ai.agent.mode.${s.draft.mode}.hint` as MessageKey)} summary={t(`ai.agent.mode.${agent.mode}` as MessageKey)} state={s}>
+    <SectionCard id="replies" title={t('ai.agent.mode')} summary={t(`ai.agent.mode.${agent.mode}` as MessageKey)} state={s}>
       <Select value={s.draft.mode} onValueChange={(mode) => s.setDraft({ mode: mode as typeof s.draft.mode })}>
         <SelectTrigger aria-label={t('ai.agent.mode')}>
           <SelectValue />

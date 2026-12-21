@@ -56,7 +56,7 @@ export function ScoreDrawer({ open, onOpenChange, query, onFix }: { open: boolea
   const score = query.data;
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent title={t('ads.editor.score')} description={t('ads.editor.scoreDescription')} closeLabel={t('shell.close')} data-testid="ads-editor-score-drawer">
+      <SheetContent title={t('ads.editor.score')} closeLabel={t('shell.close')} data-testid="ads-editor-score-drawer">
         {score ? (
           <div className="flex flex-col gap-4">
             <div className="flex items-center gap-3">
@@ -107,7 +107,6 @@ export function ScoreDrawer({ open, onOpenChange, query, onFix }: { open: boolea
                   <Icon icon={Lightbulb} size="sm" className="text-warning" />
                   {t('ads.editor.fixFirst')}
                 </h3>
-                <p className="text-small text-text-muted">{t('ads.editor.fixFirstHint')}</p>
                 <ol className="flex flex-col gap-2">
                   {score.toFix.map((p, i) => (
                     <li key={p.part} className="flex items-center gap-3 rounded-md border border-border px-3 py-2">
@@ -123,9 +122,6 @@ export function ScoreDrawer({ open, onOpenChange, query, onFix }: { open: boolea
                 </ol>
               </section>
             ) : null}
-            <p className="text-small text-text-muted" data-testid="ads-editor-score-note">
-              {t('ads.editor.scoreNote')}
-            </p>
           </div>
         ) : (
           <Skeleton className="h-40 w-full" />

@@ -8,6 +8,7 @@
     "node": ">=24"
   },
   "bin": {
+    "madops": "./src/main.ts",
     "mados": "./src/main.ts"
   },
   "exports": {
@@ -19,6 +20,7 @@
   "publishConfig": {
     "access": "public",
     "bin": {
+      "madops": "./dist/main.js",
       "mados": "./dist/main.js"
     },
     "exports": {

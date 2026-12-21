@@ -176,6 +176,13 @@
       "when": 1795990001000,
       "tag": "0025_import_warned",
       "breakpoints": false
+    },
+    {
+      "idx": 25,
+      "version": "7",
+      "when": 1797902200000,
+      "tag": "0026_cloud_setup",
+      "breakpoints": false
     }
   ]
 }

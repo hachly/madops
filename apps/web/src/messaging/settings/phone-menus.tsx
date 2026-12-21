@@ -141,7 +141,7 @@ function NewMenuDialog({ open, onClose, numbers, onMade }: { open: boolean; onCl
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={t('messaging.ivr.new')} description={t('messaging.ivr.newDescription')} closeLabel={t('shell.close')} className="max-w-lg">
+      <DialogContent title={t('messaging.ivr.new')} closeLabel={t('shell.close')} className="max-w-lg">
         <div className="flex flex-col gap-3">
           <FieldRow label={t('messaging.ivr.name')} htmlFor="ivr-name">
             <Input id="ivr-name" value={name} onChange={(e) => setName(e.target.value)} placeholder={t('messaging.ivr.namePlaceholder')} data-testid="ivr-name" />
@@ -327,7 +327,6 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
         </div>
       </div>
       {dirty && !ready ? <p className="text-small text-text-muted">{t('messaging.ivr.finishTargets')}</p> : null}
-      {!dirty && state === 'changed' ? <Notice tone="warning" title={t('messaging.ivr.unpublished')} description={t('messaging.ivr.unpublishedHint')} /> : null}
       {problem ? <Notice tone="danger" title={t('messaging.ivr.refused')} description={problem} /> : null}
 
       <SettingsCard title={t('messaging.ivr.greeting')}>
@@ -364,7 +363,6 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
               {draft.greeting.audio ? t('messaging.ivr.replaceRecording') : t('messaging.ivr.uploadRecording')}
             </Button>
             <input ref={audioInput} type="file" accept="audio/*" className="sr-only" tabIndex={-1} aria-hidden onChange={(e) => void pickAudio(e.target.files?.[0]).then(() => (e.target.value = ''))} />
-            <span className="text-caption text-text-muted">{t('messaging.ivr.recordingHint')}</span>
           </div>
         </div>
       </SettingsCard>
@@ -424,7 +422,6 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
               data-testid="ivr-retries"
             />
           </FieldRow>
-          <p className="text-caption text-text-muted">{t('messaging.ivr.retriesHint')}</p>
           <FieldRow label={t('messaging.ivr.noInput')}>
             <TargetPicker id="ivr-no-input" label={t('messaging.ivr.noInput')} value={draft.noInput} menus={others} disabled={readOnly} onChange={(noInput) => set({ noInput })} />
           </FieldRow>
@@ -453,9 +450,7 @@ function Builder({ ivr, menus, numbers, readOnly, onBack }: { ivr: Ivr; menus: r
                 <TargetPicker id="ivr-outside" label={t('messaging.ivr.outsideHours')} value={draft.outsideHours ?? { kind: 'voicemail' }} menus={others} disabled={readOnly} onChange={(outsideHours) => set({ outsideHours })} />
               </FieldRow>
             </>
-          ) : (
-            <p className="text-small text-text-muted">{t('messaging.ivr.allHours')}</p>
-          )}
+          ) : null}
         </div>
       </SettingsCard>
     </SettingsSection>
@@ -489,7 +484,6 @@ export function PhoneMenusSection() {
         <>
           <SectionHeader
             title={t('settings.section.phone-menus')}
-            description={t('settings.section.phone-menus.description')}
             actions={
               <Button variant="primary" disabled={readOnly} onClick={() => setAdding(true)} data-testid="ivr-new">
                 <Icon icon={Plus} size="sm" />
@@ -503,7 +497,7 @@ export function PhoneMenusSection() {
           {list.loading && !list.data ? (
             <Skeleton className="m-4 h-16" />
           ) : menus.length === 0 ? (
-            <EmptyState icon={ListTree} title={t('messaging.ivr.empty')} description={t('messaging.ivr.emptyDescription')} />
+            <EmptyState icon={ListTree} title={t('messaging.ivr.empty')} />
           ) : (
             <ul className="flex flex-col divide-y divide-border" aria-label={t('settings.section.phone-menus')}>
               {menus.map((m) => {

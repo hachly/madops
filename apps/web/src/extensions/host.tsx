@@ -9,7 +9,7 @@ import { createContext, useCallback, useContext, useEffect, useLayoutEffect, use
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { recordInPath } from '../assistant/panel.tsx';
+import { recordInPath } from '../shared/record-path.ts';
 import { isProtectedPath } from '../shell/brand-css.tsx';
 import { FRAME_SANDBOX } from './bootstrap.ts';
 

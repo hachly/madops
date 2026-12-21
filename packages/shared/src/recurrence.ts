@@ -40,7 +40,7 @@ export interface Occurrence {
 const PARTS = new Set(['FREQ', 'INTERVAL', 'COUNT', 'UNTIL', 'BYDAY', 'BYMONTHDAY', 'BYMONTH']);
 const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'] as const;
 const MONTH_DAYS = [31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31] as const;
-const DAYS: readonly RuleDay[] = ['SU', 'MO', 'TU', 'WE', 'TH', 'FR', 'SA'];
+const DAYS: readonly RuleDay[] = ['MO', 'TU', 'WE', 'TH', 'FR', 'SA', 'SU'];
 
 const problem = (part: string, message: string) => ({ ok: false as const, problem: { part, message } });
 
@@ -107,9 +107,15 @@ export function parseRecurrence(text: string, beside: { count?: number | undefin
 }
 
 export function expandRecurrence(rule: RecurrenceRule, start: RecurrenceStart, limit = RECURRENCE_LIMIT): { ok: true; occurrences: Occurrence[] } | { ok: false; problem: RecurrenceProblem } {
-  const out: Occurrence[] = [];
+  const expanded = recurrenceDates(rule, start.date, limit);
+  if (!expanded.ok) return expanded;
+  return { ok: true, occurrences: expanded.dates.map(date => ({ date, at: recurrenceInstant(date, start.time, start.timeZone) })) };
+}
+
+export function recurrenceDates(rule: RecurrenceRule, first: string, limit = RECURRENCE_LIMIT): { ok: true; dates: string[] } | { ok: false; problem: RecurrenceProblem } {
+  const out: string[] = [];
   const ends = rule.count !== null || rule.until !== null;
-  for (const date of ruleDates(rule, start.date)) {
+  for (const date of ruleDates(rule, first)) {
     if (date === null) {
       if (ends || out.length < limit) return problem(ends ? 'UNTIL' : 'FREQ', `A series runs at most ${RECURRENCE_YEARS} years from its start; end it sooner or repeat it more often.`);
       break;
@@ -118,16 +124,16 @@ export function expandRecurrence(rule: RecurrenceRule, start: RecurrenceStart, l
       if (ends) return problem(rule.count !== null ? 'COUNT' : 'UNTIL', `A series has at most ${limit} occurrences; this rule gives more. End it sooner.`);
       break;
     }
-    out.push({ date, at: localInstant(date, start.time, start.timeZone) });
+    out.push(date);
   }
   if (out.length === 0) return problem('FREQ', 'The rule gives no dates from its start.');
-  return { ok: true, occurrences: out };
+  return { ok: true, dates: out };
 }
 
 export function nextRecurrence(rule: RecurrenceRule, start: RecurrenceStart, from: number): Occurrence | null {
   for (const date of ruleDates(rule, start.date)) {
     if (date === null) return null;
-    const at = localInstant(date, start.time, start.timeZone);
+    const at = recurrenceInstant(date, start.time, start.timeZone);
     if (at >= from) return { date, at };
   }
   return null;
@@ -155,14 +161,10 @@ function* candidates(rule: RecurrenceRule, first: string): Generator<string> {
     for (let i = 0; ; i++) yield addDays(first, i * rule.interval);
   }
   if (rule.freq === 'WEEKLY') {
-    const days = rule.byDay.length ? rule.byDay : [DAYS[weekday(first)] as RuleDay];
-    const monday = addDays(first, -((weekday(first) + 6) % 7));
+    const start = (weekday(first) + 6) % 7;
+    const days = rule.byDay.length === 0 ? [start] : DAYS.flatMap((day, i) => rule.byDay.includes(day) ? [i] : []);
     for (let i = 0; ; i++) {
-      const week = addDays(monday, i * 7 * rule.interval);
-      for (let k = 0; k < 7; k++) {
-        const date = addDays(week, k);
-        if (days.includes(DAYS[weekday(date)] as RuleDay)) yield date;
-      }
+      for (const day of days) yield addDays(first, i * 7 * rule.interval + day - start);
     }
   }
   for (let i = 0; ; i++) {
@@ -203,6 +205,14 @@ function weekday(date: string): number {
   return weekdayOf(date as LocalDate);
 }
 
-function localInstant(date: string, time: string, timeZone: string): number {
-  return instantAt(date as LocalDate, time, timeZone);
+const instants = new Map<string, number>();
+
+export function recurrenceInstant(date: string, time: string, timeZone: string): number {
+  const key = `${date}T${time} ${timeZone}`;
+  const found = instants.get(key);
+  if (found !== undefined) return found;
+  const at = instantAt(date as LocalDate, time, timeZone);
+  if (instants.size >= 8192) instants.clear();
+  instants.set(key, at);
+  return at;
 }

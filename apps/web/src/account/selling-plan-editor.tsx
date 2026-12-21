@@ -56,15 +56,16 @@ export function useCopy(): (text: string, done: string) => void {
     );
 }
 
-function Part({ title, aside, hint, children }: { title: string; aside?: ReactNode; hint?: string; children: ReactNode }) {
+function Part({ title, aside, children }: { title?: string; aside?: ReactNode; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-3 border-t border-border pt-4 first:border-t-0 first:pt-0">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="text-heading text-text">{title}</h3>
-        {aside}
-      </div>
+      {title ? (
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="text-heading text-text">{title}</h3>
+          {aside}
+        </div>
+      ) : null}
       {children}
-      {hint ? <p className="text-small text-text-muted">{hint}</p> : null}
     </section>
   );
 }
@@ -155,7 +156,7 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
     >
       {(error) => (
         <div className="flex flex-col gap-4">
-          <Part title={t('agency.plans.part.plan')}>
+          <Part>
             <div className="grid gap-3 sm:grid-cols-2">
               <FieldRow label={t('agency.clients.brand')} htmlFor="plan-brand">
                 <Select value={brandId} onValueChange={setBrandId} disabled={plan !== null}>
@@ -176,7 +177,7 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
               </FieldRow>
             </div>
           </Part>
-          <Part title={t('agency.plans.part.price')} {...(plan ? { hint: t('agency.plans.fixedHint') } : {})}>
+          <Part title={t('agency.plans.part.price')}>
             <div className="grid gap-3 sm:grid-cols-3">
               <FieldRow label={t('agency.plans.price')} htmlFor="plan-price" error={error?.fieldMessage('price') ?? null}>
                 <MoneyInput id="plan-price" value={price} onChange={setPrice} currency={currency} />
@@ -204,7 +205,7 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
               </label>
             </div>
           </Part>
-          <Part title={t('agency.plans.part.limits')} hint={t('agency.plans.limitsHint')}>
+          <Part title={t('agency.plans.part.limits')}>
             <div className="grid gap-3 sm:grid-cols-2">
               <FieldRow label={t('agency.plans.seats')} htmlFor="plan-seats" error={error?.fieldMessage('seats') ?? (seatsKept ? t('agency.plans.limitKept') : Number.isNaN(seatCount) ? t('agency.plans.wholeNumber') : null)}>
                 <Input id="plan-seats" inputMode="numeric" placeholder={t('agency.plans.unlimited')} value={seats} onChange={(e) => setSeats(e.target.value)} />
@@ -218,15 +219,7 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
               </FieldRow>
             </div>
           </Part>
-          <Part
-            title={t('agency.plans.features')}
-            aside={
-              <Mono className="text-text-muted" data-testid="plan-features-count">
-                {t('agency.plans.featuresOn', { on, total: PLAN_FEATURES.length })}
-              </Mono>
-            }
-            hint={t('agency.plans.featuresHint')}
-          >
+          <Part title={t('agency.plans.features')}>
             <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4" data-testid="plan-features">
               {FEATURE_GROUPS.map((g) => {
                 const inGroup = g.modules.filter((m) => modules.includes(m)).length;
@@ -253,7 +246,7 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
               })}
             </div>
           </Part>
-          <Part title={t('agency.clients.snapshot')} hint={plan ? t('agency.plans.snapshotFixed') : t('agency.plans.snapshotHint')}>
+          <Part>
             <FieldRow label={t('agency.plans.snapshotField')} htmlFor="plan-snapshot" error={error?.fieldMessage('snapshotId') ?? null}>
               <Select value={snapshotId} onValueChange={setSnapshotId} disabled={plan !== null}>
                 <SelectTrigger id="plan-snapshot">
@@ -261,11 +254,14 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="none">{t('agency.clients.blank')}</SelectItem>
-                  {(snapshots.data?.snapshots ?? []).map((s) => (
-                    <SelectItem key={s.id} value={s.id}>
-                      {t('snapshots.pick.named', { name: s.name, source: t(sourceWord(s.source)) })}
-                    </SelectItem>
-                  ))}
+                  {(snapshots.data?.snapshots ?? []).map((s) => {
+                    const word = sourceWord(s.source);
+                    return (
+                      <SelectItem key={s.id} value={s.id}>
+                        {word ? t('snapshots.pick.named', { name: s.name, source: t(word) }) : s.name}
+                      </SelectItem>
+                    );
+                  })}
                   {snapshotId !== 'none' && snapshots.data && !snapshots.data.snapshots.some((s) => s.id === snapshotId) ? <SelectItem value={snapshotId}>{t('agency.plans.snapshotGone')}</SelectItem> : null}
                 </SelectContent>
               </Select>
@@ -276,30 +272,24 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
               <Switch checked={approve} onCheckedChange={setApprove} aria-label={t('agency.plans.approve')} data-testid="plan-approve" />
               {t('agency.plans.approve')}
             </label>
-            <FieldRow label={t('agency.plans.saleLink')} htmlFor="plan-sale-link">
-              {plan && brand ? (
+            {plan && brand ? (
+              <FieldRow label={t('agency.plans.saleLink')} htmlFor="plan-sale-link">
                 <div className="flex items-center gap-1">
                   <Input id="plan-sale-link" readOnly value={saleLinkOf(plan, brand)} className="font-mono text-mono" data-testid="plan-sale-link" onFocus={(e) => e.target.select()} />
                   <Button size="icon" aria-label={t('agency.plans.copyLink')} onClick={() => copy(saleLinkOf(plan, brand), t('agency.plans.linkCopied'))}>
                     <Icon icon={Copy} size="sm" />
                   </Button>
                 </div>
-              ) : (
-                <p className="text-body text-text-muted">{t('agency.plans.saleLinkLater')}</p>
-              )}
-            </FieldRow>
-            <p className="text-small text-text-muted">
-              {brand && brand.paymentAccountId === null ? (
-                <>
-                  {t('agency.plans.saleLinkOff', { brand: brand.name })}{' '}
-                  <Link to="/agency/settings/$section" params={{ section: 'brands' }} className="text-accent hover:underline" data-testid="plan-connect-payments">
-                    {t('agency.plans.connectPayments')}
-                  </Link>
-                </>
-              ) : (
-                t('agency.plans.saleLinkHint')
-              )}
-            </p>
+              </FieldRow>
+            ) : null}
+            {brand && brand.paymentAccountId === null ? (
+              <p className="text-small text-text-muted">
+                {t('agency.plans.saleLinkOff', { brand: brand.name })}{' '}
+                <Link to="/agency/settings/$section" params={{ section: 'brands' }} className="text-accent hover:underline" data-testid="plan-connect-payments">
+                  {t('agency.plans.connectPayments')}
+                </Link>
+              </p>
+            ) : null}
           </Part>
           {plan ? (
             <Part
@@ -311,9 +301,7 @@ export function PlanDialog({ open, onClose, plan, brands, onCoupon }: { open: bo
                 </Button>
               }
             >
-              {plan.coupons.length === 0 ? (
-                <p className="text-body text-text-muted">{t('agency.plans.noCoupons')}</p>
-              ) : (
+              {plan.coupons.length === 0 ? null : (
                 <ul className="flex flex-col gap-1.5" data-testid="plan-coupons">
                   {plan.coupons.map((c) => (
                     <li key={c.id} className="flex flex-wrap items-baseline gap-x-3 text-body text-text">

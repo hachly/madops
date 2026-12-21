@@ -347,9 +347,6 @@ catalogs:
     '@xyflow/react':
       specifier: 12.12.0
       version: 12.12.0
-    acorn:
-      specifier: 8.19.0
-      version: 8.19.0
     ai:
       specifier: 6.0.320
       version: 6.0.320
@@ -401,9 +398,6 @@ catalogs:
     hls.js:
       specifier: 1.7.4
       version: 1.7.4
-    hono:
-      specifier: 4.13.19
-      version: 4.13.19
     html-to-text:
       specifier: 10.0.1
       version: 10.0.1
@@ -488,9 +482,6 @@ catalogs:
     recharts:
       specifier: 3.10.1
       version: 3.10.1
-    robots-parser:
-      specifier: 3.0.1
-      version: 3.0.1
     rolldown:
       specifier: 1.2.15
       version: 1.2.15
@@ -560,7 +551,6 @@ patchedDependencies:
   '@livekit/agents-plugin-phonic@1.9.5': 0c1b0b556df2f424231106128daad9e91fca9c6d68efbcbe4453fb8f0b28923c
   '@livekit/agents@1.9.5': c22a32293dfc5bf4daa5d3a1816c23de5a9808c7e1939de77d2790d2c6e58923
   fontkit@2.0.4: 7172c858533f4dc89d7e573f09324cf8f15055a773d6320ae960e6f6b13273fb
-  pdfkit@0.20.2: f1210fba45f3e35c9d43aab1b1ff8f4d412b9f857bbbd7ecbe04b0f844dd15a7
 
 importers:
 
@@ -590,196 +580,6 @@ importers:
       typescript-eslint:
         specifier: 'catalog:'
         version: 8.72.0(eslint@10.13.0(jiti@2.7.0)(supports-color@10.2.2))(supports-color@10.2.2)(typescript@6.0.3)
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
-
-  apps/api:
-    dependencies:
-      '@mados/account':
-        specifier: workspace:*
-        version: link:../../packages/modules/account
-      '@mados/affiliates':
-        specifier: workspace:*
-        version: link:../../packages/modules/affiliates
-      '@mados/ai':
-        specifier: workspace:*
-        version: link:../../packages/modules/ai
-      '@mados/app-backends':
-        specifier: workspace:*
-        version: link:../../packages/modules/app-backends
-      '@mados/approvals':
-        specifier: workspace:*
-        version: link:../../packages/platform/approvals
-      '@mados/billing':
-        specifier: workspace:*
-        version: link:../../packages/modules/billing
-      '@mados/brands':
-        specifier: workspace:*
-        version: link:../../packages/modules/brands
-      '@mados/builder':
-        specifier: workspace:*
-        version: link:../../packages/modules/builder
-      '@mados/calendar-providers':
-        specifier: workspace:*
-        version: link:../../packages/platform/calendar-providers
-      '@mados/calendars':
-        specifier: workspace:*
-        version: link:../../packages/modules/calendars
-      '@mados/code-runtime':
-        specifier: workspace:*
-        version: link:../../packages/platform/code-runtime
-      '@mados/companies':
-        specifier: workspace:*
-        version: link:../../packages/modules/companies
-      '@mados/consent':
-        specifier: workspace:*
-        version: link:../../packages/modules/consent
-      '@mados/contacts':
-        specifier: workspace:*
-        version: link:../../packages/modules/contacts
-      '@mados/conversations':
-        specifier: workspace:*
-        version: link:../../packages/modules/conversations
-      '@mados/custom-objects':
-        specifier: workspace:*
-        version: link:../../packages/modules/custom-objects
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../packages/platform/db
-      '@mados/edge':
-        specifier: workspace:*
-        version: link:../../packages/platform/edge
-      '@mados/email':
-        specifier: workspace:*
-        version: link:../../packages/modules/email
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../packages/platform/engine
-      '@mados/helpdesk':
-        specifier: workspace:*
-        version: link:../../packages/modules/helpdesk
-      '@mados/identity':
-        specifier: workspace:*
-        version: link:../../packages/platform/identity
-      '@mados/integrations':
-        specifier: workspace:*
-        version: link:../../packages/modules/integrations
-      '@mados/journal':
-        specifier: workspace:*
-        version: link:../../packages/platform/journal
-      '@mados/links':
-        specifier: workspace:*
-        version: link:../../packages/modules/links
-      '@mados/live':
-        specifier: workspace:*
-        version: link:../../packages/platform/live
-      '@mados/mail-sync':
-        specifier: workspace:*
-        version: link:../../packages/platform/mail-sync
-      '@mados/marketing':
-        specifier: workspace:*
-        version: link:../../packages/modules/marketing
-      '@mados/marketplace':
-        specifier: workspace:*
-        version: link:../../packages/modules/marketplace
-      '@mados/media':
-        specifier: workspace:*
-        version: link:../../packages/modules/media
-      '@mados/memberships':
-        specifier: workspace:*
-        version: link:../../packages/modules/memberships
-      '@mados/networks':
-        specifier: workspace:*
-        version: link:../../packages/platform/networks
-      '@mados/opportunities':
-        specifier: workspace:*
-        version: link:../../packages/modules/opportunities
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../packages/platform/outbox
-      '@mados/payment-providers':
-        specifier: workspace:*
-        version: link:../../packages/platform/payment-providers
-      '@mados/payments':
-        specifier: workspace:*
-        version: link:../../packages/modules/payments
-      '@mados/phone':
-        specifier: workspace:*
-        version: link:../../packages/modules/phone
-      '@mados/platform-module':
-        specifier: workspace:*
-        version: link:../../packages/modules/platform
-      '@mados/prospecting':
-        specifier: workspace:*
-        version: link:../../packages/modules/prospecting
-      '@mados/records':
-        specifier: workspace:*
-        version: link:../../packages/modules/records
-      '@mados/relay':
-        specifier: workspace:*
-        version: link:../../packages/platform/relay
-      '@mados/reporting':
-        specifier: workspace:*
-        version: link:../../packages/modules/reporting
-      '@mados/roles':
-        specifier: workspace:*
-        version: link:../../packages/platform/roles
-      '@mados/rooms':
-        specifier: workspace:*
-        version: link:../../packages/platform/rooms
-      '@mados/search':
-        specifier: workspace:*
-        version: link:../../packages/platform/search
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../packages/shared
-      '@mados/shared-items':
-        specifier: workspace:*
-        version: link:../../packages/modules/shared-items
-      '@mados/sites':
-        specifier: workspace:*
-        version: link:../../packages/modules/sites
-      '@mados/snapshots':
-        specifier: workspace:*
-        version: link:../../packages/modules/snapshots
-      '@mados/tasks':
-        specifier: workspace:*
-        version: link:../../packages/modules/tasks
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../packages/platform/tools
-      '@mados/twilio':
-        specifier: workspace:*
-        version: link:../../packages/platform/twilio
-      '@mados/wallet':
-        specifier: workspace:*
-        version: link:../../packages/modules/wallet
-      '@mados/workflows':
-        specifier: workspace:*
-        version: link:../../packages/modules/workflows
-      hono:
-        specifier: 'catalog:'
-        version: 4.13.19
-      jose:
-        specifier: 'catalog:'
-        version: 6.2.13
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
       vitest:
         specifier: 'catalog:'
         version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
@@ -989,36 +789,12 @@ importers:
 
   packages/modules/account:
     dependencies:
-      '@mados/copying':
-        specifier: workspace:*
-        version: link:../../platform/copying
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
       '@mados/roles':
         specifier: workspace:*
         version: link:../../platform/roles
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
       pg:
         specifier: 'catalog:'
         version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -1032,49 +808,8 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
-  packages/modules/affiliates:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      isbot:
-        specifier: 'catalog:'
-        version: 5.2.2
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/affiliates: {}
 
   packages/modules/ai:
     dependencies:
@@ -1087,27 +822,6 @@ importers:
       '@ai-sdk/openai':
         specifier: 'catalog:'
         version: 3.0.135(zod@4.6.7)
-      '@mados/approvals':
-        specifier: workspace:*
-        version: link:../../platform/approvals
-      '@mados/code-runtime':
-        specifier: workspace:*
-        version: link:../../platform/code-runtime
-      '@mados/copying':
-        specifier: workspace:*
-        version: link:../../platform/copying
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
       '@mados/relay':
         specifier: workspace:*
         version: link:../../platform/relay
@@ -1129,34 +843,13 @@ importers:
       google-auth-library:
         specifier: 'catalog:'
         version: 10.9.1(supports-color@10.2.2)
-      html-to-text:
-        specifier: 'catalog:'
-        version: 10.0.1
-      htmlparser2:
-        specifier: 'catalog:'
-        version: 12.0.0
-      ipaddr.js:
-        specifier: 'catalog:'
-        version: 2.5.0
-      livekit-server-sdk:
-        specifier: 'catalog:'
-        version: 2.19.2
-      pdfjs-dist:
-        specifier: 'catalog:'
-        version: 6.4.299
       pg:
         specifier: 'catalog:'
         version: 8.23.1
-      robots-parser:
-        specifier: 'catalog:'
-        version: 3.0.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
     devDependencies:
-      '@types/html-to-text':
-        specifier: 'catalog:'
-        version: 9.0.4
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
@@ -1169,82 +862,17 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
-  packages/modules/app-backends:
-    dependencies:
-      '@mados/code-runtime':
-        specifier: workspace:*
-        version: link:../../platform/code-runtime
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/identity':
-        specifier: workspace:*
-        version: link:../../platform/identity
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/roles':
-        specifier: workspace:*
-        version: link:../../platform/roles
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/app-backends: {}
 
   packages/modules/billing:
     dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
       '@mados/payment-providers':
         specifier: workspace:*
         version: link:../../platform/payment-providers
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
       pg:
         specifier: 'catalog:'
         version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -1258,36 +886,12 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/modules/brands:
     dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/edge':
-        specifier: workspace:*
-        version: link:../../platform/edge
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/identity':
-        specifier: workspace:*
-        version: link:../../platform/identity
-      '@mados/journal':
-        specifier: workspace:*
-        version: link:../../platform/journal
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
       '@mados/record-core':
         specifier: workspace:*
         version: link:../../platform/record-core
-      '@mados/roles':
-        specifier: workspace:*
-        version: link:../../platform/roles
       '@mados/shared':
         specifier: workspace:*
         version: link:../../shared
@@ -1313,260 +917,42 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
-  packages/modules/builder:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/pages':
-        specifier: workspace:*
-        version: link:../../platform/pages
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/builder: {}
 
   packages/modules/calendars:
     dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
       '@mados/relay':
         specifier: workspace:*
         version: link:../../platform/relay
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
-  packages/modules/companies:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/companies: {}
 
-  packages/modules/consent:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/consent: {}
 
-  packages/modules/contacts:
-    dependencies:
-      '@mados/copying':
-        specifier: workspace:*
-        version: link:../../platform/copying
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/contacts: {}
 
   packages/modules/conversations:
     dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
       '@mados/engine':
         specifier: workspace:*
         version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/pages':
-        specifier: workspace:*
-        version: link:../../platform/pages
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
       '@mados/relay':
         specifier: workspace:*
         version: link:../../platform/relay
-      '@mados/roles':
-        specifier: workspace:*
-        version: link:../../platform/roles
-      '@mados/search':
-        specifier: workspace:*
-        version: link:../../platform/search
       '@mados/shared':
         specifier: workspace:*
         version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -1574,79 +960,23 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
-  packages/modules/custom-objects:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/search':
-        specifier: workspace:*
-        version: link:../../platform/search
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/custom-objects: {}
 
   packages/modules/email:
     dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
       '@mados/engine':
         specifier: workspace:*
         version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
       '@mados/pages':
         specifier: workspace:*
         version: link:../../platform/pages
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
       '@mados/relay':
         specifier: workspace:*
         version: link:../../platform/relay
@@ -1668,9 +998,6 @@ importers:
       postal-mime:
         specifier: 'catalog:'
         version: 4.1.4
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -1684,138 +1011,32 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
-  packages/modules/helpdesk:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      sanitize-html:
-        specifier: 'catalog:'
-        version: 2.18.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      '@types/sanitize-html':
-        specifier: 'catalog:'
-        version: 2.16.2
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/helpdesk: {}
 
   packages/modules/integrations:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/modules/links:
-    dependencies:
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      isbot:
-        specifier: 'catalog:'
-        version: 5.2.2
-      pdfmake:
-        specifier: 'catalog:'
-        version: 0.3.13
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      qrcode-generator:
-        specifier: 'catalog:'
-        version: 2.0.4
-      sharp:
-        specifier: 'catalog:'
-        version: 0.35.5(@types/node@24.19.2)
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/modules/marketing:
     dependencies:
@@ -1831,12 +1052,6 @@ importers:
       '@mados/networks':
         specifier: workspace:*
         version: link:../../platform/networks
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/pages':
-        specifier: workspace:*
-        version: link:../../platform/pages
       '@mados/record-core':
         specifier: workspace:*
         version: link:../../platform/record-core
@@ -1880,223 +1095,26 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
-  packages/modules/marketplace:
-    dependencies:
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/marketplace: {}
 
-  packages/modules/media:
-    dependencies:
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      sharp:
-        specifier: 'catalog:'
-        version: 0.35.5(@types/node@24.19.2)
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/media: {}
 
-  packages/modules/memberships:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/identity':
-        specifier: workspace:*
-        version: link:../../platform/identity
-      '@mados/pages':
-        specifier: workspace:*
-        version: link:../../platform/pages
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/roles':
-        specifier: workspace:*
-        version: link:../../platform/roles
-      '@mados/rooms':
-        specifier: workspace:*
-        version: link:../../platform/rooms
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      google-auth-library:
-        specifier: 'catalog:'
-        version: 10.9.1(supports-color@10.2.2)
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/memberships: {}
 
-  packages/modules/opportunities:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/opportunities: {}
 
   packages/modules/payments:
     dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/pages':
-        specifier: workspace:*
-        version: link:../../platform/pages
       '@mados/payment-providers':
         specifier: workspace:*
         version: link:../../platform/payment-providers
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
       '@mados/relay':
         specifier: workspace:*
         version: link:../../platform/relay
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      '@mados/ui':
-        specifier: workspace:*
-        version: link:../../ui
       pg:
         specifier: 'catalog:'
         version: 8.23.1
-      sharp:
-        specifier: 'catalog:'
-        version: 0.35.5(@types/node@24.19.2)
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -2110,33 +1128,18 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/modules/phone:
     dependencies:
       '@mados/db':
         specifier: workspace:*
         version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
       '@mados/record-core':
         specifier: workspace:*
         version: link:../../platform/record-core
       '@mados/relay':
         specifier: workspace:*
         version: link:../../platform/relay
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
       pg:
         specifier: 'catalog:'
         version: 8.23.1
@@ -2156,15 +1159,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/modules/platform:
     dependencies:
-      '@mados/copying':
-        specifier: workspace:*
-        version: link:../../platform/copying
       '@mados/db':
         specifier: workspace:*
         version: link:../../platform/db
@@ -2174,18 +1171,9 @@ importers:
       '@mados/identity':
         specifier: workspace:*
         version: link:../../platform/identity
-      '@mados/journal':
-        specifier: workspace:*
-        version: link:../../platform/journal
       '@mados/live':
         specifier: workspace:*
         version: link:../../platform/live
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
       '@mados/relay':
         specifier: workspace:*
         version: link:../../platform/relay
@@ -2201,28 +1189,10 @@ importers:
       '@mados/tools':
         specifier: workspace:*
         version: link:../../platform/tools
-      drizzle-orm:
-        specifier: 'catalog:'
-        version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)
-      hono:
-        specifier: 'catalog:'
-        version: 4.13.19
-      html-to-text:
-        specifier: 'catalog:'
-        version: 10.0.1
-      jose:
-        specifier: 'catalog:'
-        version: 6.2.13
       pg:
         specifier: 'catalog:'
         version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
-      '@types/html-to-text':
-        specifier: 'catalog:'
-        version: 9.0.4
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
@@ -2235,85 +1205,37 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/modules/prospecting:
     dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
       '@mados/relay':
         specifier: workspace:*
         version: link:../../platform/relay
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/modules/records:
     dependencies:
-      '@mados/approvals':
-        specifier: workspace:*
-        version: link:../../platform/approvals
       '@mados/db':
         specifier: workspace:*
         version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
       '@mados/record-core':
         specifier: workspace:*
         version: link:../../platform/record-core
-      '@mados/roles':
-        specifier: workspace:*
-        version: link:../../platform/roles
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
       '@mados/tools':
         specifier: workspace:*
         version: link:../../platform/tools
       pg:
         specifier: 'catalog:'
         version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -2327,101 +1249,10 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
-  packages/modules/reporting:
-    dependencies:
-      '@mados/copying':
-        specifier: workspace:*
-        version: link:../../platform/copying
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/reporting: {}
 
-  packages/modules/shared-items:
-    dependencies:
-      '@mados/copying':
-        specifier: workspace:*
-        version: link:../../platform/copying
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/shared-items: {}
 
   packages/modules/sites:
     dependencies:
@@ -2434,36 +1265,15 @@ importers:
       '@lottiefiles/dotlottie-react':
         specifier: 'catalog:'
         version: 0.21.0(react@19.3.1)
-      '@mados/approvals':
-        specifier: workspace:*
-        version: link:../../platform/approvals
       '@mados/code-runtime':
         specifier: workspace:*
         version: link:../../platform/code-runtime
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/edge':
-        specifier: workspace:*
-        version: link:../../platform/edge
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/identity':
-        specifier: workspace:*
-        version: link:../../platform/identity
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
       '@mados/pages':
         specifier: workspace:*
         version: link:../../platform/pages
       '@mados/record-core':
         specifier: workspace:*
         version: link:../../platform/record-core
-      '@mados/rooms':
-        specifier: workspace:*
-        version: link:../../platform/rooms
       '@mados/shared':
         specifier: workspace:*
         version: link:../../shared
@@ -2582,113 +1392,13 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
-  packages/modules/snapshots:
-    dependencies:
-      '@mados/copying':
-        specifier: workspace:*
-        version: link:../../platform/copying
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/snapshots: {}
 
-  packages/modules/tasks:
-    dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
+  packages/modules/tasks: {}
 
   packages/modules/wallet:
     dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/payment-providers':
-        specifier: workspace:*
-        version: link:../../platform/payment-providers
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
       '@mados/shared':
         specifier: workspace:*
         version: link:../../shared
@@ -2698,9 +1408,6 @@ importers:
       pg:
         specifier: 'catalog:'
         version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
@@ -2711,70 +1418,21 @@ importers:
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      fast-check:
-        specifier: 'catalog:'
-        version: 4.10.2
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/modules/workflows:
-    dependencies:
-      '@mados/approvals':
-        specifier: workspace:*
-        version: link:../../platform/approvals
-      '@mados/code-runtime':
-        specifier: workspace:*
-        version: link:../../platform/code-runtime
-      '@mados/copying':
-        specifier: workspace:*
-        version: link:../../platform/copying
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../../platform/db
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../../platform/engine
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../../platform/outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../../platform/record-core
-      '@mados/shared':
-        specifier: workspace:*
-        version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../../platform/tools
-      acorn:
-        specifier: 'catalog:'
-        version: 8.19.0
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
-      zod:
-        specifier: 'catalog:'
-        version: 4.6.7
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/approvals:
     dependencies:
@@ -2812,18 +1470,12 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/calendar-providers:
     dependencies:
       '@mados/code-runtime':
         specifier: workspace:*
         version: link:../code-runtime
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../db
       '@mados/networks':
         specifier: workspace:*
         version: link:../networks
@@ -2836,9 +1488,6 @@ importers:
       jose:
         specifier: 'catalog:'
         version: 6.2.13
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
       rrule:
         specifier: 'catalog:'
         version: 2.8.1
@@ -2846,30 +1495,18 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/code-runtime:
     dependencies:
-      '@mados/engine':
-        specifier: workspace:*
-        version: link:../engine
       '@mados/shared':
         specifier: workspace:*
         version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../tools
       deno:
         specifier: 'catalog:'
         version: 2.9.6
@@ -2886,31 +1523,6 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
-
-  packages/platform/copying:
-    dependencies:
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../outbox
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../tools
-    devDependencies:
-      '@types/node':
-        specifier: 'catalog:'
-        version: 24.19.2
-      eslint:
-        specifier: 'catalog:'
-        version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      typescript:
-        specifier: 'catalog:'
-        version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/db:
     dependencies:
@@ -2955,15 +1567,9 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/engine:
     dependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../db
       '@mados/outbox':
         specifier: workspace:*
         version: link:../outbox
@@ -2976,9 +1582,6 @@ importers:
       '@mados/shared':
         specifier: workspace:*
         version: link:../../shared
-      '@mados/tools':
-        specifier: workspace:*
-        version: link:../tools
       pg:
         specifier: 'catalog:'
         version: 8.23.1
@@ -2998,9 +1601,6 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/identity:
     dependencies:
@@ -3013,9 +1613,6 @@ importers:
       '@mados/tools':
         specifier: workspace:*
         version: link:../tools
-      drizzle-orm:
-        specifier: 0.45.4
-        version: 0.45.4(@opentelemetry/api@1.10.0)(@types/pg@8.23.1)(pg@8.23.1)
       jose:
         specifier: 'catalog:'
         version: 6.2.13
@@ -3035,9 +1632,6 @@ importers:
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
-      hono:
-        specifier: 'catalog:'
-        version: 4.13.19
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
@@ -3063,37 +1657,22 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/live:
     dependencies:
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../outbox
       jose:
         specifier: 'catalog:'
         version: 6.2.13
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/mail-sync:
     dependencies:
@@ -3137,18 +1716,12 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/networks:
     dependencies:
       '@mados/code-runtime':
         specifier: workspace:*
         version: link:../code-runtime
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../db
       '@mados/engine':
         specifier: workspace:*
         version: link:../engine
@@ -3171,9 +1744,6 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/outbox:
     dependencies:
@@ -3184,9 +1754,6 @@ importers:
         specifier: 'catalog:'
         version: 8.23.1
     devDependencies:
-      '@mados/db':
-        specifier: workspace:*
-        version: link:../db
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
@@ -3199,9 +1766,6 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/pages:
     dependencies:
@@ -3253,9 +1817,6 @@ importers:
       sanitize-html:
         specifier: 'catalog:'
         version: 2.18.1
-      sharp:
-        specifier: 'catalog:'
-        version: 0.35.5(@types/node@24.19.2)
       zod:
         specifier: 'catalog:'
         version: 4.6.7
@@ -3284,9 +1845,6 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/payment-providers:
     dependencies:
@@ -3303,33 +1861,18 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/record-core:
     dependencies:
-      '@mados/approvals':
-        specifier: workspace:*
-        version: link:../approvals
       '@mados/outbox':
         specifier: workspace:*
         version: link:../outbox
-      '@mados/roles':
-        specifier: workspace:*
-        version: link:../roles
       '@mados/shared':
         specifier: workspace:*
         version: link:../../shared
       '@mados/tools':
         specifier: workspace:*
         version: link:../tools
-      csv-parse:
-        specifier: 'catalog:'
-        version: 7.0.3
-      csv-stringify:
-        specifier: 'catalog:'
-        version: 6.9.0
       pg:
         specifier: 'catalog:'
         version: 8.23.1
@@ -3349,9 +1892,6 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/relay:
     dependencies:
@@ -3368,9 +1908,6 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/roles:
     dependencies:
@@ -3421,37 +1958,18 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/search:
-    dependencies:
-      '@mados/outbox':
-        specifier: workspace:*
-        version: link:../outbox
-      '@mados/record-core':
-        specifier: workspace:*
-        version: link:../record-core
-      pg:
-        specifier: 'catalog:'
-        version: 8.23.1
     devDependencies:
       '@types/node':
         specifier: 'catalog:'
         version: 24.19.2
-      '@types/pg':
-        specifier: 'catalog:'
-        version: 8.23.1
       eslint:
         specifier: 'catalog:'
         version: 10.13.0(jiti@2.7.0)(supports-color@10.2.2)
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/tools:
     dependencies:
@@ -3464,9 +1982,6 @@ importers:
       '@mados/shared':
         specifier: workspace:*
         version: link:../../shared
-      hono:
-        specifier: 'catalog:'
-        version: 4.13.19
       pg:
         specifier: 'catalog:'
         version: 8.23.1
@@ -3486,9 +2001,6 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/platform/twilio:
     dependencies:
@@ -3529,9 +2041,6 @@ importers:
       typescript:
         specifier: 'catalog:'
         version: 6.0.3
-      vitest:
-        specifier: 'catalog:'
-        version: 4.1.12(@opentelemetry/api@1.10.0)(@types/node@24.19.2)(happy-dom@21.0.4)(vite@8.3.5(@types/node@24.19.2)(jiti@2.7.0))
 
   packages/shared:
     dependencies:
@@ -3621,15 +2130,9 @@ importers:
       '@mados/account':
         specifier: workspace:*
         version: link:../packages/modules/account
-      '@mados/affiliates':
-        specifier: workspace:*
-        version: link:../packages/modules/affiliates
       '@mados/ai':
         specifier: workspace:*
         version: link:../packages/modules/ai
-      '@mados/app-backends':
-        specifier: workspace:*
-        version: link:../packages/modules/app-backends
       '@mados/approvals':
         specifier: workspace:*
         version: link:../packages/platform/approvals
@@ -3639,9 +2142,6 @@ importers:
       '@mados/brands':
         specifier: workspace:*
         version: link:../packages/modules/brands
-      '@mados/builder':
-        specifier: workspace:*
-        version: link:../packages/modules/builder
       '@mados/calendar-providers':
         specifier: workspace:*
         version: link:../packages/platform/calendar-providers
@@ -3654,21 +2154,9 @@ importers:
       '@mados/code-runtime':
         specifier: workspace:*
         version: link:../packages/platform/code-runtime
-      '@mados/companies':
-        specifier: workspace:*
-        version: link:../packages/modules/companies
-      '@mados/consent':
-        specifier: workspace:*
-        version: link:../packages/modules/consent
-      '@mados/contacts':
-        specifier: workspace:*
-        version: link:../packages/modules/contacts
       '@mados/conversations':
         specifier: workspace:*
         version: link:../packages/modules/conversations
-      '@mados/custom-objects':
-        specifier: workspace:*
-        version: link:../packages/modules/custom-objects
       '@mados/db':
         specifier: workspace:*
         version: link:../packages/platform/db
@@ -3681,9 +2169,6 @@ importers:
       '@mados/engine':
         specifier: workspace:*
         version: link:../packages/platform/engine
-      '@mados/helpdesk':
-        specifier: workspace:*
-        version: link:../packages/modules/helpdesk
       '@mados/identity':
         specifier: workspace:*
         version: link:../packages/platform/identity
@@ -3705,21 +2190,9 @@ importers:
       '@mados/marketing':
         specifier: workspace:*
         version: link:../packages/modules/marketing
-      '@mados/marketplace':
-        specifier: workspace:*
-        version: link:../packages/modules/marketplace
-      '@mados/media':
-        specifier: workspace:*
-        version: link:../packages/modules/media
-      '@mados/memberships':
-        specifier: workspace:*
-        version: link:../packages/modules/memberships
       '@mados/networks':
         specifier: workspace:*
         version: link:../packages/platform/networks
-      '@mados/opportunities':
-        specifier: workspace:*
-        version: link:../packages/modules/opportunities
       '@mados/outbox':
         specifier: workspace:*
         version: link:../packages/platform/outbox
@@ -3744,9 +2217,6 @@ importers:
       '@mados/relay':
         specifier: workspace:*
         version: link:../packages/platform/relay
-      '@mados/reporting':
-        specifier: workspace:*
-        version: link:../packages/modules/reporting
       '@mados/roles':
         specifier: workspace:*
         version: link:../packages/platform/roles
@@ -3759,18 +2229,9 @@ importers:
       '@mados/shared':
         specifier: workspace:*
         version: link:../packages/shared
-      '@mados/shared-items':
-        specifier: workspace:*
-        version: link:../packages/modules/shared-items
       '@mados/sites':
         specifier: workspace:*
         version: link:../packages/modules/sites
-      '@mados/snapshots':
-        specifier: workspace:*
-        version: link:../packages/modules/snapshots
-      '@mados/tasks':
-        specifier: workspace:*
-        version: link:../packages/modules/tasks
       '@mados/tools':
         specifier: workspace:*
         version: link:../packages/platform/tools
@@ -3826,9 +2287,6 @@ importers:
       '@axe-core/playwright':
         specifier: 'catalog:'
         version: 4.14.0(playwright-core@1.64.1)
-      '@mados/api':
-        specifier: workspace:*
-        version: link:../apps/api
       '@mados/payment-providers':
         specifier: workspace:*
         version: link:../packages/platform/payment-providers
@@ -7626,10 +6084,6 @@ packages:
   hls.js@1.7.4:
     resolution: {integrity: sha512-3GlxGdPvT2YHvQYOt+yOzT/DEior/qJVNIylHA77kgeoBTdQQqi70GwefNEUmHQeNGyjC8U62+bruqW/Tpm+tg==}
 
-  hono@4.13.19:
-    resolution: {integrity: sha512-KmXvQAXwcAHV+muzbIwoJ23niEB5nMoDVr9WcRkU8mvjUECm/1+7v4Jgp7P7a+H6MLFrh+vXrGonGrGS+RQfkA==}
-    engines: {node: '>=16.9.0'}
-
   hookified@1.15.1:
     resolution: {integrity: sha512-MvG/clsADq1GPM2KGo2nyfaWVyn9naPiXrqIe4jYjXNZQt238kWyOGrsyc/DmRAQ+Re6yeo6yX/yoNCG5KAEVg==}
 
@@ -9061,10 +7515,6 @@ packages:
   retry@0.13.1:
     resolution: {integrity: sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg==}
     engines: {node: '>= 4'}
-
-  robots-parser@3.0.1:
-    resolution: {integrity: sha512-s+pyvQeIKIZ0dx5iJiQk1tPLJAWln39+MI5jtM8wnyws+G5azk+dMnMX0qfbqNetKKNgcWWOdi0sfm+FbQbgdQ==}
-    engines: {node: '>=10.0.0'}
 
   rolldown@1.2.15:
     resolution: {integrity: sha512-6odND+fel5zVw3I4Yc2e69gvguDnX0CAAGiNDZSq4ik5WUcaLrkD2GLuog0XcODbor31hZ5ayEMgVDno+KPV5g==}
@@ -13583,8 +12033,6 @@ snapshots:
 
   hls.js@1.7.4: {}
 
-  hono@4.13.19: {}
-
   hookified@1.15.1: {}
 
   hookified@2.2.0: {}
@@ -14608,7 +13056,7 @@ snapshots:
     optionalDependencies:
       '@napi-rs/canvas': 1.1.0
 
-  pdfkit@0.20.2(patch_hash=f1210fba45f3e35c9d43aab1b1ff8f4d412b9f857bbbd7ecbe04b0f844dd15a7):
+  pdfkit@0.20.2:
     dependencies:
       '@noble/ciphers': 1.3.0
       '@noble/hashes': 1.8.0
@@ -14620,7 +13068,7 @@ snapshots:
   pdfmake@0.3.13:
     dependencies:
       linebreak: 1.1.0
-      pdfkit: 0.20.2(patch_hash=f1210fba45f3e35c9d43aab1b1ff8f4d412b9f857bbbd7ecbe04b0f844dd15a7)
+      pdfkit: 0.20.2
       xmldoc: 2.0.3
 
   peberminta@0.10.0: {}
@@ -15327,8 +13775,6 @@ snapshots:
       extend: 3.0.2
 
   retry@0.13.1: {}
-
-  robots-parser@3.0.1: {}
 
   rolldown@1.2.15:
     dependencies:

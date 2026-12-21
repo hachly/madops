@@ -283,7 +283,6 @@ export function ListingsTab() {
   return (
     <TabPage testId="reputation-listings">
       <PageTitle title={t('reputation.tab.listings')} />
-      <p className="-mt-2 text-body text-text-muted">{t('reputation.listings.description')}</p>
       {listings === undefined ? (
         <Skeleton className="h-32 w-full rounded-lg" />
       ) : listings.length === 0 ? (
@@ -291,7 +290,6 @@ export function ListingsTab() {
           <Teaching
             icon={Store}
             title={t('reputation.listings.emptyTitle')}
-            description={t('reputation.listings.emptyDescription')}
             action={
               <TabButton variant="primary" tab="settings" search={{ section: 'integrations' }} testId="listings-connect">
                 {t('reputation.listings.connect')}

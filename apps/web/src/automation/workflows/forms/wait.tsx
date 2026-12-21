@@ -102,7 +102,7 @@ export function WaitForm({ step, definition, set, readOnly, onRemoveBranch }: Fo
   const waitingForZone = settingsZone === 'sub-account' && placeZone.loading;
   const subAccountZone = str(placeZone.data?.value);
   const zone = isTimeZone(settingsZone) ? settingsZone : settingsZone === 'sub-account' && isTimeZone(subAccountZone) ? subAccountZone : prefs.timeZone;
-  const cards: ChoiceCardOption[] = MODES.map((m) => ({ value: m, icon: ICONS[m], title: t(`automation.panel.wait.type.${m}` as MessageKey), description: t(`automation.panel.wait.about.${m}` as MessageKey) }));
+  const cards: ChoiceCardOption[] = MODES.map((m) => ({ value: m, icon: ICONS[m], title: t(`automation.panel.wait.type.${m}` as MessageKey) }));
   const branches = step.branches ?? [];
 
   const confirm = useConfirm();
@@ -146,7 +146,6 @@ export function WaitForm({ step, definition, set, readOnly, onRemoveBranch }: Fo
     return (
       <div className="flex flex-col gap-2" data-testid="wait-types">
         {confirm.dialog}
-        <p className="text-body-medium text-text">{t('automation.panel.wait.question')}</p>
         <ChoiceCards rows label={t('automation.panel.wait.types')} options={cards} value={mode} onValueChange={(v) => (readOnly ? undefined : void pick(v as Mode))} />
         {mode !== null ? (
           <Button size="sm" variant="ghost" className="self-start" onClick={() => setChoosing(false)}>
@@ -163,10 +162,7 @@ export function WaitForm({ step, definition, set, readOnly, onRemoveBranch }: Fo
     <div className="flex flex-col gap-3" data-testid="wait-form">
       {confirm.dialog}
       <div className="flex items-center justify-between gap-2 rounded-md border border-border bg-surface-subtle px-3 py-2" data-testid="wait-selected">
-        <div className="flex min-w-0 flex-col">
-          <span className="text-caption text-text-muted">{t('automation.panel.wait.selected')}</span>
-          <span className="truncate text-body-medium text-text">{t(`automation.panel.wait.type.${mode}` as MessageKey)}</span>
-        </div>
+        <span className="min-w-0 truncate text-body-medium text-text">{t(`automation.panel.wait.type.${mode}` as MessageKey)}</span>
         {!readOnly ? (
           <Button size="sm" variant="secondary" onClick={() => setChoosing(true)} data-testid="wait-change-type">
             {t('automation.panel.wait.change')}
@@ -246,12 +242,11 @@ function RecurringFields({ value, onChange, readOnly }: { value: Recurring; onCh
     <>
       <Choice label={t('automation.panel.wait.every')} value={every} options={EVERY} disabled={readOnly} words={(e) => t(`automation.panel.wait.every.${e}` as MessageKey)} onChange={(e) => write({ every: e, ...(e === 'week' ? { days: value.days ?? ['mon'] } : {}), ...(e === 'month' ? { dayOfMonth: value.dayOfMonth ?? 1 } : {}) })} />
       {every === 'week' ? <DaysPick label={t('automation.panel.wait.onDays')} value={value.days ?? []} readOnly={readOnly} onChange={(days) => write({ days: days.length ? days : undefined })} /> : null}
-      {every === 'month' ? <NumberField label={t('automation.panel.wait.dayOfMonth')} min={1} value={value.dayOfMonth} readOnly={readOnly} hint={t('automation.panel.wait.dayOfMonthHint')} onChange={(n) => write({ dayOfMonth: n === undefined ? undefined : Math.min(31, Math.max(1, n)) }, true)} /> : null}
+      {every === 'month' ? <NumberField label={t('automation.panel.wait.dayOfMonth')} min={1} value={value.dayOfMonth} readOnly={readOnly} onChange={(n) => write({ dayOfMonth: n === undefined ? undefined : Math.min(31, Math.max(1, n)) }, true)} /> : null}
       <div className="grid grid-cols-2 gap-2">
         <TimeField label={t('automation.panel.wait.opens')} value={value.time} readOnly={readOnly} onChange={(time) => (time ? write({ time }) : undefined)} />
         <TimeField label={t('automation.panel.wait.closes')} value={value.closes ?? ''} readOnly={readOnly} onChange={(closes) => write({ closes })} />
       </div>
-      <p className="text-caption text-text-muted">{t('automation.panel.wait.closesHint')}</p>
     </>
   );
 }
@@ -308,9 +303,7 @@ function ConditionsFields({ step, definition, set, readOnly }: Pick<FormProps, '
           </Field>
           <Choice label={t('automation.panel.unit')} value={unit} options={UNITS} disabled={readOnly} words={(u) => t(`automation.unit.${u}` as MessageKey)} onChange={(u) => write({ within: { amount, unit: u } })} />
         </div>
-      ) : (
-        <p className="text-caption text-text-muted">{t('automation.panel.wait.waitsOn')}</p>
-      )}
+      ) : null}
     </>
   );
 }
@@ -321,7 +314,7 @@ function AdvanceWindow({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' |
   const write = (change: Record<string, unknown>) => set({ advanceWindow: Object.fromEntries(Object.entries({ ...(held ?? {}), ...change }).filter(([, v]) => v !== undefined)) }, false);
   return (
     <div className="flex flex-col gap-3 border-t border-border pt-3" data-testid="advance-window">
-      <SwitchRow label={t('automation.panel.wait.advance')} hint={t('automation.panel.wait.advanceHint')} checked={held !== null} disabled={readOnly} onChange={(on) => set({ advanceWindow: on ? { days: ['mon', 'tue', 'wed', 'thu', 'fri'], opens: '09:00', closes: '17:00' } : undefined }, false)} />
+      <SwitchRow label={t('automation.panel.wait.advance')} checked={held !== null} disabled={readOnly} onChange={(on) => set({ advanceWindow: on ? { days: ['mon', 'tue', 'wed', 'thu', 'fri'], opens: '09:00', closes: '17:00' } : undefined }, false)} />
       {held !== null ? (
         <>
           <DaysPick label={t('automation.panel.wait.onDays')} value={Array.isArray(held['days']) ? (held['days'] as unknown[]).map(str) : []} readOnly={readOnly} onChange={(days) => write({ days: days.length ? days : undefined })} />
@@ -415,16 +408,13 @@ function AppointmentOffset({ minutes, onChange, readOnly }: { minutes: number; o
     onChange(Math.trunc(next.amount) * MINUTES[next.unit] * (next.after ? 1 : -1));
   };
   return (
-    <>
-      <div className="grid grid-cols-3 gap-2">
-        <Field label={t('automation.panel.wait.amount')}>
-          {(id) => <Input id={id} type="number" min={0} value={shown.amount} readOnly={readOnly} onChange={(e) => write({ ...shown, amount: Math.abs(Number(e.target.value)) || 0 })} />}
-        </Field>
-        <Choice label={t('automation.panel.unit')} value={shown.unit} options={UNITS} disabled={readOnly} words={(u) => t(`automation.unit.${u}` as MessageKey)} onChange={(unit) => write({ ...shown, unit })} />
-        <Field label={t('automation.panel.wait.side')}>{() => <SideSelect label={t('automation.panel.wait.side')} after={shown.after} readOnly={readOnly} onChange={(after) => write({ ...shown, after })} />}</Field>
-      </div>
-      <p className="text-caption text-text-muted">{t('automation.panel.wait.appointmentHint')}</p>
-    </>
+    <div className="grid grid-cols-3 gap-2">
+      <Field label={t('automation.panel.wait.amount')}>
+        {(id) => <Input id={id} type="number" min={0} value={shown.amount} readOnly={readOnly} onChange={(e) => write({ ...shown, amount: Math.abs(Number(e.target.value)) || 0 })} />}
+      </Field>
+      <Choice label={t('automation.panel.unit')} value={shown.unit} options={UNITS} disabled={readOnly} words={(u) => t(`automation.unit.${u}` as MessageKey)} onChange={(unit) => write({ ...shown, unit })} />
+      <Field label={t('automation.panel.wait.side')}>{() => <SideSelect label={t('automation.panel.wait.side')} after={shown.after} readOnly={readOnly} onChange={(after) => write({ ...shown, after })} />}</Field>
+    </div>
   );
 }
 
@@ -443,7 +433,6 @@ function EventFields({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' | '
         </Field>
         <Choice label={t('automation.panel.unit')} value={unit} options={UNITS} disabled={readOnly} words={(u) => t(`automation.unit.${u}` as MessageKey)} onChange={(u) => write({ unit: u })} />
       </div>
-      <p className="text-caption text-text-muted">{t('automation.panel.wait.timeoutHint')}</p>
     </>
   );
 }

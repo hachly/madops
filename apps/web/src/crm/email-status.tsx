@@ -14,15 +14,14 @@ type Status = keyof typeof TONE;
 
 const statusOf = (value: unknown): Status | null => (typeof value === 'string' && value in TONE ? (value as Status) : null);
 
-export function EmailStatus({ row, onChanged }: { row: RecordRow; onChanged: () => void }) {
-  const { t, format } = useApp();
+export function EmailStatus({ row, canVerify, onChanged }: { row: RecordRow; canVerify: boolean; onChanged: () => void }) {
+  const { t } = useApp();
   const change = useChange();
-  const settings = useToolQuery('contacts.settings.get', {});
+  const settings = useToolQuery('contacts.settings.get', canVerify ? {} : null);
   const [busy, setBusy] = useState(false);
   const email = typeof row['email'] === 'string' && row['email'] !== '' ? row['email'] : null;
   if (email === null) return null;
   const status = statusOf(row['emailStatus']);
-  const checkedAt = typeof row['emailCheckedAt'] === 'string' ? row['emailCheckedAt'] : null;
   const available = settings.data?.emailVerification.available === true;
 
   const verify = () => {
@@ -38,11 +37,11 @@ export function EmailStatus({ row, onChanged }: { row: RecordRow; onChanged: () 
   return (
     <span className="inline-flex items-center gap-1" data-testid="email-status">
       {status ? (
-        <Badge tone={TONE[status]} title={checkedAt ? t('crm.emailStatus.checkedAt', { when: format.date(new Date(checkedAt)) }) : undefined} data-status={status}>
+        <Badge tone={TONE[status]} data-status={status}>
           {t(`crm.emailStatus.${status}`)}
         </Badge>
       ) : null}
-      {available ? (
+      {available && canVerify ? (
         <Button size="sm" variant="ghost" disabled={busy} onClick={verify} data-testid="email-verify">
           {t('crm.emailStatus.verify')}
         </Button>

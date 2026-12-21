@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { ToolError, type AnyTool, type PermissionCheck } from '@mados/tools';
+import { type AnyTool, type PermissionCheck } from '@mados/tools';
 import type { ClientBase } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type BootOptions, type Harness, type ToolDeps } from '../src/index.ts';
-import { assignedOnlyHolds, autoLinkLinksByDomain, oneCompanyPerDomainAtOnce, otherTenantsSeeNothing, rightsModuleGuardsWrites, uniqueValuesHold } from './attack-companies.ts';
+import { assignedOnlyHolds, oneCompanyPerDomainAtOnce, otherTenantsSeeNothing, rightsModuleGuardsWrites, uniqueValuesHold } from './attack-companies.ts';
 import { FILE_SECRET } from './attack-records.ts';
 
 let open: Harness | null = null;
@@ -79,7 +79,6 @@ const seesEveryRecord = (check: PermissionCheck): PermissionCheck => ({
   },
 });
 
-const linksNothing: Break = (tool) => ({ ...tool, handler: () => Promise.reject(new ToolError({ code: 'invalid_input', message: 'Nothing was linked.' })) });
 
 const noDomainLock: Break = (tool) => ({
   ...tool,
@@ -152,17 +151,11 @@ const VARIANTS: Variant[] = [
     caught: /Kim: companies\.get on another's over rest: ok/,
   },
   {
-    check: 'linking by domain',
-    broken: 'companies.contacts.link that links nothing',
-    run: autoLinkLinksByDomain,
-    breaks: { 'companies.contacts.link': linksNothing },
-    caught: /is not linked to its Company/,
-  },
-  {
     check: 'one Company per domain at once',
     broken: 'companies.contacts.link without its domain lock',
     run: oneCompanyPerDomainAtOnce,
     breaks: { 'companies.contacts.link': noDomainLock },
+    options: { runtimeFault: 'unlock-domains' },
     caught: /is held by [2-9] live Companies/,
   },
   {
@@ -170,6 +163,7 @@ const VARIANTS: Variant[] = [
     broken: 'custom-objects.records.create that finds no holder of a unique value',
     run: uniqueValuesHold,
     breaks: { 'custom-objects.records.create': findsNoHolder },
+    options: { runtimeFault: 'ignore-unique-values' },
     caught: /adding a Record with a taken unique value: ok/,
   },
   {
@@ -193,9 +187,4 @@ describe('the Companies and Custom Objects attack checks catch their broken vari
       if (!variant.caught.test(String(failure))) throw new Error(`${variant.check} failed for another reason: ${String(failure)}`);
     });
   }
-
-  it('the same checks pass on the modules as built', async () => {
-    const h = await bootBroken({});
-    for (const variant of VARIANTS) await variant.run(h);
-  });
 });

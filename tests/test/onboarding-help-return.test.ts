@@ -80,7 +80,7 @@ it('keeps the agency’s payment setup step through the Brand selection screen',
   }
 }, 60_000);
 
-it('shows the business setup progress beside its actions at phone width', async () => {
+it('shows the business setup title beside its actions at phone width, with no done count', async () => {
   const browser = await h.browser();
   const page = await browser.page({ as: OWNER, subAccount: 'Birch', phone: { width: 390, height: 844 } });
   try {
@@ -88,14 +88,14 @@ it('shows the business setup progress beside its actions at phone width', async 
     const card = page.getByTestId('home-checklist');
     await card.getByRole('button', { name: 'Set up with the assistant' }).waitFor();
     await card.getByRole('button', { name: 'Hide' }).waitFor();
-    const progress = card.getByText(/^\d+ of \d+ done$/);
-    await progress.waitFor();
+    await card.getByText('Get set up', { exact: true }).waitFor();
+    expect(await card.getByText(/^\d+ of \d+ done$/).count(), 'no done count beside the title').toBe(0);
     const ends = await page.evaluate<{ word: string; x: number; y: number; exposed: boolean }[]>(`(() => {
       const card = document.querySelector('[data-testid="home-checklist"]');
       const words = document.createTreeWalker(card, NodeFilter.SHOW_TEXT);
       while (words.nextNode()) {
         const text = words.currentNode;
-        if (!/^\\s*\\d+ of \\d+ done\\s*$/.test(text.textContent)) continue;
+        if (!/^\\s*Get set up\\s*$/.test(text.textContent)) continue;
         return [0, text.length - 1].map(i => {
           const range = document.createRange();
           range.setStart(text, i);

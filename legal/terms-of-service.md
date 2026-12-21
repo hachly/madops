@@ -1,6 +1,6 @@
 # Terms of service
 
-Effective 28 November 2026. Updated 1 December 2026.
+Effective 28 November 2026. Updated 21 December 2026.
 
 These terms are the agreement between Hachly Limited and the business that opens an Account on madOps™ (formerly madOS), the hosted service at madops.ai. Please read them. They are written in plain English on purpose.
 
@@ -96,7 +96,7 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 5.3. **What we never do.** We never use your calls, messages or Contacts for our own purposes. We never use Your Data to train AI models. We never sell it.
 
-5.4. **Counts and trends.** We may use usage counts and trends that identify neither you nor any person, to run, plan and improve the service.
+5.4. **Counts and trends.** We may use usage counts and trends that identify neither you nor any person, to run, plan and improve the service. We may also use your Account's setup status, activity and error counts, and billing status to help you get set up and to offer support, as our privacy policy describes.
 
 5.5. **Your responsibility.** You are responsible for Your Data and for having the rights, notices and consents needed to put it in madOps and to use it as you do.
 
@@ -233,7 +233,13 @@ We will tell you promptly about such a claim, let you lead the defence, and help
 
 ## 17. Changes to these terms
 
-We may change these terms. We will give at least 30 days' notice of a change that matters, by email to your Owners and in the app. Rate updates under section 4.3 are not changes to these terms; a change to how we work out a price is. If you do not agree, you can cancel before the change takes effect. If you keep using the service after that, the new terms apply. Changes the law requires, or that address abuse or security, may apply sooner.
+17.1. **We may change these terms.** The current version, with the date it took effect, is always at madops.ai/terms.
+
+17.2. **When a change applies.** We will tell your Owners about a change that matters, by email and in the app, before it takes effect. Other changes, and changes that the law, a regulator, a carrier or a payment network requires, or that address abuse or security, apply when we publish them.
+
+17.3. **Prices.** Rate updates under section 4.3 are not changes to these terms; a change to how we work out a price is.
+
+17.4. **If you do not agree.** Your only remedy is to stop using madOps and close your Account before the change takes effect. If you keep using madOps after that, the new terms apply to you.
 
 ## 18. General
 

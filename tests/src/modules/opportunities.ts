@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createOpportunities } from '@mados/opportunities';
-import { postgresFileStore } from '@mados/records';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 interface Board {
   id: string;
@@ -24,11 +23,7 @@ function boardOf(pipeline: Record<string, unknown>): Board {
 export default defineHarnessModule({
   name: 'opportunities',
   after: ['records', 'contacts'],
-  compose({ pools }) {
-    const opportunities = createOpportunities({
-      files: postgresFileStore(pools.migrator),
-      backgroundImports: true,
-    });
+  compose() {
     const boards = new Map<string, Promise<Board>>();
     const board = (context: ObjectMakerContext): Promise<Board> => {
       const key = context.subAccountId ?? '';
@@ -49,9 +44,7 @@ export default defineHarnessModule({
       return String(made['id']);
     };
     return {
-      tools: opportunities.tools,
-      undoTargets: opportunities.undoTargets,
-      fileOwners: opportunities.fileOwners,
+      tools: moduleTools('opportunities'),
       makers: {
         'opportunities:opportunitie': (context) => opportunity(context),
         'opportunities.bulk:setup': async (context) => {

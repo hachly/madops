@@ -74,8 +74,8 @@ export default {
     const again = await done(expect, ownerOf(h), BL.SubscriptionStart, { planId: AGENCY }, 'later the Owner starts the Agency Plan again');
     expect.equal(
       [again.billing.status, again.invoice?.status, again.invoice?.subtotal.amountMicros, again.billing.plan?.launchPrice],
-      ['active', 'paid', 299_000_000, null],
-      'charged 299 USD plus tax at once: the Plan that ended gave its founding place up',
+      ['active', 'paid', 199_000_000, null],
+      'charged 199 USD plus tax at once: the Plan that ended gave its founding place up',
     );
     expect.equal((await done(expect, rest(h, ACME_USER, 'Acme'), C.ContactList, { limit: 1 }, "Acme's Contacts")).count, contacts, 'with every Contact kept');
   },

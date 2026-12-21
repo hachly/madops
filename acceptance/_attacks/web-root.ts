@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { rustServerBinary } from '../../tests/src/rust-server.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { request } from 'node:http';
@@ -38,7 +39,7 @@ export function browse(port: number, url: string, accept = 'text/html,applicatio
 
 export async function startServer(h: Harness, webRoot: string): Promise<{ port: number; child: ChildProcess; output: () => string }> {
   let output = '';
-  const child = spawn(process.execPath, [path.join(ROOT, 'apps/api/src/main.ts'), 'api'], {
+  const child = spawn(rustServerBinary(), ['api'], {
     cwd: ROOT,
     env: {
       ...process.env,

@@ -42,16 +42,16 @@ const MIN = 60_000;
 const checks: AttackChecks = {
   "a resold product's new price reaches the provider from each running subscription's renewal": async ({ h, expect }) => {
     const account = await harborPay(h, expect);
-    await done(expect, owner(h), A.ResalePriceSet, { productKey: 'branded-app', brandId: brandId(h), price: usd(49), interval: 'month' }, 'reselling the branded app at 49');
+    await done(expect, owner(h), A.ResalePriceSet, { productKey: 'reputation-ai', brandId: brandId(h), price: usd(49), interval: 'month' }, 'reselling the branded app at 49');
     const acme = rest(h, ACME_ADMIN, 'Acme');
-    const bought = await done(expect, acme, A.ResaleSubscribe, { productKey: 'branded-app' }, 'Acme buys the branded app');
+    const bought = await done(expect, acme, A.ResaleSubscribe, { productKey: 'reputation-ai' }, 'Acme buys the branded app');
     const paid = await deliver(h, account, { type: 'payment.succeeded', data: { paymentId: `pay_${randomUUID()}`, checkoutId: bought.checkoutId, amountMicros: 49_000_000, currency: 'USD' } });
     expect.ok(paid.ok, `the provider's report of the first payment is taken: ${said(paid)}`);
     expect.equal(running(h, bought.checkoutId).at(-1)?.price?.amountMicros ?? null, 49_000_000, 'the provider runs it at 49');
-    await done(expect, owner(h), A.ResalePriceSet, { productKey: 'branded-app', brandId: brandId(h), price: usd(59), interval: 'month' }, 'a new price, 59');
+    await done(expect, owner(h), A.ResalePriceSet, { productKey: 'reputation-ai', brandId: brandId(h), price: usd(59), interval: 'month' }, 'a new price, 59');
     const after = running(h, bought.checkoutId).at(-1);
     expect.equal([after?.price?.amountMicros ?? null, after?.changed ?? null], [59_000_000, 'renewal'], 'the provider charges 59 from its renewal');
-    const listed = (await done(expect, acme, A.ResaleProductsList, {}, "Acme's products")).products.find((p) => p.key === 'branded-app');
+    const listed = (await done(expect, acme, A.ResaleProductsList, {}, "Acme's products")).products.find((p) => p.key === 'reputation-ai');
     expect.equal(listed?.subscription?.nextPrice?.amountMicros ?? null, 59_000_000, "Acme's product shows 59 as its next price");
   },
 

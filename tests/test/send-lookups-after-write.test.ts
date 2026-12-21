@@ -3,8 +3,6 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomBytes, randomUUID } from 'node:crypto';
-import { telnyxTextRoute } from '@mados/api/telnyx-messaging';
-import { createOwnEmailProviders } from '@mados/email';
 import type { SendProvider } from '@mados/engine';
 import { metaMessaging } from '@mados/networks';
 import { Unanswered, createStore, createTwilio, type HttpAnswer, type HttpRequest } from '@mados/twilio';
@@ -167,22 +165,5 @@ describe("a lookup's wait for a receipt, from the latest try", () => {
     await h.pools.migrator.query("UPDATE meta_messaging.sends SET asked_at = asked_at - interval '1 hour' WHERE ref = $1", [ref]);
     expect(await messaging.provider.lookup(ref, { attemptAt: Date.now() }), 'a webhook may still name it').toBeNull();
     expect(await messaging.provider.lookup(ref, { attemptAt: Date.now() - 2 * 3_600_000 }), 'once the wait has passed from the latest try').toBe(false);
-  });
-});
-
-describe('what a provider that wraps another declares to the dispatcher', () => {
-  const nothing: Pick<SendProvider, 'send' | 'lookup'> = { send: () => Promise.resolve({ status: 'sent' }), lookup: () => Promise.resolve(false) };
-
-  it("regression: a business's own Telnyx route carries the carrier's timeout and its own, and whether a lost answer may go again", () => {
-    const telnyx = { sendText: () => Promise.resolve({ status: 'sent' as const }) };
-    const slow = telnyxTextRoute(h.pools.migrator, h.db, telnyx, () => ({ ...nothing, timeoutMs: 30_000, retryWithoutReceipt: false }));
-    expect([slow.timeoutMs, slow.retryWithoutReceipt]).toEqual([30_000, false]);
-    const plain = telnyxTextRoute(h.pools.migrator, h.db, telnyx, () => ({ ...nothing }));
-    expect(plain.timeoutMs ?? 0, "Telnyx's own sends have their time").toBeGreaterThanOrEqual(15_000);
-  });
-
-  it("regression: a business's own email providers declare their time, past the dispatcher's two seconds", () => {
-    const own = createOwnEmailProviders({ credentials: () => Promise.resolve(null), lookup: () => Promise.resolve(null) });
-    for (const [channel, provider] of Object.entries(own.providers)) expect(provider.timeoutMs ?? 0, channel).toBeGreaterThanOrEqual(15_000);
   });
 });

@@ -4,7 +4,7 @@
 
 import { Badge, Button, EmptyState, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Notice, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tabs, TabsContent, TabsList, TabsTrigger } from '@mados/ui';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ArrowLeft, ArrowLeftRight, Building2, Camera, ChevronDown, History, Lock, Pause, Play, Trash2, Undo2 } from 'lucide-react';
+import { ArrowLeft, ArrowLeftRight, Building2, Camera, ChevronDown, History, Pause, Play, Trash2, Undo2 } from 'lucide-react';
 import { useState, type ChangeEvent, type FormEvent } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolInput } from '../api/tools.generated.ts';
@@ -55,7 +55,7 @@ export function ClientPage() {
       </div>
     );
   }
-  return <EmptyState className="py-16" icon={Building2} title={t('agency.client.notFound')} action={<AppLink href="/agency/clients">{t('agency.client.back')}</AppLink>} />;
+  return <EmptyState className="py-16" icon={Building2} title={t('agency.client.notFound')} action={<AppLink href="/agency/sub-accounts">{t('agency.client.back')}</AppLink>} />;
 }
 
 function Client({ client }: { client: ClientDetails }) {
@@ -75,7 +75,7 @@ function Client({ client }: { client: ClientDetails }) {
   const { may, probe } = useMay(LOCK_TOOLS);
   const mayLock = may !== undefined && mayShow(may, 'clients.settings.lock');
   const trashed = client.deletedAt !== null;
-  const open = (next: ClientTab) => void navigate({ to: '/agency/clients/$clientId', params: { clientId: client.id }, search: next === 'details' ? {} : { tab: next } });
+  const open = (next: ClientTab) => void navigate({ to: '/agency/sub-accounts/$clientId', params: { clientId: client.id }, search: next === 'details' ? {} : { tab: next } });
 
   const pause = () => void change({ tool: 'clients.pause', input: { id: client.id }, done: () => t('agency.client.pausedDone'), refresh: CLIENT_READS, manage: false });
   const resume = () => {
@@ -99,14 +99,13 @@ function Client({ client }: { client: ClientDetails }) {
       <PageHeader
         title={
           <span className="inline-flex min-w-0 items-center gap-2">
-            <AppLink href="/agency/clients" aria-label={t('agency.client.back')} className="shrink-0 text-text-muted hover:text-text">
+            <AppLink href="/agency/sub-accounts" aria-label={t('agency.client.back')} className="shrink-0 text-text-muted hover:text-text">
               <Icon icon={ArrowLeft} className="rtl:-scale-x-100" />
             </AppLink>
             <span className="truncate" data-testid="client-name">
               {client.name}
             </span>
             {client.operatingBusiness && <Badge>{t('agency.clients.ownBusiness')}</Badge>}
-            {trashed ? <Badge tone="danger">{t('agency.clients.inTrash')}</Badge> : client.pausedAt ? <Badge tone="warning">{t('agency.clients.paused')}</Badge> : null}
           </span>
         }
         actions={
@@ -247,7 +246,7 @@ function Client({ client }: { client: ClientDetails }) {
           try {
             await api.change('clients.delete', { id: client.id, confirmName: confirm });
             api.cache.invalidate(...CLIENT_READS);
-            void navigate({ to: '/agency/clients' });
+            void navigate({ to: '/agency/sub-accounts' });
             return null;
           } catch (caught) {
             return errorOf(caught);
@@ -317,16 +316,8 @@ function LockSwitch({ client, setting, label, mayLock }: { client: ClientDetails
   const { t } = useApp();
   const { change } = useSettingsChange();
   const [busy, setBusy] = useState(false);
-  if (client.deletedAt !== null) return null;
+  if (client.deletedAt !== null || !mayLock) return null;
   const locked = client.locked.includes(setting);
-  if (!mayLock) {
-    return locked ? (
-      <span className="flex items-center gap-1.5 text-small text-text-muted" data-testid={`client-lock-${setting}`}>
-        <Icon icon={Lock} size="sm" />
-        {t('agency.client.lockedByAgency')}
-      </span>
-    ) : null;
-  }
   const flip = async (next: boolean) => {
     setBusy(true);
     await change({
@@ -389,7 +380,6 @@ function ContactCard({ client }: { client: ClientDetails }) {
     <form onSubmit={submit} className="contents">
       <SettingsCard
         title={t('agency.contact.title')}
-        description={t('agency.contact.description')}
         footer={
           <Button type="submit" variant="primary" size="lg" disabled={!dirty || busy} data-testid="client-contact-save">
             {t('agency.client.save')}
@@ -478,7 +468,7 @@ function GeneralCard({ client, mayLock }: { client: ClientDetails; mayLock: bool
           <SettingsField half label={t('profile.currency')} htmlFor="client-currency" hint={t('profile.currencyHint')} error={fieldError('currency')}>
             <CurrencyPicker id="client-currency" value={currency} onChange={setCurrency} disabled={trashed} testId="client-currency" />
           </SettingsField>
-          {trashed || (!mayLock && !client.locked.includes('logo')) ? null : (
+          {trashed || !mayLock ? null : (
             <SettingsField label={t('agency.client.field.logo')} hint={t('agency.client.field.logoNote')}>
               <LockSwitch client={client} setting="logo" label={t('agency.client.field.logo')} mayLock={mayLock} />
             </SettingsField>
@@ -588,7 +578,7 @@ function Handover({ client }: { client: ClientDetails }) {
     }
   };
   return (
-    <SettingsCard title={t('agency.client.tab.handover')} description={t('agency.handover.note')} className="max-w-200" data-testid="client-handover">
+    <SettingsCard className="max-w-200" data-testid="client-handover">
       <div className="flex flex-col gap-4 p-6">
         {offer ? (
           <>
@@ -614,7 +604,7 @@ function Handover({ client }: { client: ClientDetails }) {
             }}
           >
             <FieldRow label={t('agency.handover.to')} htmlFor="handover-to" error={error} className="w-96 max-w-full">
-              <Input id="handover-to" value={to} onChange={(e) => setTo(e.target.value)} placeholder={t('agency.handover.toPlaceholder')} />
+              <Input id="handover-to" value={to} onChange={(e) => setTo(e.target.value)} />
             </FieldRow>
             <Button variant="primary" type="submit" disabled={!to.trim()} data-testid="handover-start">
               {t('agency.handover.start')}

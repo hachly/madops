@@ -341,8 +341,8 @@ async function emailed(contactId: string, subAccount = 'Acme'): Promise<string> 
 async function notifiedAbout(who: string, conversationId: string, want: number, ms = 5_000): Promise<number> {
   const end = Date.now() + ms;
   for (;;) {
-    const list = ok<{ notifications: { recordId: string | null }[] }>(await rest(h, who).call('notifications.list', {}), `reading ${who}'s Notifications`);
-    const n = list.notifications.filter((x) => x.recordId === conversationId).length;
+    const list = ok<{ notifications: { recordId: string | null; count: number }[] }>(await rest(h, who).call('notifications.list', {}), `reading ${who}'s Notifications`);
+    const n = list.notifications.filter((x) => x.recordId === conversationId).reduce((sum, x) => sum + x.count, 0);
     if (n >= want || Date.now() > end) return n;
     await pause(250);
   }

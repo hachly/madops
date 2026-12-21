@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Checkbox, Dialog, DialogContent, EmptyState, FieldRow, Icon, Notice, Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue, Stepper } from '@mados/ui';
+import { Badge, Button, Checkbox, Dialog, DialogContent, EmptyState, FieldRow, Icon, Notice, Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
 import { Camera, History } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
-import { useToast } from '../shell/toasts.tsx';
 import type { ClientDetails } from './client-parts.ts';
 import { errorOf, Loaded } from './parts.tsx';
 import { ItemsPicker, kindWord, skipLeavesNothing, skipOf, sourceWord, type PickKind } from './snapshot-items.tsx';
@@ -28,7 +27,6 @@ function useSources() {
 export function LoadSnapshotDialog({ client, open, onClose }: { client: ClientDetails; open: boolean; onClose: () => void }) {
   const { t } = useApp();
   const api = useApi();
-  const toast = useToast();
   const sources = useSources();
   const [picked, setPicked] = useState('');
   const [kinds, setKinds] = useState<PickKind[] | null>(null);
@@ -86,17 +84,14 @@ export function LoadSnapshotDialog({ client, open, onClose }: { client: ClientDe
       const { data } = await api.change('snapshots.apply', { ...what, subAccountIds: [client.id], ...(replaceList.length ? { replace: replaceList } : {}), ...(skip.length ? { skip } : {}) });
       setJob(data);
       api.cache.invalidate('snapshots.history.get', 'snapshots.list');
-      toast({ message: t('agency.client.snapshot.loaded', { name: client.name }) });
     });
   const result = job?.results.find((r) => r.subAccountId === client.id) ?? null;
-  const step = job ? 3 : preview ? 2 : kinds ? 1 : 0;
   const adds = preview ? [...new Set(preview.add.map((a) => a.kind))].map((kind) => ({ kind, count: preview.add.filter((a) => a.kind === kind).length })) : [];
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent title={t('agency.client.snapshot.title', { name: client.name })} closeLabel={t('shell.close')} className="max-w-160" data-testid="client-snapshot-load">
         <div className="flex flex-col gap-4">
-          <Stepper steps={[t('agency.client.snapshot.step.pick'), t('snapshots.pick.step'), t('agency.client.snapshot.step.review'), t('agency.client.snapshot.step.done')]} current={step} label={t('agency.client.snapshot.steps')} />
           {problem ? <Notice tone="danger" title={t('account.refused')} description={problem} /> : null}
           {job ? (
             <>
@@ -137,7 +132,6 @@ export function LoadSnapshotDialog({ client, open, onClose }: { client: ClientDe
                 {preview.clashes.length > 0 ? (
                   <div className="flex flex-col gap-2">
                     <span className="text-body-medium text-text">{t('snapshots.clashes', { count: preview.clashes.length })}</span>
-                    <p className="text-small text-text-muted">{t('agency.client.snapshot.clashNote')}</p>
                     {preview.clashes.map((c) => {
                       const key = `${c.kind}:${c.name}`;
                       return (
@@ -163,7 +157,6 @@ export function LoadSnapshotDialog({ client, open, onClose }: { client: ClientDe
             </>
           ) : kinds ? (
             <>
-              <p className="text-body text-text-muted">{t('snapshots.pick.description')}</p>
               <div className="max-h-96 overflow-y-auto">
                 <ItemsPicker kinds={kinds} off={off} onChange={setOff} testId="client-snapshot-items" />
               </div>
@@ -189,18 +182,21 @@ export function LoadSnapshotDialog({ client, open, onClose }: { client: ClientDe
                     <SelectContent>
                       {sources.own.length > 0 ? (
                         <SelectGroup aria-label={t('snapshots.title')}>
-                          {sources.own.map((s) => (
-                            <SelectItem key={s.id} value={`own:${s.id}`}>
-                              {t('snapshots.pick.named', { name: s.name, source: t(sourceWord(s.source)) })}
-                            </SelectItem>
-                          ))}
+                          {sources.own.map((s) => {
+                            const word = sourceWord(s.source);
+                            return (
+                              <SelectItem key={s.id} value={`own:${s.id}`}>
+                                {word ? t('snapshots.pick.named', { name: s.name, source: t(word) }) : s.name}
+                              </SelectItem>
+                            );
+                          })}
                         </SelectGroup>
                       ) : null}
                       {sources.starters.length > 0 ? (
                         <SelectGroup aria-label={t('snapshots.starters')}>
                           {sources.starters.map((s) => (
                             <SelectItem key={s.id} value={`starter:${s.id}`}>
-                              {t('snapshots.pick.named', { name: s.name, source: t(sourceWord('starter')) })}
+                              {t('snapshots.pick.named', { name: s.name, source: t('snapshots.pick.source.starter') })}
                             </SelectItem>
                           ))}
                         </SelectGroup>
@@ -250,7 +246,7 @@ export function SnapshotHistoryDialog({ client, open, onClose }: { client: Clien
                           {j.kind === 'apply' ? t('snapshots.pushedJob', { version: j.version ?? '' }) : t('snapshots.updatedJob', { version: j.version ?? '' })} · {format.dateTime(new Date(j.at))}
                         </span>
                       </div>
-                      <Badge tone={state === 'done' || state === 'finished' ? 'success' : state === 'failed' ? 'danger' : 'neutral'}>{t(`agency.client.snapshot.result.${state}`)}</Badge>
+                      {state === 'done' || state === 'finished' ? null : <Badge tone={state === 'failed' ? 'danger' : 'neutral'}>{t(`agency.client.snapshot.result.${state}`)}</Badge>}
                     </li>
                   );
                 })}

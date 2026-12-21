@@ -1,6 +1,5 @@
 {
   "conversations.filter.selectedAssignee": "المستخدم المحدد",
-  "conversations.email.imagesHeld": "الصور البعيدة متوقفة، لذا فتح هذه الرسالة لا يخبر المرسل بشيء.",
   "conversations.email.loadImages": "تحميل الصور",
   "conversations.email.bodyTitle": "البريد الإلكتروني"
 }

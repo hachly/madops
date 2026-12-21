@@ -84,6 +84,6 @@ export interface MailProvider {
   revoke(refreshToken: string, now: number): Promise<void>;
   pull(access: string, cursor: string | null, now: number, backfillFrom: number): Promise<Pulled>;
   probe(access: string, cursor: string | null, now: number): Promise<boolean>;
-  send(access: string, mail: Outgoing, hooks: { record(match: string): Promise<void>; mayWrite(): boolean }, now: number): Promise<SendOutcome>;
+  send(access: string, mail: Outgoing, hooks: { record(match: string): Promise<void>; discard(match: string): Promise<void>; mayWrite(): boolean }, now: number): Promise<SendOutcome>;
   find?(access: string, messageId: string, now: number): Promise<string | null>;
 }

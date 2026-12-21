@@ -92,7 +92,6 @@ export function OffersPart({ subAccountId }: { subAccountId: string }) {
         empty={(d) => d.offers.length === 0}
         icon={Tag}
         emptyTitle={t('portal.offers.empty')}
-        emptyDescription={t('portal.offers.emptyDescription')}
         emptyAction={
           <Button variant="primary" onClick={() => setMaking(true)}>
             {t('portal.offer.new')}

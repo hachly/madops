@@ -145,7 +145,6 @@ export function EmailCampaignList({ subAccountId, search, set, onCalendar }: { s
         empty={(d) => d.campaigns.length === 0}
         icon={Mail}
         emptyTitle={search.status || search.q || search.folder ? t('marketing.emails.noneFound') : t('marketing.emails.empty')}
-        emptyDescription={t('marketing.emails.emptyDescription')}
         testId="email-campaigns-list"
       >
         {(d) => {

@@ -701,7 +701,14 @@ export const TextDraft = contract({
     conversationId: Id.optional(),
     reviewId: Id.optional(),
   }),
-  output: z.object({ suggestion: z.string(), usage: AiUsage, maxCharacters: z.number().int().positive().nullable() }),
+  output: z.object({
+    suggestion: z.string(),
+    usage: AiUsage,
+    maxCharacters: z.number().int().positive().nullable(),
+    sources: z.array(z.object({ kind: z.enum(['business', 'hours', 'knowledge', 'consent', 'appointments', 'invoices', 'opportunities', 'free-times', 'products']), label: z.string(), id: Id.nullable() })),
+    gaps: z.array(z.object({ missing: z.string(), question: z.string() })),
+    skipped: z.array(z.object({ kind: z.enum(['business', 'hours', 'knowledge', 'consent', 'appointments', 'invoices', 'opportunities', 'free-times', 'products']), reason: z.string() })),
+  }),
   errors: {
     invalid_input:
       'fields[].path "brief": a draft with an empty brief and no conversationId or reviewId (the message says the brief is empty); "text": longer than DRAFT_TEXT_LIMIT (the message gives the limit) or missing for a rewrite; "language": not a language; "length": not short, medium or long; "place.kind": not one of PlaceKind (the message lists them); "place.maxCharacters": not a whole number from 1 to PLACE_MOST_CHARACTERS; "place.network": on a kind other than social-post, blank, longer than PLACE_NETWORK_LENGTH, or holding a line break or other control character, an angle bracket or a brace; a key place does not take; all before any model call or charge',

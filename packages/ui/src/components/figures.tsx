@@ -46,7 +46,7 @@ export function Stat({ label, value, change, hint, icon, loading = false, intera
               {change.text}
             </span>
           ) : null}
-          {hint ? <span className="truncate text-text-muted">{hint}</span> : null}
+          {hint ? <span className="min-w-0 text-text-muted">{hint}</span> : null}
         </div>
       ) : null}
     </div>

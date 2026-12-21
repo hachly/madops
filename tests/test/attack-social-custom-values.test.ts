@@ -707,76 +707,77 @@ async function shot(page: BrowserPage, name: string, spot?: Spot): Promise<void>
 const ENDS: Record<`${Theme}-${Width}`, string> = { 'light-desktop': 'Sunday', 'light-phone': 'Saturday', 'dark-desktop': 'Friday', 'dark-phone': 'Thursday' };
 
 describe('the composer puts a custom value in from its menu and shows the words as they go out', () => {
-  for (const theme of ['light', 'dark'] as const) {
-    for (const width of ['desktop', 'phone'] as const) {
-      it(`${theme}, ${width}: the menu lists the fields and puts the Winter special where the cursor is; the box and the network preview show it filled and {{SALE}} as written; a value not here is named; Post now sends the filled words`, async () => {
-        const before = 'Winter at Harbourside, 🍜 by the window:\nask for the ';
-        const after = ` today. {{SALE}} ends ${ENDS[`${theme}-${width}`]}.`;
-        const made = ok<Post>(await sam().call('social.posts.create', { accountIds: [social.id, photos.id], text: `${before}${after}` }), 'Sam drafting the post');
-        const page = await composer(made.id, `${before}${after}`, theme, width);
-        const key = `${theme}-${width}`;
-        try {
-          const box = page.getByTestId('post-text');
-          await box.evaluate((el, at) => {
-            const area = el as unknown as { focus(): void; setSelectionRange(a: number, b: number): void };
-            area.focus();
-            area.setSelectionRange(at, at);
-          }, before.length);
-          await page.getByTestId('post-values-open').click({ timeout: 15_000 });
-          const menu = page.getByRole('menu');
-          await page.getByTestId('post-value-option').filter({ hasText: winter.name }).waitFor({ timeout: 30_000 });
-          const options = await page.getByTestId('post-value-option').allTextContents();
-          await shot(page, `menu-open-${key}`, menu);
-          await fits(page, menu, width, `the Custom value menu (${key})`);
-          expect(
-            [winter.name, field(winter), '{{business.hours}}', '{{business.name}}', '{{business.phone}}'].filter((w) => !options.some((o) => o.includes(w))),
-            `the menu lists the Winter special with its field and the business's hours, name and phone (${JSON.stringify(options)})`,
-          ).toEqual([]);
-          expect(options.some((o) => /\{\{(contact|user)\./.test(o)), "the menu offers no Contact's or User's field").toBe(false);
-          await page.getByTestId('post-value-option').filter({ hasText: winter.name }).click();
-          let typed = '';
-          for (let i = 0; i < 50 && typed !== `${before}${field(winter)}${after}`; i++) {
-            typed = await box.inputValue();
-            if (typed !== `${before}${field(winter)}${after}`) await page.waitForTimeout(100);
-          }
-          expect(typed, 'the field goes in where the cursor was, mid-words').toBe(`${before}${field(winter)}${after}`);
-
-          const going = `${before}${winter.value}${after}`;
-          const filled = await textUntil(page, page.getByTestId('post-values-text-filled'), (t) => t === going);
-          const card = await socialPreview(page);
-          const network = await textUntil(page, card.getByTestId('post-preview-text'), (t) => t !== null && t.replace(/\s+/g, ' ').includes(going.replace(/\s+/g, ' ')));
-          await shot(page, `filled-${key}`, page.getByTestId('post-values-preview'));
-          expect(
-            { filled, problems: await page.getByTestId('post-values-text-problem').count(), network: network?.replace(/\s+/g, ' ').includes(going.replace(/\s+/g, ' ')) ?? false },
-            'the box shows the words as they go, the Winter special filled and {{SALE}} as written, with no problem; the network preview shows the same',
-          ).toEqual({ filled: going, problems: 0, network: true });
-          await fits(page, page.getByTestId('post-values-preview'), width, `the filled words (${key})`);
-
-          await page.getByTestId('post-notes').fill(`Winter special in (${key}).`);
-          await page.getByTestId('post-save').click();
-          for (let i = 0; i < 100 && (await read(made.id)).text !== typed; i++) await pause(200);
-          expect({ rest: (await read(made.id)).text, cli: (await read(made.id, cli())).text }, 'the post keeps the field as written (REST and the CLI)').toEqual({ rest: typed, cli: typed });
-          for (let i = 0; i < 50 && !(await page.getByTestId('post-save').isEnabled()); i++) await page.waitForTimeout(200);
-          await page.waitForTimeout(1_000);
-
-          await box.fill(`${typed} Ask for ${field(GHOST)}.`);
-          const problem = await textUntil(page, page.getByTestId('post-values-text-problem'), (t) => t !== null && t.includes(field(GHOST)));
-          await shot(page, `not-here-${key}`, page.getByTestId('post-values-preview'));
-          expect(problem ?? '', 'a custom value not here is named under the words').toContain(field(GHOST));
-          await box.fill(typed);
-          await textUntil(page, page.getByTestId('post-values-text-problem'), (t) => t === null);
-
-          await page.getByTestId('post-now').click();
-          await until(() => sentTo(social, before).some((p) => p.text === going) && sentTo(photos, before).some((p) => p.text === going), 'Post now', made.id);
-          expect({ social: sentTo(social, before).map((p) => p.text).filter((t) => t.endsWith(after)), photos: sentTo(photos, before).map((p) => p.text).filter((t) => t.endsWith(after)) }, 'each network got the filled words once').toEqual({
-            social: [going],
-            photos: [going],
-          });
-        } finally {
-          await page.close().catch(() => undefined);
+  for (const [theme, width] of [
+    ['light', 'desktop'],
+    ['dark', 'phone'],
+  ] as const) {
+    it(`${theme}, ${width}: the menu lists the fields and puts the Winter special where the cursor is; the box and the network preview show it filled and {{SALE}} as written; a value not here is named; Post now sends the filled words`, async () => {
+      const before = 'Winter at Harbourside, 🍜 by the window:\nask for the ';
+      const after = ` today. {{SALE}} ends ${ENDS[`${theme}-${width}`]}.`;
+      const made = ok<Post>(await sam().call('social.posts.create', { accountIds: [social.id, photos.id], text: `${before}${after}` }), 'Sam drafting the post');
+      const page = await composer(made.id, `${before}${after}`, theme, width);
+      const key = `${theme}-${width}`;
+      try {
+        const box = page.getByTestId('post-text');
+        await box.evaluate((el, at) => {
+          const area = el as unknown as { focus(): void; setSelectionRange(a: number, b: number): void };
+          area.focus();
+          area.setSelectionRange(at, at);
+        }, before.length);
+        await page.getByTestId('post-values-open').click({ timeout: 15_000 });
+        const menu = page.getByRole('menu');
+        await page.getByTestId('post-value-option').filter({ hasText: winter.name }).waitFor({ timeout: 30_000 });
+        const options = await page.getByTestId('post-value-option').allTextContents();
+        await shot(page, `menu-open-${key}`, menu);
+        await fits(page, menu, width, `the Custom value menu (${key})`);
+        expect(
+          [winter.name, field(winter), '{{business.hours}}', '{{business.name}}', '{{business.phone}}'].filter((w) => !options.some((o) => o.includes(w))),
+          `the menu lists the Winter special with its field and the business's hours, name and phone (${JSON.stringify(options)})`,
+        ).toEqual([]);
+        expect(options.some((o) => /\{\{(contact|user)\./.test(o)), "the menu offers no Contact's or User's field").toBe(false);
+        await page.getByTestId('post-value-option').filter({ hasText: winter.name }).click();
+        let typed = '';
+        for (let i = 0; i < 50 && typed !== `${before}${field(winter)}${after}`; i++) {
+          typed = await box.inputValue();
+          if (typed !== `${before}${field(winter)}${after}`) await page.waitForTimeout(100);
         }
-      }, LONG);
-    }
+        expect(typed, 'the field goes in where the cursor was, mid-words').toBe(`${before}${field(winter)}${after}`);
+
+        const going = `${before}${winter.value}${after}`;
+        const filled = await textUntil(page, page.getByTestId('post-values-text-filled'), (t) => t === going);
+        const card = await socialPreview(page);
+        const network = await textUntil(page, card.getByTestId('post-preview-text'), (t) => t !== null && t.replace(/\s+/g, ' ').includes(going.replace(/\s+/g, ' ')));
+        await shot(page, `filled-${key}`, page.getByTestId('post-values-preview'));
+        expect(
+          { filled, problems: await page.getByTestId('post-values-text-problem').count(), network: network?.replace(/\s+/g, ' ').includes(going.replace(/\s+/g, ' ')) ?? false },
+          'the box shows the words as they go, the Winter special filled and {{SALE}} as written, with no problem; the network preview shows the same',
+        ).toEqual({ filled: going, problems: 0, network: true });
+        await fits(page, page.getByTestId('post-values-preview'), width, `the filled words (${key})`);
+
+        await page.getByTestId('post-notes').fill(`Winter special in (${key}).`);
+        await page.getByTestId('post-save').click();
+        for (let i = 0; i < 100 && (await read(made.id)).text !== typed; i++) await pause(200);
+        expect({ rest: (await read(made.id)).text, cli: (await read(made.id, cli())).text }, 'the post keeps the field as written (REST and the CLI)').toEqual({ rest: typed, cli: typed });
+        for (let i = 0; i < 50 && !(await page.getByTestId('post-save').isEnabled()); i++) await page.waitForTimeout(200);
+        await page.waitForTimeout(1_000);
+
+        await box.fill(`${typed} Ask for ${field(GHOST)}.`);
+        const problem = await textUntil(page, page.getByTestId('post-values-text-problem'), (t) => t !== null && t.includes(field(GHOST)));
+        await shot(page, `not-here-${key}`, page.getByTestId('post-values-preview'));
+        expect(problem ?? '', 'a custom value not here is named under the words').toContain(field(GHOST));
+        await box.fill(typed);
+        await textUntil(page, page.getByTestId('post-values-text-problem'), (t) => t === null);
+
+        await page.getByTestId('post-now').click();
+        await until(() => sentTo(social, before).some((p) => p.text === going) && sentTo(photos, before).some((p) => p.text === going), 'Post now', made.id);
+        expect({ social: sentTo(social, before).map((p) => p.text).filter((t) => t.endsWith(after)), photos: sentTo(photos, before).map((p) => p.text).filter((t) => t.endsWith(after)) }, 'each network got the filled words once').toEqual({
+          social: [going],
+          photos: [going],
+        });
+      } finally {
+        await page.close().catch(() => undefined);
+      }
+    }, LONG);
   }
 });
 

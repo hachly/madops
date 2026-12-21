@@ -90,7 +90,7 @@ export function FormDialog({ open, onClose, title, description, submit, onSubmit
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent title={title} {...(description ? { description } : {})} closeLabel={t('shell.close')} {...(wide ? { className: 'sm:max-w-4xl' } : {})} data-testid={testId}>
         <form className="flex flex-col gap-3" onSubmit={send}>
-          {error && !shownByField ? <Notice tone="danger" title={t('account.refused')} description={error.message} /> : null}
+          {error && !shownByField ? <Notice tone="danger" title={error.message} /> : null}
           {children(error)}
           <div className="flex justify-end gap-2 pt-1">
             <Button variant="ghost" onClick={onClose}>

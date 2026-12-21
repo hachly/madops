@@ -59,10 +59,6 @@ async function accept(email: string, businessId: string) {
     await page.locator('#invite-password').fill(secret);
     await page.locator('#invite-again').fill(secret);
     await page.locator('form button[type=submit]').click();
-    await page.getByTestId('invitation-sign-in').click();
-    await page.locator('input[type=email]').fill(email);
-    await page.locator('input[type=password]').fill(secret);
-    await page.getByTestId('sign-in-submit').click();
     await page.waitForURL(current=>current.pathname.startsWith('/s/'+businessId+'/'),{timeout:20_000});
     await page.getByTestId('module-home').waitFor();
   } finally {await page.close();}

@@ -464,10 +464,6 @@ it('requires a fresh agency business selection on every staff invitation and sco
       await invited.locator('#invite-password').fill(password);
       await invited.locator('#invite-again').fill(password);
       await invited.locator('form button[type=submit]').click();
-      await invited.getByTestId('invitation-sign-in').click();
-      await invited.locator('input[type=email]').fill(email);
-      await invited.locator('input[type=password]').fill(password);
-      await invited.getByTestId('sign-in-submit').click();
       await invited.waitForURL(u => u.pathname.startsWith('/s/' + acme + '/'));
       const allowedRead = invited.waitForResponse(r => new URL(r.url()).pathname === '/api/contacts/list' && r.status() === 200);
       await invited.goto(new URL('/s/' + acme + '/contacts', url).href);

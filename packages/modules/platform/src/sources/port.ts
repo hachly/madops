@@ -5,8 +5,6 @@
 export const SOURCES = ['gohighlevel', 'hubspot'] as const;
 export type SourceName = (typeof SOURCES)[number];
 
-export const SOURCE_TITLES: Readonly<Record<SourceName, string>> = { gohighlevel: 'GoHighLevel', hubspot: 'HubSpot' };
-
 export interface SourceCredential {
   token: string;
   businessId?: string;
@@ -19,15 +17,6 @@ export interface SourceBusiness {
 }
 
 export type ConnectAnswer = { ok: true; business: SourceBusiness } | { ok: true; choose: SourceBusiness[] } | { ok: false; reason: string };
-
-export const SOURCE_KEYS: Readonly<Record<SourceName, { businessId: boolean; parentId: boolean; hint: string }>> = {
-  [SOURCES[0]]: {
-    businessId: true,
-    parentId: true,
-    hint: "A private integration token made in the sub-account's settings there, with that sub-account's id. A parent account's token works too, with the parent account's id: you then choose the sub-account.",
-  },
-  hubspot: { businessId: false, parentId: false, hint: "A private app's access token, with read access to Contacts, Companies, deals, notes, tasks and owners." },
-};
 
 export const SOURCE_KINDS = ['company', 'contact', 'opportunity', 'appointment', 'note', 'task'] as const;
 export type SourceKind = (typeof SOURCE_KINDS)[number];

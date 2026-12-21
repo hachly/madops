@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Card, EmptyState, Notice, Skeleton, Stat, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, cn } from '@mados/ui';
+import { Button, Card, EmptyState, Notice, PageHeader, Skeleton, Stat, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, cn } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
 import { Timer } from 'lucide-react';
 import { useMemo, useState } from 'react';
@@ -44,7 +44,6 @@ function Analytics({ subAccountId }: { subAccountId: string }) {
       {r && r.targetMinutes === null ? (
         <Notice
           title={t('messaging.analytics.noTarget')}
-          description={t('messaging.analytics.noTargetDescription')}
           action={
             <Button size="sm" asChild>
               <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: 'ticket-sla' }}>
@@ -65,7 +64,7 @@ function Analytics({ subAccountId }: { subAccountId: string }) {
       {!r ? (
         <Skeleton className="h-40 w-full" />
       ) : r.waits === 0 ? (
-        <EmptyState icon={Timer} title={t('messaging.analytics.empty')} description={t('messaging.analytics.emptyDescription')} data-testid="analytics-empty" />
+        <EmptyState icon={Timer} title={t('messaging.analytics.empty')} data-testid="analytics-empty" />
       ) : (
         <div className="grid gap-4 lg:grid-cols-2">
           <Card className="overflow-hidden p-0">
@@ -136,14 +135,19 @@ function Analytics({ subAccountId }: { subAccountId: string }) {
           </Card>
         </div>
       )}
-      {r?.capped ? <p className="text-caption text-text-muted">{t('messaging.analytics.capped')}</p> : null}
     </div>
   );
 }
 
-export function AnalyticsScreen() {
-  const { subAccountId } = useParams({ from: '/s/$subAccountId/conversations/analytics' });
+export function ConversationReport() {
+  const { t } = useApp();
+  const { subAccountId } = useParams({ strict: false });
   const api = useOptionalApi();
-  if (!api) return <ModulePage module="conversations" />;
-  return <Analytics key={subAccountId} subAccountId={subAccountId} />;
+  if (!api || !subAccountId) return <ModulePage module="reporting" />;
+  return (
+    <div className="flex min-h-full flex-col" data-testid="conversation-report">
+      <PageHeader title={t('money.command.conversationReport')} />
+      <Analytics key={subAccountId} subAccountId={subAccountId} />
+    </div>
+  );
 }

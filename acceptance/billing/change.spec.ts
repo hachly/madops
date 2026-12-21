@@ -6,7 +6,7 @@ import type { BindingFile, Bindings } from '../../tests/src/acceptance/types.ts'
 import { AGENCY, BILLING_TOOLS, BL, STUDIO, aboutCents, addsUp, billing, chargesSince, declineNextCharge, freshPeriod, intoPeriod, invoices, linesOf, makeClients, onPlan, ownerOf, passPeriod } from '../_support/billing.ts';
 import { OWNER, withoutRight } from '../_support/money.ts';
 import { R, approvalOf, call, done, forbidden, loggedBy, mentions, refused } from '../_support/steps.ts';
-import { EARLY_PLAN_CODE } from '../../tests/src/modules/billing.ts';
+import { INVITED_PLAN } from '../../tests/src/modules/billing.ts';
 import * as A from '../contracts/account.ts';
 
 const SETUP = [...BILLING_TOOLS, 'clients.create', 'clients.delete', 'clients.list'];
@@ -21,8 +21,6 @@ export const uses: BindingFile['uses'] = {
   'billing.plan.change.ac7': [...SETUP, 'approvals.get'],
   'billing.plan.change.ac8': SETUP,
 };
-
-const EARLY = 'early-agency';
 
 const DIFFERENCE = 80_000_000;
 
@@ -128,25 +126,25 @@ export default {
   'billing.plan.change.ac8': async ({ h, expect }) => {
     const juniper = ownerOf(h, 'Juniper');
     const listed = async (account: 'Harbor' | 'Juniper') => (await done(expect, ownerOf(h, account), BL.PlansList, {}, `the Plans on offer to ${account}`)).plans.map((p) => p.id);
-    expect.ok(!(await listed('Juniper')).includes(EARLY), 'the free Plan is not listed to Juniper');
+    expect.ok(!(await listed('Juniper')).includes(INVITED_PLAN.id), 'the free Plan is not listed to Juniper');
     const mark = h.fakes.payments.sent.length;
     const before = await billing(h, expect, juniper);
-    if (before.status === 'none' || before.status === 'ended') await done(expect, juniper, BL.SubscriptionStart, { planId: EARLY, code: EARLY_PLAN_CODE }, 'Juniper starts the free Plan with its code');
-    else await done(expect, juniper, BL.PlanChange, { planId: EARLY, code: EARLY_PLAN_CODE }, 'Juniper changes to the free Plan with its code');
+    if (before.status === 'none' || before.status === 'ended') await done(expect, juniper, BL.SubscriptionStart, { planId: INVITED_PLAN.id, code: INVITED_PLAN.code }, 'Juniper starts the free Plan with its code');
+    else await done(expect, juniper, BL.PlanChange, { planId: INVITED_PLAN.id, code: INVITED_PLAN.code }, 'Juniper changes to the free Plan with its code');
     const b = await billing(h, expect, juniper);
-    expect.equal([b.plan?.id, b.plan?.price.amountMicros, b.suspended], [EARLY, 0, false], 'Juniper is on the free Plan');
+    expect.equal([b.plan?.id, b.plan?.price.amountMicros, b.suspended], [INVITED_PLAN.id, 0, false], 'Juniper is on the free Plan');
     const issued = (await invoices(h, expect, juniper)).length;
     await passPeriod(h, expect, juniper);
     const after = await billing(h, expect, juniper);
-    expect.equal([after.status, after.plan?.id, after.suspended], ['active', EARLY, false], 'a period on, still on the free Plan');
+    expect.equal([after.status, after.plan?.id, after.suspended], ['active', INVITED_PLAN.id, false], 'a period on, still on the free Plan');
     expect.equal((await invoices(h, expect, juniper)).length, issued, 'no invoice is issued for it');
     expect.equal(chargesSince(h, mark, 'Juniper').filter((c) => c.amountMicros > 0).length, 0, 'and its card is charged nothing');
     const made = 'no-such-plan-here';
-    const without = await call(ownerOf(h), BL.PlanChange, { planId: EARLY });
+    const without = await call(ownerOf(h), BL.PlanChange, { planId: INVITED_PLAN.id });
     const missing = await call(ownerOf(h), BL.PlanChange, { planId: made });
     const said = (o: typeof without, id: string) => (o.ok ? 'ok' : `${o.error.code}: ${o.error.message.split(id).join('<id>')}`);
-    expect.equal(said(without, EARLY), said(missing, made), "Harbor's Owner naming the free Plan without its code is answered as for a Plan that does not exist");
+    expect.equal(said(without, INVITED_PLAN.id), said(missing, made), "Harbor's Owner naming the free Plan without its code is answered as for a Plan that does not exist");
     expect.ok(!without.ok && without.error.code === 'invalid_input', 'refused');
-    expect.ok(!(await listed('Harbor')).includes(EARLY), 'and the free Plan is not listed to Harbor');
+    expect.ok(!(await listed('Harbor')).includes(INVITED_PLAN.id), 'and the free Plan is not listed to Harbor');
   },
 } satisfies Bindings;

@@ -81,7 +81,7 @@ export async function takeCardOff(migrator: Pick<pg.Pool, 'query'>, accountId: s
   await migrator.query('UPDATE billing.accounts SET card = NULL, card_ref = NULL WHERE account_id = $1', [accountId]);
 }
 
-export const NEUTRAL_HOST = 'app.mados.example';
+export const NEUTRAL_HOST = 'app.madops.example';
 export const signupHosts = (empty?: boolean): readonly string[] => empty === true ? [] : [NEUTRAL_HOST];
 export function signInConfirmation(migrator: pg.Pool): ReturnType<typeof signInRecipient> {
   const recipient = signInRecipient(migrator, [NEUTRAL_HOST]);

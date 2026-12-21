@@ -95,7 +95,7 @@ export default {
     const { code } = platformFake(h, 'slack').approve('acme-team');
     const connection = await done(expect, as(h, ADMIN), I.SlackConnect, { code, channels: ['#sales'] }, "connecting 'acme-team'");
     try {
-      const kims = async () => (await done(expect, as(h, KIM), R.NotificationList, {}, "reading Kim's Notifications")).notifications.length;
+      const kims = async () => (await done(expect, as(h, KIM), R.NotificationList, {}, "reading Kim's Notifications")).notifications.reduce((sum, n) => sum + n.count, 0);
       const before = await kims();
       const notifyId = key('notify');
       const wf = await live(h, expect, 'Team ping', chain([trigger(T.slackMessage, { channel: '#sales' })], [{ id: notifyId, kind: 'notify', to: [{ userId: userId(h, KIM) }], title: 'Heard in #sales' }]), { who: USER });

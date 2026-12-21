@@ -77,7 +77,7 @@ it('tells a buyer on a plan link that is not available so in plain words', async
     await gone.waitFor({ state: 'visible', timeout: WAIT });
     const frame = page.getByTestId('plan-checkout');
     expect(await frame.innerText()).toContain("This plan isn't available");
-    expect(await gone.innerText()).toBe('It may not be on sale yet, or the link has changed. Ask whoever sent it to you for a new one.');
+    expect(await gone.innerText()).toBe('Ask whoever sent it for a new link');
   } finally {
     await page.context().close();
   }

@@ -23,9 +23,6 @@ export const KEPT = [
   { path: 'README.md', text: '**Move in from GoHighLevel or HubSpot.**', why: 'nominative: names the import source' },
   { path: 'packages/modules/platform/src/sources/port.ts', text: "export const SOURCES = ['gohighlevel', 'hubspot'] as const;", why: 'nominative: names the import source' },
   { path: 'packages/modules/platform/src/sources/port.ts', text: "{ gohighlevel: 'GoHighLevel', hubspot: 'HubSpot' }", why: 'nominative: names the import source' },
-  { path: 'packages/modules/platform/src/sources/funnels.ts', text: "const NAME = 'gohighlevel';", why: 'nominative: names the import source' },
-  { path: 'packages/modules/platform/src/sources/funnels.ts', text: "const BASE = 'https://services.leadconnectorhq.com';", why: 'nominative: names the import source' },
-  { path: 'packages/modules/platform/src/tools/import-sources.ts', text: '"Connects GoHighLevel or HubSpot to this Sub-account with its key', why: 'nominative: names the import source' },
   { path: 'apps/web/src/api/tools.generated.ts', text: '"gohighlevel" | "hubspot"', why: 'nominative: the import source ids in the generated tool types' },
 ];
 

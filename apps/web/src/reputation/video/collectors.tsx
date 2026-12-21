@@ -55,7 +55,6 @@ export function CollectorsView({ onShare, onResponses, onCreate }: { onShare: (i
           <Teaching
             icon={Video}
             title={t('reputation.video.collectors.empty')}
-            description={t('reputation.video.collectors.emptyDescription')}
             action={
               <Button variant="primary" onClick={onCreate} data-testid="collectors-create">
                 {t('reputation.video.createCollector')}
@@ -115,7 +114,7 @@ function CollectorCard({ collector: c, onShare, onResponses }: { collector: Coll
         </span>
         <button type="button" className="flex min-w-0 flex-1 flex-col text-start" onClick={() => open(c.id)} data-testid="collector-open-builder">
           <span className="truncate text-body-medium text-text hover:underline">{c.name}</span>
-          <span className="text-caption text-text-secondary">{t('reputation.video.collectors.responses', { count: c.responses })}</span>
+          {c.responses > 0 ? <span className="text-caption text-text-secondary">{t('reputation.video.collectors.responses', { count: c.responses })}</span> : null}
         </button>
         {c.status === 'draft' ? <Badge>{t('reputation.video.collectors.draft')}</Badge> : null}
       </header>

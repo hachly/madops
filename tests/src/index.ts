@@ -72,12 +72,10 @@ export {
   composeOrder,
   defineHarnessModule,
   loadHarnessModules,
-  type FileOwner,
   type HarnessModule,
   type HarnessModuleDeps,
   type HarnessModuleParts,
   type HarnessRoute,
-  type UndoTarget,
 } from './modules/define.ts';
 export { INSTALL_ACCOUNT, NEUTRAL_HOST, SEEDED_CARD, seedDatabase, seedFile, takeCardOff } from './seed.ts';
 export { sensitiveStandIn } from './stand-ins.ts';

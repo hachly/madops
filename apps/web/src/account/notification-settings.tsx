@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, EmptyState, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
+import { EmptyState, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { Bell } from 'lucide-react';
 import { useMemo } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
-import { SettingSource } from '../messaging/settings/tracking.tsx';
 import { SectionHeader, useSettingsAccess, useSettingsChange } from '../settings/access.tsx';
 import { SettingsCard, SettingsList, SettingsSection } from '../settings/section.tsx';
 import { mayShow, useMay } from '../shared/may.tsx';
@@ -26,7 +25,7 @@ export function NotificationsSection() {
   const kindName = (kind: string) => (KNOWN.has(kind) ? t(`notify.kind.${kind}` as MessageKey) : kind);
   return (
     <SettingsSection width="form" data-testid="settings-notifications">
-      <SectionHeader title={t('settings.section.notifications')} description={t('settings.section.notifications.description')} />
+      <SectionHeader title={t('settings.section.notifications')} />
       <SettingsList>
         <Loaded query={choices}>
           {(data) =>
@@ -42,9 +41,6 @@ export function NotificationsSection() {
                         {t(`notify.channel.${c}`)}
                       </TableHead>
                     ))}
-                    <TableHead>
-                      <span className="sr-only">{t('notify.source')}</span>
-                    </TableHead>
                   </TableRow>
                 </TableHeader>
                 <TableBody>
@@ -68,7 +64,6 @@ export function NotificationsSection() {
                           />
                         </TableCell>
                       ))}
-                      <TableCell>{c.own ? <Badge>{t('notify.own')}</Badge> : <span className="text-small text-text-muted">{t('notify.default')}</span>}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -95,16 +90,6 @@ function TeamDefaultsIfMay({ kinds, kindName }: { kinds: readonly string[]; kind
   );
 }
 
-type Source = ToolOutput<'settings.get'>['source'];
-
-function rowSource(read: ToolOutput<'settings.get'>, kind: string): Source | null {
-  const held = read.sources?.[kind];
-  const ways = typeof held === 'object' ? CHANNELS.map((c) => held[c]) : [];
-  if (ways.includes('account')) return 'account';
-  if (ways.includes('sub-account')) return 'sub-account';
-  return null;
-}
-
 function defaultOf(read: ToolOutput<'settings.get'>, kind: string, channel: (typeof CHANNELS)[number]): boolean {
   const value: unknown = read.value;
   const choice: unknown = typeof value === 'object' && value !== null ? Reflect.get(value, kind) : undefined;
@@ -118,7 +103,7 @@ function TeamDefaults({ kinds, kindName }: { kinds: readonly string[]; kindName:
   const { refused } = useSettingsAccess();
   const read = useToolQuery('settings.get', { key: 'notifications.defaults' });
   return (
-    <SettingsCard title={t('notify.defaults.title')} description={t('notify.defaults.description')} data-testid="notification-defaults-card">
+    <SettingsCard title={t('notify.defaults.title')} data-testid="notification-defaults-card">
       <Loaded query={read}>
         {(defaults) => (
           <Table data-testid="notification-defaults">
@@ -130,15 +115,10 @@ function TeamDefaults({ kinds, kindName }: { kinds: readonly string[]; kindName:
                     {t(`notify.channel.${c}`)}
                   </TableHead>
                 ))}
-                <TableHead className="pe-6">
-                  <span className="sr-only">{t('notify.source')}</span>
-                </TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {kinds.map((kind) => {
-                const source = rowSource(defaults, kind);
-                return (
+              {kinds.map((kind) => (
                 <TableRow key={kind}>
                   <TableCell className="ps-6">{kindName(kind)}</TableCell>
                   {CHANNELS.map((channel) => (
@@ -159,12 +139,8 @@ function TeamDefaults({ kinds, kindName }: { kinds: readonly string[]; kindName:
                       />
                     </TableCell>
                   ))}
-                  <TableCell className="pe-6" data-testid={`notification-default-${kind}-source`}>
-                    {source ? <SettingSource source={source} locked={defaults.locked} /> : null}
-                  </TableCell>
                 </TableRow>
-                );
-              })}
+              ))}
             </TableBody>
           </Table>
         )}

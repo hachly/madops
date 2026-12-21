@@ -62,11 +62,11 @@ const checks: AttackChecks = {
 
   'a resold product cancelled before its page was paid: the late payment ends it at the provider again and is refunded in full': async ({ h, expect }) => {
     const account = await harborPay(h, expect);
-    await done(expect, owner(h), A.ResalePriceSet, { productKey: 'branded-app', brandId: brandId(h), price: usd(49), interval: 'month' }, 'reselling the branded app');
+    await done(expect, owner(h), A.ResalePriceSet, { productKey: 'reputation-ai', brandId: brandId(h), price: usd(49), interval: 'month' }, 'reselling the branded app');
     const acme = rest(h, ACME_ADMIN, 'Acme');
-    const listed = (await done(expect, acme, A.ResaleProductsList, {}, "Acme's products")).products.find((p) => p.key === 'branded-app');
+    const listed = (await done(expect, acme, A.ResaleProductsList, {}, "Acme's products")).products.find((p) => p.key === 'reputation-ai');
     if (listed?.subscription && listed.subscription.status !== 'ended') await acme.call('reselling.cancel', { id: listed.subscription.id });
-    const bought = await done(expect, acme, A.ResaleSubscribe, { productKey: 'branded-app' }, 'Acme buys the branded app');
+    const bought = await done(expect, acme, A.ResaleSubscribe, { productKey: 'reputation-ai' }, 'Acme buys the branded app');
     await done(expect, acme, A.ResaleCancel, { id: bought.id }, 'Acme cancels before paying');
     const atProvider = running(h, bought.checkoutId).at(-1);
     expect.equal(atProvider?.ended ?? null, 'now', 'the cancel ends it at the provider');
@@ -76,7 +76,7 @@ const checks: AttackChecks = {
     expect.ok(out.ok, `the provider's report is taken: ${said(out)}`);
     expect.equal(running(h, bought.checkoutId).at(-1)?.ended ?? null, 'now', 'the late payment ends it at the provider at once');
     expect.equal(refundsOf(h, charge), [49_000_000], 'and is refunded in full');
-    const after = (await done(expect, acme, A.ResaleProductsList, {}, "Acme's products")).products.find((p) => p.key === 'branded-app');
+    const after = (await done(expect, acme, A.ResaleProductsList, {}, "Acme's products")).products.find((p) => p.key === 'reputation-ai');
     expect.equal(after?.subscription?.status, 'ended', 'the product stays ended');
   },
 

@@ -18,7 +18,7 @@ function ObjectsPlaceholder() {
   const { t } = useApp();
   return (
     <div data-testid="module-objects">
-      <PageHeader title={t('crm.objects.title')} description={t('crm.objects.description')} />
+      <PageHeader title={t('crm.objects.title')} />
       <EmptyState icon={Boxes} title={t('page.emptyTitle')} />
     </div>
   );
@@ -72,11 +72,10 @@ function Objects({ subAccountId }: { subAccountId: string }) {
   if (!object || !kind) {
     return (
       <div data-testid="module-objects">
-        <PageHeader title={t('crm.objects.title')} description={t('crm.objects.description')} />
+        <PageHeader title={t('crm.objects.title')} />
         <EmptyState
           icon={Boxes}
           title={t('crm.objects.none')}
-          description={t('crm.objects.noneDescription')}
           action={
             <Button onClick={() => setDefining(true)} data-testid="define-object">
               <Icon icon={Plus} size="sm" />
@@ -152,7 +151,6 @@ function ObjectRecord({ subAccountId, recordId }: { subAccountId: string; record
         data-testid="record-not-found"
         icon={Boxes}
         title={t('records.page.notFound', { record: t('records.object.one') })}
-        description={t('records.page.notFoundDescription')}
         action={
           <Button asChild>
             <Link to="/s/$subAccountId/objects" params={{ subAccountId }}>

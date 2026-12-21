@@ -7,12 +7,3 @@ import type { ToolErrorBody } from './errors.ts';
 export const ORIGIN_REFUSED = 'This cannot be called from a page on';
 
 export const refusedForOrigin = (error: ToolErrorBody): boolean => error.code === 'forbidden' && error.message.startsWith(ORIGIN_REFUSED);
-
-export function originHost(origin: string): string | null {
-  try {
-    const url = new URL(origin);
-    return url.protocol === 'https:' || url.protocol === 'http:' ? url.host.toLowerCase() : null;
-  } catch {
-    return null;
-  }
-}

@@ -19,6 +19,11 @@ export interface Money {
 
 export { errorOf };
 
+export function useCurrency(): string {
+  const wallet = useToolQuery('wallet.get', {});
+  return wallet.data?.subAccountWallet?.available.currency ?? wallet.data?.account?.balance.currency ?? 'USD';
+}
+
 export function useMoney(): (money: Money | null | undefined) => string {
   const { format } = useApp();
   return useCallback((money) => (money ? format.micros(money.amountMicros, money.currency) : '—'), [format]);
@@ -32,6 +37,16 @@ export function useLocalDate(): (day: string | null | undefined) => string {
 export function todayIn(timeZone: string, plusDays = 0): string {
   const at = new Date(Date.now() + plusDays * 86_400_000);
   return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
+}
+
+export function LoadingRows({ testId }: { testId?: string | undefined }) {
+  return (
+    <div className="flex flex-col gap-2" aria-busy="true" data-testid={testId ? `${testId}-loading` : undefined}>
+      <Skeleton className="h-row w-full" />
+      <Skeleton className="h-row w-full" />
+      <Skeleton className="h-row w-full" />
+    </div>
+  );
 }
 
 export function ReadState<T>({ query, empty, icon, emptyTitle, emptyDescription, emptyAction, children, testId }: {
@@ -58,14 +73,7 @@ export function ReadState<T>({ query, empty, icon, emptyTitle, emptyDescription,
         }
       />
     );
-  if (query.data === undefined)
-    return (
-      <div className="flex flex-col gap-2" aria-busy="true" data-testid={testId ? `${testId}-loading` : undefined}>
-        <Skeleton className="h-row w-full" />
-        <Skeleton className="h-row w-full" />
-        <Skeleton className="h-row w-full" />
-      </div>
-    );
+  if (query.data === undefined) return <LoadingRows testId={testId} />;
   if (empty(query.data)) return <EmptyState icon={icon} title={emptyTitle} {...(emptyDescription ? { description: emptyDescription } : {})} {...(emptyAction ? { action: emptyAction } : {})} data-testid={testId ? `${testId}-empty` : undefined} />;
   return <>{children(query.data)}</>;
 }
@@ -73,9 +81,11 @@ export function ReadState<T>({ query, empty, icon, emptyTitle, emptyDescription,
 export const contactName = (c: Pick<ToolOutput<'contacts.get'>, 'firstName' | 'lastName' | 'email' | 'phone'>): string => [c.firstName, c.lastName].filter(Boolean).join(' ') || c.email || c.phone || '';
 
 export function ContactLabel({ id, row, loading }: { id: string | null; row: ListedContact | undefined; loading: boolean }) {
-  const { t } = useApp();
+  const { t, format } = useApp();
+  const erasure = useToolQuery('contacts.erasures.get', id && !row && !loading ? { id } : null);
   if (!id) return <span className="text-text-muted">—</span>;
-  if (!row && loading) return <Skeleton className="h-4 w-24" />;
+  if (!row && (loading || (erasure.data === undefined && erasure.error === null))) return <Skeleton className="h-4 w-24" />;
+  if (!row && erasure.data) return <span className="text-text-muted" title={t('money.contactErasedOn', { date: format.date(new Date(erasure.data.erasedAt)) })}>{t('privacy.erasure.gone')}</span>;
   if (!row) return <span className="text-text-muted">{t('money.contactHidden')}</span>;
   return <span>{contactName(row) || t('shared.record.unnamed')}</span>;
 }

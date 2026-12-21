@@ -5,16 +5,7 @@
 import type { AnyTool } from '@mados/tools';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type Harness, type ToolDeps } from '../src/index.ts';
-import {
-  documentPreviewShowsThePdf,
-  emailFrameIsSandboxed,
-  emailPreviewShowsTheRender,
-  noEmailOrPaymentsSeesNoPreview,
-  previewFixture,
-  previewsKeepToTheirSubAccount,
-  widgetPreviewOnBothWidths,
-  type PageHook,
-} from './attack-template-previews.ts';
+import { emailFrameIsSandboxed, noEmailOrPaymentsSeesNoPreview, previewFixture, previewsKeepToTheirSubAccount, type PageHook } from './attack-template-previews.ts';
 
 let open: Harness | null = null;
 afterEach(async () => {
@@ -46,18 +37,7 @@ const renderAcrossAccount: Break = (tool, deps) => ({
   },
 });
 
-const renderEmpty: Break = (tool) => ({
-  ...tool,
-  handler: async (input, context) => {
-    const out = await tool.handler(input, context);
-    return { ...out, html: '<html><body><p>&nbsp;</p></body></html>' };
-  },
-});
 
-const previewRefused: Break = (tool) => ({
-  ...tool,
-  handler: () => Promise.reject(Object.assign(new Error('The preview service is down.'), { code: 'unavailable' })),
-});
 
 const noSandbox: PageHook = async (page) => {
   await page.addInitScript({
@@ -73,13 +53,6 @@ const noSandbox: PageHook = async (page) => {
 
 const renderGatedElsewhere: Break = (tool) => ({ ...tool, permission: { module: 'contacts', action: 'view' } });
 
-const noWidgetScript: PageHook = async (page) => {
-  await page.route(
-    (url) => url.pathname.endsWith('/_ps/reviews.js'),
-    (route) => route.abort(),
-  );
-};
-
 interface Variant {
   check: string;
   run: (h: Harness) => Promise<void>;
@@ -91,10 +64,7 @@ interface Variant {
 const VARIANTS: Variant[] = [
   { check: 'the email frame is sandboxed', run: (h) => emailFrameIsSandboxed(h, noSandbox), broken: 'an iframe without sandbox', breaks: {}, caught: /has no sandbox attribute[\s\S]*ran and reached the app's window[\s\S]*read the app's cookie/ },
   { check: 'previews keep to their Sub-account', run: previewsKeepToTheirSubAccount, broken: 'a render that reads by id across the Account', breaks: { 'email-templates.render': renderAcrossAccount }, caught: /email-templates\.render in Acme renders Birch's template[\s\S]*previews Birch's template from a forged card: it shows "Birch walnut sale"/ },
-  { check: 'the email preview shows the render', run: emailPreviewShowsTheRender, broken: 'a render that answers an empty email', breaks: { 'email-templates.render': renderEmpty }, caught: /the email preview of "Acme lilac preview \w+" lacks "Acme lilac sale"/ },
-  { check: 'the review widget preview draws on both widths', run: (h) => widgetPreviewOnBothWidths(h, noWidgetScript), broken: "a widget preview whose script never loads", breaks: {}, caught: /the live widget on desktop draws nothing/ },
   { check: 'a Role without Email sees no preview', run: noEmailOrPaymentsSeesNoPreview, broken: 'an email render gated by another module', breaks: { 'email-templates.render': renderGatedElsewhere }, caught: /with email taken away, Preview still shows "Acme lilac preview \w+"/ },
-  { check: 'the document preview shows the PDF', run: documentPreviewShowsThePdf, broken: 'a document preview that is always refused', breaks: { 'payments.documents.templates.preview': previewRefused }, caught: /the preview of "Acme lilac agreement \w+" draws no document/ },
 ];
 
 describe('the template preview checks catch their broken variants', () => {

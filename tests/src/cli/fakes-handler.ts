@@ -2,8 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { cliManifest } from '@mados/tools';
+import { manifestOf } from '../drivers.ts';
 import type { Harness } from '../boot.ts';
+import type { ModelAnswer } from '../fakes-ai.ts';
 import { png } from '../images.ts';
 import { signIn } from '../sign-in.ts';
 
@@ -31,7 +32,7 @@ export function fakesHandler(h: Harness) {
       case '/captured':
         return json(h.fakes.captured());
       case '/manifest':
-        return json(cliManifest(h.registry));
+        return json(manifestOf(h.registry));
       case '/http/route': {
         if (request.method !== 'POST') return json({ error: 'POST { host, answers }.' }, 405);
         const body = (await request.json().catch(() => ({}))) as { host?: unknown; answers?: unknown };
@@ -45,9 +46,14 @@ export function fakesHandler(h: Harness) {
       case '/ai/script': {
         if (request.method !== 'POST') return json({ error: 'POST { answers }.' }, 405);
         const body = (await request.json().catch(() => ({}))) as { answers?: unknown };
-        const answer = (a: unknown) => a !== null && typeof a === 'object' && (typeof (a as { text?: unknown }).text === 'string' || typeof (a as { image?: unknown }).image === 'string');
-        if (!Array.isArray(body.answers) || body.answers.length === 0 || !body.answers.every(answer)) return json({ error: 'Give { answers }: at least one, each { text } or { image } (base64 PNG).' }, 400);
-        h.fakes.ai.script(body.answers as { text: string }[]);
+        const call = (c: unknown) => c !== null && typeof c === 'object' && typeof (c as { tool?: unknown }).tool === 'string';
+        const answer = (a: unknown) => {
+          if (a === null || typeof a !== 'object') return false;
+          const { text, image, tools, fail } = a as { text?: unknown; image?: unknown; tools?: unknown; fail?: unknown };
+          return typeof text === 'string' || typeof image === 'string' || call(a) || (Array.isArray(tools) && tools.length > 0 && tools.every(call)) || fail === true;
+        };
+        if (!Array.isArray(body.answers) || body.answers.length === 0 || !body.answers.every(answer)) return json({ error: 'Give { answers }: at least one, each { text }, { image } (base64 PNG), { tool, input }, { tools: [{ tool, input }] } or { fail: true }.' }, 400);
+        h.fakes.ai.script(body.answers as ModelAnswer[]);
         return json({ scripted: body.answers.length });
       }
       case '/email/report': {

@@ -49,7 +49,6 @@ export function ScheduledReportsPage() {
     <SellingFrame
       testId="agency-scheduled-reports"
       title={t('agency.scheduledReports.title')}
-      description={t('agency.scheduledReports.description')}
       actions={
         <Button variant="secondary" onClick={() => setSettingsOpen(true)} data-testid="scheduled-reports-settings">
           <Icon icon={Settings2} size="sm" />
@@ -83,7 +82,7 @@ export function ScheduledReportsPage() {
       <Loaded query={first}>
         {(data) =>
           data.schedules.length === 0 ? (
-            <EmptyState icon={CalendarClock} title={t('agency.scheduledReports.empty')} description={t(search === '' && filter === 'all' ? 'agency.scheduledReports.emptyDescription' : 'agency.scheduledReports.noneMatch')} />
+            <EmptyState icon={CalendarClock} title={t(search === '' && filter === 'all' ? 'agency.scheduledReports.empty' : 'agency.scheduledReports.noneMatch')} />
           ) : (
             <Table data-testid="scheduled-reports">
               <TableHeader>
@@ -150,7 +149,7 @@ function frequencyKey(rule: string): MessageKey {
 
 function StatusBadge({ row }: { row: Row }) {
   const { t } = useApp();
-  if (row.status === 'active') return <Badge tone="success">{t('agency.scheduledReports.status.active')}</Badge>;
+  if (row.status === 'active') return null;
   if (row.status === 'paused') return <Badge tone="warning">{t('agency.scheduledReports.status.paused')}</Badge>;
   if (row.status === 'needs-owner') return <Badge tone="danger">{t('agency.scheduledReports.status.needsOwner')}</Badge>;
   return <Badge>{t('agency.scheduledReports.status.awaitingApproval')}</Badge>;
@@ -238,15 +237,9 @@ function SettingsDialog({ open, onClose }: { open: boolean; onClose: () => void 
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent title={t('agency.scheduledReports.settings')} closeLabel={t('shell.close')} data-testid="scheduled-reports-settings-dialog">
         <div className="flex flex-col gap-4">
-          <div className="flex items-start justify-between gap-4">
-            <div className="flex flex-col gap-1">
-              <span className="font-medium">{t('agency.scheduledReports.pauseAll')}</span>
-              <span className="text-text-secondary">{t('agency.scheduledReports.pauseAllDescription')}</span>
-            </div>
-            <Button variant="secondary" disabled={busy} onClick={() => void pauseAll()} data-testid="scheduled-reports-pause-all">
-              {t('agency.scheduledReports.pauseAllButton')}
-            </Button>
-          </div>
+          <Button variant="secondary" className="w-fit" disabled={busy} onClick={() => void pauseAll()} data-testid="scheduled-reports-pause-all">
+            {t('agency.scheduledReports.pauseAll')}
+          </Button>
           <div className="flex items-start justify-between gap-4">
             <div className="flex flex-col gap-1">
               <Label htmlFor="scheduled-reports-auto">{t('agency.scheduledReports.auto')}</Label>

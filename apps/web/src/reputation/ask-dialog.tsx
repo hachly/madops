@@ -113,7 +113,7 @@ export function AskDialog({ open, onClose, contactId: given, collectorId }: { op
 
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('reputation.ask')} description={t('reputation.askDescription')} closeLabel={t('shell.close')} className="sm:max-w-170" data-testid="review-ask-dialog">
+      <DialogContent title={t('reputation.ask')} closeLabel={t('shell.close')} className="sm:max-w-170" data-testid="review-ask-dialog">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {
@@ -231,29 +231,34 @@ function GroupLabel({ children }: { children: string }) {
   return <div className="px-2 pt-2 pb-1 text-caption-medium text-text-muted">{children}</div>;
 }
 
+const PANEL_WORDS = {
+  sms: { missing: 'reputation.ask.panel.sms.missing', action: 'reputation.ask.panel.sms.action' },
+  email: { missing: 'reputation.ask.panel.email.missing', action: 'reputation.ask.panel.email.action' },
+  whatsapp: { missing: 'reputation.ask.panel.whatsapp.missing', action: 'reputation.ask.panel.whatsapp.enable' },
+} as const satisfies Record<Channel, Record<'missing' | 'action', MessageKey>>;
+
 function ChannelState({ channel, setUp, reachable, reaches, hasContact, onLeave }: { channel: Channel; setUp: boolean; reachable: boolean; reaches: boolean; hasContact: boolean; onLeave: () => void }) {
   const { t } = useApp();
   const { subAccountId } = useParams({ strict: false });
   const look = 'ps-6 text-small text-text-muted';
   if (setUp) {
-    if (!hasContact) return null;
+    if (!hasContact || reaches) return null;
     return (
       <p className={look} data-testid={`ask-channel-state-${channel}`}>
-        {t(`reputation.ask.panel.${channel}.${reaches ? 'goes' : 'missing'}` as MessageKey)}
+        {t(PANEL_WORDS[channel].missing)}
       </p>
     );
   }
   const link = 'text-text-accent hover:underline';
   return (
     <p className={look} data-testid={`ask-channel-state-${channel}`}>
-      {t(`reputation.ask.panel.${channel}.line` as MessageKey)}{' '}
       {channel === 'whatsapp' && !reachable && subAccountId ? (
         <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: 'channels' }} onClick={onLeave} className={link} data-testid="ask-enable-whatsapp">
           {t('reputation.ask.panel.whatsapp.action')}
         </Link>
       ) : (
         <TabLink tab="settings" search={{ section: channel }} onClick={onLeave} className={link} testId={`ask-enable-${channel}`}>
-          {t(channel === 'whatsapp' ? 'reputation.ask.panel.whatsapp.enable' : `reputation.ask.panel.${channel}.action`)}
+          {t(PANEL_WORDS[channel].action)}
         </TabLink>
       )}
     </p>

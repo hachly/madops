@@ -17,7 +17,7 @@ const READS = ['memberships.videos.list', 'memberships.videos.get'] as const;
 const TONE: Record<Video['status'], 'neutral' | 'warning' | 'success' | 'danger'> = { uploading: 'warning', processing: 'warning', ready: 'success', failed: 'danger' };
 
 export function VideosPart() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const api = useApi();
   const act = useAct();
   const list = useToolQuery('memberships.videos.list', {});
@@ -46,8 +46,8 @@ export function VideosPart() {
       </div>
       <FileDrop accept="video/mp4,video/quicktime,video/webm" multiple disabled={uploading} onFiles={(files) => void upload(files)} text={{ choose: uploading ? t('portal.video.uploading') : t('portal.video.upload'), hint: t('portal.video.uploadHint') }} />
       {problem ? <Notice tone="danger" title={t('portal.refused')} description={problem} /> : null}
-      <ReadState query={list} empty={(d) => d.videos.length === 0} icon={Film} emptyTitle={t('portal.videos.empty')} testId="videos">
-        {(d) => (
+      <ReadState query={list} empty={() => false} icon={Film} emptyTitle="" testId="videos">
+        {(d) => d.videos.length === 0 ? null : (
           <Table data-testid="videos-table">
             <TableHeader>
               <TableRow>
@@ -106,14 +106,13 @@ export function VideosPart() {
       </ReadState>
       <CaptionsDialog video={captioning} onClose={() => setCaptioning(null)} />
       <Dialog open={watching !== null} onOpenChange={(o) => (o ? null : setWatching(null))}>
-        <DialogContent title={watching?.name ?? ''} description={t('portal.video.previewHint')} closeLabel={t('shell.close')} className="sm:max-w-180" data-testid="video-preview-dialog">
+        <DialogContent title={watching?.name ?? ''} closeLabel={t('shell.close')} className="sm:max-w-180" data-testid="video-preview-dialog">
           {watching ? <VideoPreview videoId={watching.id} /> : null}
         </DialogContent>
       </Dialog>
       <Dialog open={figures !== null} onOpenChange={(next) => (next ? null : setFigures(null))}>
         <DialogContent title={figures?.name ?? ''} closeLabel={t('shell.close')}>
           {figures ? <Figures videoId={figures.id} /> : null}
-          <p className="text-small text-text-muted">{format.dateTime(new Date(figures?.createdAt ?? Date.now()))}</p>
         </DialogContent>
       </Dialog>
     </div>
@@ -162,7 +161,7 @@ function CaptionsDialog({ video, onClose }: { video: Video | null; onClose: () =
   };
   return (
     <Dialog open={video !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('portal.video.addCaptions')} description={t('portal.video.captionsHint')} closeLabel={t('shell.close')} data-testid="captions-dialog">
+      <DialogContent title={t('portal.video.addCaptions')} closeLabel={t('shell.close')} data-testid="captions-dialog">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
         <FieldRow label={t('portal.video.language')} htmlFor="captions-language">
           <Input id="captions-language" className="w-24" value={language} onChange={(e) => setLanguage(e.target.value)} />

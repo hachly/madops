@@ -143,7 +143,7 @@ function MoveToStepDialog({ enrollment, onClose }: { enrollment: Movable | null;
   };
   return (
     <Dialog open={enrollment !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('automation.history.moveTitle')} description={t('automation.history.moveDescription', { version: enrollment?.version ?? 0 })} closeLabel={t('shell.close')} data-testid="move-step-dialog">
+      <DialogContent title={t('automation.history.moveTitle')} closeLabel={t('shell.close')} data-testid="move-step-dialog">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {
@@ -223,7 +223,6 @@ function LogRow({ entry, definition, started }: { entry: LogEntry; definition: D
 
 const removeQuestion = (t: (key: MessageKey) => string): Question => ({
   title: t('automation.confirm.remove.title'),
-  description: t('automation.confirm.remove.description'),
   confirm: t('automation.history.remove'),
 });
 
@@ -426,7 +425,7 @@ export function EnrollmentsTab({ workflow, definition, step = null, onClearStep 
         </div>
       </div>
       <Dialog open={adding} onOpenChange={(next) => (next ? null : setAdding(false))}>
-        <DialogContent title={t('automation.history.enrolTitle')} description={t('automation.history.enrolDescription')} closeLabel={t('shell.close')} data-testid="enrol-dialog">
+        <DialogContent title={t('automation.history.enrolTitle')} closeLabel={t('shell.close')} data-testid="enrol-dialog">
           <form
             className="flex flex-col gap-4"
             onSubmit={(e) => {
@@ -453,7 +452,7 @@ export function EnrollmentsTab({ workflow, definition, step = null, onClearStep 
         filtered ? (
           <EmptyState icon={SearchX} title={t('automation.history.noMatch')} />
         ) : (
-          <EmptyState icon={History} title={t('automation.history.empty')} description={t('automation.history.emptyDescription')} />
+          <EmptyState icon={History} title={t('automation.history.empty')} />
         )
       ) : null}
       {rows.length > 0 ? (
@@ -628,7 +627,7 @@ export function LogsTab({ workflow, definition, initial }: { workflow: Workflow;
       {logs.error ? <ReadNotice title={t('automation.history.readError')} error={logs.error} /> : null}
       {logs.loading ? <Skeleton className="h-32 w-full" /> : null}
       {logs.data && entries.length === 0 ? (
-        filtered ? <EmptyState icon={SearchX} title={t('automation.logs.noMatch')} /> : <EmptyState icon={ListTree} title={t('automation.logs.empty')} description={t('automation.logs.emptyInDates')} />
+        filtered ? <EmptyState icon={SearchX} title={t('automation.logs.noMatch')} /> : <EmptyState icon={ListTree} title={t('automation.logs.empty')} />
       ) : null}
       {entries.length > 0 ? (
         <div className="overflow-x-auto">
@@ -699,7 +698,6 @@ export function VersionsSheet({ open, workflow, onClose, onReplace, unsaved = ()
   const active = workflow.counts.active;
   const rollback = async (number: number) => {
     const description = [
-      t('automation.confirm.rollback.description', { number }),
       ...(workflow.hasDraftChanges ? [t('automation.confirm.rollback.draft')] : []),
       ...(unsaved() ? [t('automation.confirm.unsavedGo')] : []),
       ...(active > 0 ? [t('automation.confirm.rollback.active', { count: active, number: format.number(active) })] : []),
@@ -739,7 +737,7 @@ export function VersionsSheet({ open, workflow, onClose, onReplace, unsaved = ()
 
   return (
     <Sheet open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <SheetContent title={t('automation.versions.title')} description={t('automation.versions.description')} closeLabel={t('shell.close')} className="w-120 overflow-y-auto" data-testid="versions-sheet">
+      <SheetContent title={t('automation.versions.title')} closeLabel={t('shell.close')} className="w-120 overflow-y-auto" data-testid="versions-sheet">
         {versions.error ? <ReadNotice title={t('automation.history.readError')} error={versions.error} /> : null}
         {versions.loading ? <Skeleton className="h-24 w-full" /> : null}
         {versions.data && versions.data.versions.length === 0 ? <EmptyState icon={History} title={t('automation.versions.empty')} /> : null}
@@ -751,7 +749,7 @@ export function VersionsSheet({ open, workflow, onClose, onReplace, unsaved = ()
                 <div className="flex items-center gap-2">
                   <span className="text-body-medium text-text">{t('automation.versions.number', { number: v.number })}</span>
                   {live ? <Badge tone="success">{t('automation.versions.live')}</Badge> : null}
-                  <span className="ms-auto text-caption text-text-muted">{t(`automation.versionKind.${v.kind}` as MessageKey, { from: v.copiedFrom ?? '' })}</span>
+                  {v.kind === 'publish' ? null : <span className="ms-auto text-caption text-text-muted">{t(`automation.versionKind.${v.kind}` as MessageKey, { from: v.copiedFrom ?? '' })}</span>}
                 </div>
                 <p className="text-caption text-text-muted">
                   <Mono className="text-mono-meta">{format.dateTime(new Date(v.publishedAt))}</Mono>

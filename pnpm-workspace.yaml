@@ -64,7 +64,6 @@ catalog:
   "@types/ws": 8.18.2
   "@vitejs/plugin-react": 6.1.2
   "@xyflow/react": 12.12.0
-  acorn: 8.19.0
   ai: 6.0.320
   bowser: 2.11.0
   class-variance-authority: 0.7.1
@@ -79,7 +78,6 @@ catalog:
   fontkit: 2.0.4
   google-auth-library: 10.9.1
   hls.js: 1.7.4
-  hono: 4.13.19
   html-to-text: 10.0.1
   htmlparser2: 12.0.0
   imapflow: 2.10.0
@@ -106,7 +104,6 @@ catalog:
   react: 19.3.1
   react-image-crop: 11.1.2
   recharts: 3.10.1
-  robots-parser: 3.0.1
   rrule: 2.8.1
   rolldown: 1.2.15
   sanitize-html: 2.18.1
@@ -161,7 +158,6 @@ patchedDependencies:
   '@livekit/agents-plugin-phonic@1.9.5': patches/@livekit__agents-plugin-phonic@1.9.5.patch
   '@livekit/agents@1.9.5': patches/@livekit__agents@1.9.5.patch
   fontkit@2.0.4: patches/fontkit@2.0.4.patch
-  pdfkit@0.20.2: patches/pdfkit@0.20.2.patch
 
 overrides:
   cross-spawn@7: 7.1.2

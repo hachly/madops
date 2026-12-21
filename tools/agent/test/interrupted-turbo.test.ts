@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Hachly Limited and contributors
 // SPDX-License-Identifier: MIT
 
+import { writeServerFixture } from '../vitest-plan.mjs';
 import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -12,6 +13,7 @@ const checker = fileURLToPath(new URL('../check.mjs', import.meta.url));
 
 function runCheck(attempted: number | undefined, fails = false) {
   const cwd = mkdtempSync(path.join(tmpdir(), 'mados-check-turbo-'));
+  writeServerFixture(cwd);
   try {
     const env = { ...process.env };
     for (const name of Object.keys(env)) if (name.startsWith('GIT_')) delete env[name];
@@ -38,7 +40,7 @@ function runCheck(attempted: number | undefined, fails = false) {
       'cp report.json tests/.check/vitest.json || exit 2',
       `exit ${Number(fails)}`,
     ].join('\n'), { mode: 0o755 });
-    const run = spawnSync(process.execPath, [checker, '--local', '--all', '--shard', '2/2'], { cwd, env, encoding: 'utf8' });
+    const run = spawnSync(process.execPath, [checker, '--local', '--server', 'rust', '--all', '--shard', '2/2'], { cwd, env, encoding: 'utf8' });
     const logs = path.join(cwd, '.check', 'logs');
     const [stamp] = readdirSync(logs);
     return { status: run.status, output: run.stdout + run.stderr, summary: readFileSync(path.join(logs, stamp!, 'summary.txt'), 'utf8') };

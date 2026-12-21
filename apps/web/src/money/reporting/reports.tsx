@@ -3,183 +3,30 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Checkbox, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
-import { ArrowLeft, Download, Ellipsis, FileBarChart, Plus, Trash2 } from 'lucide-react';
+import { ArrowLeft, Download, Ellipsis, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
-import { useAllowed } from '../../api/boot.ts';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
-import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useToast } from '../../shell/toasts.tsx';
-import { errorOf, ReadState, useAct } from '../common.tsx';
+import { errorOf, useAct } from '../common.tsx';
 import { useMetricValue } from './charts.tsx';
 import { CompareSelect } from './dashboard-part.tsx';
 import { ReportSchedules } from './report-schedules.tsx';
 import { ReportShareDialog } from './report-share.tsx';
-import { LIBRARY, PRESETS, REPORTS_READS, type Compare, type Preset, type Report, type ReportRun, type Section, type SectionResult, type WidgetType } from './types.ts';
+import { PRESETS, REPORTS_READS, type Compare, type Preset, type ReportRun, type Section, type SectionResult, type WidgetType } from './types.ts';
 import { WidgetCard } from './widgets.tsx';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
 
 export type ReportScope = 'sub-account' | 'account';
 
-const BLANK = 'blank';
-const FROM_DASHBOARD = 'dashboard';
 const NONE = 'none';
 const FIGURE_TYPES = ['number', 'line', 'bar', 'pie', 'table'] as const satisfies readonly WidgetType[];
 
-export function ReportsView({ scope, reportId, onOpen }: { scope: ReportScope; reportId: string | null; onOpen: (id: string | null) => void }) {
-  return reportId ? <ReportPage key={reportId} id={reportId} scope={scope} onBack={() => onOpen(null)} /> : <ReportList scope={scope} onOpen={onOpen} />;
-}
-
-function periodWord(t: ReturnType<typeof useApp>['t'], report: Pick<Report, 'period'>): string {
-  return 'preset' in report.period ? t(`money.report.preset.${report.period.preset}` as MessageKey) : t('money.reports.customPeriod');
-}
-
-function ReportList({ scope, onOpen }: { scope: ReportScope; onOpen: (id: string) => void }) {
-  const { t } = useApp();
-  const [creating, setCreating] = useState(false);
-  const list = useToolQuery('reports.list', {});
-  const { allowed } = useAllowed(['reports.create']);
-  const canCreate = allowed?.has('reports.create') === true;
-  return (
-    <div className="flex flex-col gap-3" data-testid={`reports-${scope}`}>
-      {!canCreate || list.data?.reports.length === 0 ? null : (
-        <div className="flex flex-wrap items-center justify-end gap-2">
-          <Button size="sm" variant="primary" onClick={() => setCreating(true)} data-testid="report-new">
-            <Icon icon={Plus} size="sm" />
-            {t('money.reports.new')}
-          </Button>
-        </div>
-      )}
-      <ReadState
-        query={list}
-        empty={(d) => d.reports.length === 0}
-        icon={FileBarChart}
-        emptyTitle={t('money.reports.empty')}
-        emptyDescription={t('money.reports.emptyDescription')}
-        emptyAction={canCreate ? (
-          <Button variant="primary" onClick={() => setCreating(true)} data-testid="report-new">
-            {t('money.reports.new')}
-          </Button>
-        ) : null}
-        testId="reports"
-      >
-        {(d) => (
-          <ul className="flex flex-col divide-y divide-border rounded-md border border-border bg-surface" aria-label={t('money.reports.title')}>
-            {d.reports.map((r) => (
-              <li key={r.id}>
-                <button type="button" className="flex w-full items-center gap-3 px-3 py-2 text-start hover:bg-hover focus-visible:outline-2 focus-visible:outline-accent" onClick={() => onOpen(r.id)} data-testid="report-row" data-name={r.name}>
-                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
-                    <span className="truncate text-body-medium text-text">{r.name}</span>
-                    <span className="truncate text-small text-text-muted">
-                      {t('money.reports.meta', { count: r.sections.length, period: periodWord(t, r) })}
-                      {r.compare ? ` · ${t('money.reports.compared')}` : ''}
-                    </span>
-                  </span>
-                  {r.access === 'view' ? <Badge tone="neutral">{t('money.reports.viewOnly')}</Badge> : null}
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </ReadState>
-      {creating && canCreate ? <NewReportDialog scope={scope} onClose={() => setCreating(false)} onMade={onOpen} /> : null}
-    </div>
-  );
-}
-
-function NewReportDialog({ scope, onClose, onMade }: { scope: ReportScope; onClose: () => void; onMade: (id: string) => void }) {
-  const { t } = useApp();
-  const act = useAct();
-  const [name, setName] = useState('');
-  const [from, setFrom] = useState<string>(BLANK);
-  const [dashboardId, setDashboardId] = useState('');
-  const [error, setError] = useState<ToolCallError | null>(null);
-  const dashboards = useToolQuery('dashboards.list', scope === 'sub-account' && from === FROM_DASHBOARD ? {} : null);
-  const make = async () => {
-    setError(null);
-    const library = LIBRARY.find((l) => l === from);
-    const made = await act({
-      tool: 'reports.create',
-      input: {
-        name: name.trim(),
-        ...(library ? { library } : {}),
-        ...(from === FROM_DASHBOARD ? { dashboardId } : {}),
-      },
-      refresh: REPORTS_READS,
-      done: (r) => t('money.reports.created', { name: r.name }),
-      onError: (refused) => {
-        setError(refused);
-        return true;
-      },
-    });
-    if (made) {
-      onClose();
-      onMade(made.id);
-    }
-  };
-  const ready = name.trim().length > 0 && (from !== FROM_DASHBOARD || dashboardId !== '');
-  return (
-    <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
-      <DialogContent title={t('money.reports.new')} description={t('money.reports.newDescription')} closeLabel={t('shell.close')} data-testid="report-dialog">
-        <form
-          className="flex flex-col gap-3"
-          onSubmit={(e) => {
-            e.preventDefault();
-            void make();
-          }}
-        >
-          {error ? <Notice tone="danger" title={t('money.report.refused')} description={error.message} /> : null}
-          <FieldRow label={t('money.report.name')} htmlFor="report-name">
-            <Input id="report-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} data-testid="report-name" />
-          </FieldRow>
-          <FieldRow label={t('money.reports.startFrom')} htmlFor="report-from">
-            <Select value={from} onValueChange={setFrom}>
-              <SelectTrigger id="report-from" data-testid="report-from">
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                <SelectItem value={BLANK}>{t('money.reports.blank')}</SelectItem>
-                {LIBRARY.map((l) => (
-                  <SelectItem key={l} value={l} data-testid={`report-from-${l}`}>
-                    {t(`money.reports.library.${l}` as MessageKey)}
-                  </SelectItem>
-                ))}
-                {scope === 'sub-account' ? (
-                  <SelectItem value={FROM_DASHBOARD} data-testid="report-from-dashboard">
-                    {t('money.reports.fromDashboard')}
-                  </SelectItem>
-                ) : null}
-              </SelectContent>
-            </Select>
-          </FieldRow>
-          {from === FROM_DASHBOARD ? (
-            <FieldRow label={t('money.report.dashboard')} htmlFor="report-dashboard">
-              <Select value={dashboardId} onValueChange={setDashboardId}>
-                <SelectTrigger id="report-dashboard" data-testid="report-dashboard">
-                  <SelectValue placeholder={t('money.reports.chooseDashboard')} />
-                </SelectTrigger>
-                <SelectContent>
-                  {(dashboards.data?.dashboards ?? []).map((d) => (
-                    <SelectItem key={d.id} value={d.id}>
-                      {d.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </FieldRow>
-          ) : null}
-          <CreateFooter onCancel={onClose} action={t('money.report.create')} disabled={!ready} testId="report-create" />
-        </form>
-      </DialogContent>
-    </Dialog>
-  );
-}
-
 const kept = (s: Section) => ({ id: s.id, kind: s.kind, ...(s.title !== null ? { title: s.title } : {}) });
 
-function ReportPage({ id, scope, onBack }: { id: string; scope: ReportScope; onBack: () => void }) {
+export function ReportPage({ id, scope, onBack }: { id: string; scope: ReportScope; onBack: () => void }) {
   const { t, prefs, format } = useApp();
   const api = useApi();
   const act = useAct();
@@ -332,7 +179,7 @@ function ReportPage({ id, scope, onBack }: { id: string; scope: ReportScope; onB
       {scope === 'account' ? <ClientChooser value={clientIds} onChange={setClientIds} /> : null}
       {run.error ? <Notice tone="danger" title={t('money.readError')} description={run.error.message} data-testid="report-run-error" /> : null}
       {sections.length === 0 ? (
-        <Notice tone="info" title={t('money.reports.noSections')} {...(editable ? { description: t('money.reports.noSectionsHint') } : {})} data-testid="report-no-sections" />
+        <Notice tone="info" title={t('money.reports.noSections')} data-testid="report-no-sections" />
       ) : (
         <ol className="flex flex-col gap-3" aria-label={t('money.reports.sections')}>
           {sections.map((s, i) => (
@@ -352,7 +199,7 @@ function ReportPage({ id, scope, onBack }: { id: string; scope: ReportScope; onB
         </div>
       ) : null}
       <ReportSchedules report={report} scope={scope} />
-      {adding ? <AddSectionDialog scope={scope} onClose={() => setAdding(false)} onAdd={(section) => (setSections([...sections.map(kept), section], t('money.reports.added')), setAdding(false))} /> : null}
+      {adding ? <AddSectionDialog onClose={() => setAdding(false)} onAdd={(section) => (setSections([...sections.map(kept), section], t('money.reports.added')), setAdding(false))} /> : null}
       {sharing ? <ReportShareDialog report={report} onClose={() => setSharing(false)} /> : null}
       {renaming ? <RenameDialog name={report.name} onClose={() => setRenaming(false)} onSave={(name) => void update({ name }, (r) => t('money.report.renamed', { name: r.name })).then((r) => r && setRenaming(false))} /> : null}
     </div>
@@ -375,7 +222,7 @@ function ClientChooser({ value, onChange }: { value: readonly string[]; onChange
   const clients = api.session.subAccounts;
   return (
     <fieldset className="flex flex-col gap-2 rounded-md border border-border p-3" data-testid="report-clients">
-      <legend className="px-1 text-small-medium text-text-secondary">{t('money.reports.clients', { count: value.length })}</legend>
+      <legend className="px-1 text-small-medium text-text-secondary">{t('money.schedules.clients')}</legend>
       <div className="flex flex-wrap gap-x-4 gap-y-2">
         {clients.map((c) => (
           <label key={c.id} className="flex items-center gap-1.5 text-body text-text">
@@ -500,7 +347,7 @@ function RenameDialog({ name, title, onClose, onSave }: { name: string; title?: 
   );
 }
 
-function AddSectionDialog({ scope, onClose, onAdd }: { scope: ReportScope; onClose: () => void; onAdd: (section: object) => void }) {
+function AddSectionDialog({ onClose, onAdd }: { onClose: () => void; onAdd: (section: object) => void }) {
   const { t } = useApp();
   const metrics = useToolQuery('metrics.list', {});
   const [kind, setKind] = useState<Section['kind']>('figure');
@@ -520,7 +367,7 @@ function AddSectionDialog({ scope, onClose, onAdd }: { scope: ReportScope; onClo
     });
   return (
     <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
-      <DialogContent title={t('money.reports.addSection')} {...(scope === 'account' ? { description: t('money.reports.addAccountHint') } : {})} closeLabel={t('shell.close')} data-testid="section-dialog">
+      <DialogContent title={t('money.reports.addSection')} closeLabel={t('shell.close')} data-testid="section-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {

@@ -23,6 +23,7 @@ interface Facts {
   type: ChatType;
   links: { whatsapp: string | null; facebook: string | null; instagram: string | null };
   brand: string;
+  business: string;
 }
 interface ChatFile {
   id: string;
@@ -33,6 +34,7 @@ interface ChatFile {
 interface Message {
   body: string;
   from: 'visitor' | 'staff' | 'ai' | 'system';
+  name?: string | null;
   at: string;
   buttons: { text: string; value: string }[];
   files: ChatFile[];
@@ -79,6 +81,10 @@ const SHUT_POLL_MS = 20_000;
 const HIDDEN_POLL_MS = 60_000;
 const INTERACTION_MS = 8_000;
 const PREVIEW = 'mados-chat-preview';
+const FORM_INTROS: ReadonlyMap<string, string> = new Map([
+  ['Tell us how to reach you, then write your message.', 'Write your question, then tell us how to reach you.'],
+  ['Please leave your details so we can reach you.', 'Write your question and leave your details so we can reach you.'],
+]);
 
 const LAUNCHER_PX = { small: 48, medium: 58, large: 64 } as const;
 const PANEL_PX = { compact: [320, 520], standard: [340, 625], large: [400, 700] } as const;
@@ -256,6 +262,8 @@ header .avatar, header .initial { width: 46px; height: 46px; border: 2px solid r
 header .initial { background: rgba(255,255,255,.2); color: inherit; font-size: 18px; }
 header .logo { height: 32px; max-width: 96px; object-fit: contain; flex: none; }
 header .title { font-weight: 500; font-size: 16px; line-height: 24px; flex: 1; min-width: 0; text-align: center; }
+header .business { display: block; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+header .ask { display: block; font-size: 13px; line-height: 18px; font-weight: 400; opacity: .9; }
 header .status { font-size: 12px; line-height: 16px; opacity: .85; display: block; font-weight: 400; }
 header button { background: none; border: 0; color: inherit; cursor: pointer; padding: 4px; display: flex; border-radius: 6px; }
 header button:hover { background: rgba(255,255,255,.15); }
@@ -318,7 +326,8 @@ button.send svg.i { width: 18px; height: 18px; }
 button:disabled { opacity: .5; cursor: default; }
 .legal { font-size: 11px; color: var(--muted); padding: 0 12px 4px; background: var(--bg); }
 .brand { font-size: 12px; line-height: 18px; color: var(--muted); text-align: center; padding: 2px 12px 8px; background: var(--bg); flex: none; }
-.brand a, .brand b { color: ${color === '#ffffff' ? '#155eef' : color}; text-decoration: none; font-weight: 500; }
+.brand a { color: ${color === '#ffffff' ? '#155eef' : color}; text-decoration: none; font-weight: 500; }
+.brand b { font-weight: inherit; }
 .picked { display: flex; flex-wrap: wrap; gap: 6px; padding: 8px 12px 0; background: var(--bg); }
 .picked:empty { display: none; }
 .picked span { background: var(--soft); color: var(--fg); border-radius: 12px; padding: 3px 4px 3px 10px; font-size: 12px; display: flex; align-items: center; gap: 4px; max-width: 100%; }
@@ -453,8 +462,10 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
   const root = host.attachShadow({ mode: 'closed' });
   root.append(el('style', {}, css(color, design)));
 
-  const face0 = (kind: 'avatar' | 'initial') =>
-    avatarSrc !== null && kind === 'avatar' ? el('img', { class: 'avatar', src: avatarSrc, alt: design.avatarAlt }) : el('span', { class: 'initial', 'aria-hidden': 'true' }, (design.teamName.trim()[0] ?? '?').toUpperCase());
+  const business = facts.business.trim();
+  const ours = business === '' ? design.teamName : business;
+  const face0 = (name: string) =>
+    avatarSrc !== null ? el('img', { class: 'avatar', src: avatarSrc, alt: design.avatarAlt }) : el('span', { class: 'initial', 'aria-hidden': 'true' }, (name.trim()[0] ?? '?').toUpperCase());
 
   const badge = el('span', { class: 'badge', hidden: '' });
   const picture: Element =
@@ -475,8 +486,8 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
     'header',
     {},
     back,
-    ...(logoSrc === null ? [face0('avatar')] : [el('img', { class: 'logo', src: logoSrc, alt: '' })]),
-    el('div', { class: 'title' }, design.title, status),
+    ...(logoSrc === null ? [face0(ours)] : [el('img', { class: 'logo', src: logoSrc, alt: '' })]),
+    el('div', { class: 'title' }, ...(business === '' ? [design.title] : [el('span', { class: 'business' }, business), el('span', { class: 'ask' }, design.title)]), status),
     close,
   );
   const notice = el('div', { class: 'notice', hidden: '' });
@@ -506,7 +517,7 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
   const brandName = design.brandingOn ? (design.brandingName ?? '') : facts.brand;
   const brandLink = design.brandingOn ? safePicture(design.brandingUrl) : null;
   const brand = el('div', { class: 'brand' }, `${design.brandingOn ? design.brandingTitle : 'Powered by'} `, brandLink === null ? el('b', {}, brandName) : el('a', { href: brandLink, target: '_blank', rel: 'noopener noreferrer' }, brandName));
-  brand.hidden = brandName.trim() === '';
+  brand.hidden = design.poweredBy === false || brandName.trim() === '';
   const panel = el('div', { class: 'panel', role: inlined ? 'region' : 'dialog', 'aria-label': design.title, hidden: '' }, header, notice, log, error, picked, compose, legalLine, brand);
   const prompt = el('div', { class: 'prompt', role: 'status', hidden: '' });
   if (inlined) root.append(panel);
@@ -536,7 +547,8 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
     notice.textContent = shown ? words : '';
   };
 
-  const theirs = (...children: (Node | string)[]) => el('div', { class: 'row' }, face0('avatar'), el('div', { class: 'msg them' }, ...children));
+  const theirsFrom = (name: string, ...children: (Node | string)[]) => el('div', { class: 'row' }, face0(name), el('div', { class: 'msg them' }, ...children));
+  const theirs = (...children: (Node | string)[]) => theirsFrom(ours, ...children);
   const sys = (words: string) => el('div', { class: 'sys' }, markdown(words));
 
   const choices = (buttons: { text: string; value: string }[]) =>
@@ -710,8 +722,8 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
     const form = el(
       'form',
       { class: 'details' },
-      ...inputs.map((i) => i.input),
       ...(message === null ? [] : [message]),
+      ...inputs.map((i) => i.input),
       el('label', { class: 'trap', 'aria-hidden': 'true' }, 'Website', trap),
       ...(tick === null || face.consent === null ? [] : [el('label', { class: 'tick' }, tick, el('span', {}, ...inline(face.consent.wording)))]),
       ...(design.legalText === null ? [] : [el('div', { class: 'form-legal' }, ...inline(design.legalText))]),
@@ -752,7 +764,7 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
         if (view === 'thread') focus(text);
       })();
     });
-    window.setTimeout(() => focus(inputs[0]?.input));
+    window.setTimeout(() => focus(message ?? inputs[0]?.input));
     return el('div', { class: 'row' }, el('span', { class: 'initial', 'aria-hidden': 'true', style: 'visibility:hidden' }), el('div', { class: 'card' }, form));
   };
 
@@ -795,6 +807,7 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
     return { idle, closedIdle, key: `${String(idle)}:${String(closedIdle)}` };
   };
 
+  const formIntro = FORM_INTROS.get(design.formIntro) ?? design.formIntro;
   let formCard: HTMLElement | null = null;
   const formFor = (withMessage: boolean) => {
     formCard ??= detailsCard(withMessage);
@@ -823,14 +836,14 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
     if (view === 'sms') {
       compose.hidden = true;
       if (!detailsGiven || chat.messages.length === 0) {
-        log.append(theirs(markdown(design.formIntro)), formFor(true));
+        log.append(theirs(markdown(formIntro)), formFor(true));
         finish(nearEnd);
         return;
       }
     }
     const asking = view === 'thread' && formOn && !detailsGiven && chat.messages.length === 0;
     if (asking) {
-      log.append(theirs(markdown(design.formIntro)), formFor(false));
+      log.append(theirs(markdown(formIntro)), formFor(true));
       compose.hidden = true;
     } else if (view === 'thread') compose.hidden = false;
     if (!asking && view !== 'sms') formCard = null;
@@ -839,23 +852,26 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
       const href = safePicture(design.redirectUrl);
       log.append(theirs(el('span', {}, design.redirectText), el('div', { class: 'redirect' }, el('a', { href: href ?? '#', target: '_blank', rel: 'noopener noreferrer' }, design.redirectLabel))));
     }
-    let last: Message['from'] | null = null;
+    let last: string | null = null;
     let saidLive = false;
     let welcomed = false;
     for (const m of chat.messages) {
+      const person = m.from === 'staff' && m.name ? m.name : null;
+      const who = m.from === 'ai' ? design.aiName : (person ?? design.teamName);
+      const said = m.from === 'staff' || m.from === 'ai' ? `${m.from}:${who}` : m.from;
       if (m.from === 'system') log.append(sys(m.body));
       else if (m.from === 'visitor') log.append(el('div', { class: 'row mine' }, el('div', { class: 'msg me' }, ...(m.body.trim() === '' ? [] : [markdown(m.body)]), ...(m.files.length ? [filesOf(m.files)] : []))));
       else {
         if (m.from === 'staff' && !welcomed && design.liveWelcome !== null) log.append(sys(design.liveWelcome));
         if (m.from === 'staff') welcomed = true;
-        if (m.from !== last) log.append(el('div', { class: 'who' }, m.from === 'ai' ? design.aiName : design.teamName));
-        log.append(theirs(...(m.body.trim() === '' ? [] : [markdown(m.body)]), ...(m.files.length ? [filesOf(m.files)] : [])));
+        if (said !== last) log.append(el('div', { class: 'who' }, who));
+        log.append(theirsFrom(person ?? ours, ...(m.body.trim() === '' ? [] : [markdown(m.body)]), ...(m.files.length ? [filesOf(m.files)] : [])));
       }
       if (m.from === 'visitor' && !saidLive && design.liveMessage !== null && !face.aiAnswering && view === 'thread') {
         saidLive = true;
         log.append(theirs(markdown(design.liveMessage)));
       }
-      last = m.from;
+      last = said;
     }
     const final = chat.messages[chat.messages.length - 1];
     const answered = chat.messages.some((m) => m.from === 'staff' || m.from === 'ai');
@@ -958,7 +974,7 @@ function draw(face: Face, facts: Facts, design: ChatDesign, talk: Talk, options:
       event.stopPropagation();
       prompt.hidden = true;
     });
-    prompt.replaceChildren(...(design.promptStyle === 'avatar' ? [face0('avatar')] : []), el('p', {}, ...inline(words)), dismiss);
+    prompt.replaceChildren(...(design.promptStyle === 'avatar' ? [face0(ours)] : []), el('p', {}, ...inline(words)), dismiss);
     prompt.hidden = false;
   };
 
@@ -1067,6 +1083,7 @@ function factsOf(raw: unknown): Facts {
     type: typeof given['type'] === 'string' && types.includes(given['type']) ? (given['type'] as ChatType) : 'live',
     links: { whatsapp: link('whatsapp'), facebook: link('facebook'), instagram: link('instagram') },
     brand: typeof given['brand'] === 'string' ? given['brand'] : '',
+    business: typeof given['business'] === 'string' ? given['business'] : '',
   };
 }
 
@@ -1215,7 +1232,7 @@ function preview(): void {
     const view = data.view === 'closed' || data.view === 'form' || data.view === 'ended' ? data.view : 'chat';
     const messages = (Array.isArray(data.messages) ? data.messages : [])
       .filter((m): m is Message => typeof m === 'object' && m !== null && typeof (m as Message).body === 'string')
-      .map((m) => ({ body: m.body, from: m.from === 'visitor' || m.from === 'ai' || m.from === 'system' ? m.from : ('staff' as const), at: '', buttons: [], files: [] }));
+      .map((m) => ({ body: m.body, from: m.from === 'visitor' || m.from === 'ai' || m.from === 'system' ? m.from : ('staff' as const), name: typeof m.name === 'string' ? m.name : null, at: '', buttons: [], files: [] }));
     let chat: Chat = { messages: view === 'chat' || view === 'ended' ? messages : [], typing: false, aiNotice: false, rated: null, ended: view === 'ended' };
     const talk: Talk = {
       write: () => Promise.resolve({ at: '' }),

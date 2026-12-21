@@ -82,7 +82,7 @@ export default {
       await page.getByRole('option', { name: new RegExp(who) }).first().click();
     }
     await page.getByTestId('schedule-save').click();
-    expect.ok((await toastSaying(page, 'will be emailed on that schedule')) !== null, 'scheduling it every Monday at 08:00 to Sam and Kim on the web');
+    expect.ok((await toastSaying(page, 'scheduled')) !== null, 'scheduling it every Monday at 08:00 to Sam and Kim on the web');
     const listed = await done(expect, rest(h, USER), M.ScheduleList, { reportId: report.id }, "the report's schedules");
     made.push(...listed.schedules.map((s) => s.id));
     const schedule = listed.schedules[0];

@@ -12,8 +12,6 @@ export const APPROVAL_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 export const APPROVAL_KIND = 'approval';
 export const APPROVAL_WORK_KIND = 'approval-work';
 
-export const APPROVAL_DECIDED = 'approvals.decided';
-
 export const STATUSES = ['waiting', 'approved', 'rejected', 'used', 'expired', 'withdrawn'] as const;
 export type Status = (typeof STATUSES)[number];
 

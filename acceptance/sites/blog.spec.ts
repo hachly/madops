@@ -126,7 +126,8 @@ export default {
     const blog = await acmeNews(h, expect);
     await withEmptyWallet(h, async () => {
       const message = refused(expect, await call(rest(h, USER), S.PostGenerate, { projectId: blog.id, topic: 'Boots', confirm: true }), 'quota_exceeded', 'drafting with an empty Wallet');
-      mentions(expect, message, ['wallet', 'fund'], 'the message says the Wallet is too low, with a way to fund it');
+      mentions(expect, message, ['wallet'], 'the message says the Wallet is too low');
+      expect.ok(/top up|fund/i.test(message), `with a way to fund it: ${message}`);
     });
   },
   'sites.blog.ai.ac3': async ({ h, expect }) => {

@@ -48,7 +48,7 @@ export function LiveSessionRoom({ sessionId, onLeave, onJoined }: { sessionId: s
         <Skeleton className="aspect-video w-full" />
       </div>
     );
-  if (joined.roomUrl === null) return <Notice tone="info" title={t('portal.live.room.notSetUp')} description={t('portal.live.room.notSetUpHint')} data-testid="live-not-set-up" />;
+  if (joined.roomUrl === null) return <Notice tone="info" title={t('portal.live.room.notSetUp')} data-testid="live-not-set-up" />;
   return (
     <LiveRoom
       url={joined.roomUrl}
@@ -66,7 +66,6 @@ export function LiveSessionRoom({ sessionId, onLeave, onJoined }: { sessionId: s
         share: t('portal.live.room.share'),
         leave: t('portal.live.room.leave'),
         chat: t('portal.live.room.chat'),
-        chatEmpty: t('portal.live.room.chatEmpty'),
         message: t('portal.live.room.message'),
         send: t('portal.live.room.send'),
         someone: t('portal.live.room.someone'),

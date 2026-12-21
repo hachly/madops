@@ -126,7 +126,6 @@ export function EngagementScoreSection() {
     <SettingsSection width="form" data-testid="settings-engagement-score">
       <SectionHeader
         title={t('settings.section.engagement-score')}
-        description={t('settings.section.engagement-score.description')}
         actions={
           <>
             {addButton}
@@ -142,7 +141,7 @@ export function EngagementScoreSection() {
       {draft === null ? (
         query.error ? null : <Skeleton className="h-32 w-full" />
       ) : draft.length === 0 ? (
-        <EmptyState icon={Gauge} title={t('settings.engagementScore.empty.title')} description={t('settings.engagementScore.empty.description')} action={addButton} data-testid="score-rules-empty" />
+        <EmptyState icon={Gauge} title={t('settings.engagementScore.empty.title')} action={addButton} data-testid="score-rules-empty" />
       ) : (
         <ol className="flex flex-col gap-3" aria-label={t('settings.engagementScore.rules')}>
           {draft.map((rule, i) => (
@@ -150,7 +149,6 @@ export function EngagementScoreSection() {
           ))}
         </ol>
       )}
-      {draft !== null && draft.length > 0 ? <p className="text-small text-text-muted">{t('settings.engagementScore.from')}</p> : null}
     </SettingsSection>
   );
 }
@@ -188,7 +186,7 @@ function RuleRow({ rule, index, readOnly, error, onChange, onRemove }: { rule: D
             <Narrower id={id('narrow')} by={by} value={rule.narrow} readOnly={readOnly} onChange={(narrow) => onChange({ narrow })} />
           </Labelled>
         )}
-        <Labelled id={id('points')} label={t('settings.engagementScore.points')} hint={t('settings.engagementScore.pointsHint')} error={fieldError('points')}>
+        <Labelled id={id('points')} label={t('settings.engagementScore.points')} error={fieldError('points')}>
           <Input id={id('points')} inputMode="numeric" value={rule.points} disabled={readOnly} onChange={(e) => onChange({ points: e.target.value.replace(/[^0-9-]/g, '').slice(0, 6) })} data-testid="score-rule-points" />
         </Labelled>
       </div>
@@ -202,8 +200,8 @@ function RuleRow({ rule, index, readOnly, error, onChange, onRemove }: { rule: D
             <Labelled id={id('cap-points')} label={t('settings.engagementScore.capPoints')} error={fieldError('cap.points')}>
               <Input id={id('cap-points')} inputMode="numeric" value={rule.capPoints} disabled={readOnly} onChange={(e) => onChange({ capPoints: e.target.value.replace(/[^0-9]/g, '').slice(0, 7) })} data-testid="score-rule-cap-points" />
             </Labelled>
-            <Labelled id={id('cap-days')} label={t('settings.engagementScore.capDays')} hint={t('settings.engagementScore.capDaysHint')} error={fieldError('cap.days')}>
-              <Input id={id('cap-days')} inputMode="numeric" value={rule.capDays} disabled={readOnly} onChange={(e) => onChange({ capDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 4) })} data-testid="score-rule-cap-days" />
+            <Labelled id={id('cap-days')} label={t('settings.engagementScore.capDays')} error={fieldError('cap.days')}>
+              <Input id={id('cap-days')} inputMode="numeric" placeholder={t('settings.engagementScore.capDaysHint')} value={rule.capDays} disabled={readOnly} onChange={(e) => onChange({ capDays: e.target.value.replace(/[^0-9]/g, '').slice(0, 4) })} data-testid="score-rule-cap-days" />
             </Labelled>
           </div>
         ) : null}
@@ -212,14 +210,13 @@ function RuleRow({ rule, index, readOnly, error, onChange, onRemove }: { rule: D
   );
 }
 
-function Labelled({ id, label, hint, error, children }: { id: string; label: string; hint?: string; error?: string | null; children: ReactNode }) {
+function Labelled({ id, label, error, children }: { id: string; label: string; error?: string | null; children: ReactNode }) {
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <label htmlFor={id} className="text-body-medium text-text">
         {label}
       </label>
       {children}
-      {hint ? <p className="text-small text-text-muted">{hint}</p> : null}
       {error ? (
         <p role="alert" className="text-small text-danger">
           {error}

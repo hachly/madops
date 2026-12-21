@@ -41,7 +41,7 @@ export function MemberMessagesScreen() {
         <Icon icon={ChevronLeft} size="sm" className="rtl:-scale-x-100" />
         {t('portal.portalPart.communities')}
       </PortalLink>
-      <MemberTitle title={t('portal.m.g.messages')} description={t('portal.m.dm.hint')} />
+      <MemberTitle title={t('portal.m.g.messages')} />
       <MemberRead query={list} empty={(d) => d.messages.length === 0} icon={MessageSquare} emptyTitle={t('portal.m.dm.none')}>
         {(d) => (
           <Card>
@@ -100,7 +100,6 @@ export function MemberThreadScreen() {
       <MemberRead query={list} empty={() => false} icon={MessageSquare} emptyTitle="">
         {() => (
           <ol className="flex flex-col gap-2" data-testid="member-thread-messages">
-            {messages.length === 0 ? <li className="text-body text-text-muted">{t('portal.m.dm.first')}</li> : null}
             {messages.map((m) => {
               const mine = m.from.kind === 'member' && m.from.id === me;
               return (

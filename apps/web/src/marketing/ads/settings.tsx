@@ -57,7 +57,7 @@ export function SettingsTab({ search, set }: AdTabProps) {
         <EmptyState
           icon={Megaphone}
           title={known.length === 0 ? t('ads.noNetwork.title') : t('ads.settings.none')}
-          description={known.length === 0 ? t('ads.noNetwork.line') : t('ads.settings.noneLine')}
+          {...(known.length === 0 ? { description: t('ads.noNetwork.line') } : {})}
           action={
             <Button variant="primary" onClick={() => setConnecting('')} data-testid="ads-settings-connect-first">
               <Icon icon={Plus} size="sm" />
@@ -75,7 +75,6 @@ export function SettingsTab({ search, set }: AdTabProps) {
   return (
     <div className="flex flex-col gap-4 md:flex-row md:items-start" data-testid="ads-settings">
       <nav className="flex w-full shrink-0 flex-col md:w-60" aria-label={t('ads.settings.tree')} data-testid="ads-settings-tree">
-        <h2 className="px-2 pb-1 text-body-strong text-text">{t('ads.settings.tree')}</h2>
         {names.map((network) => {
           const groupId = `ads-settings-network-${network}`;
           return (
@@ -98,7 +97,7 @@ export function SettingsTab({ search, set }: AdTabProps) {
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         <ReadOnlyNotice />
         {open.part === 'accounts' ? <AccountsPart network={open.network} label={openLabel} accounts={openAccounts} /> : null}
-        {open.part === 'pages' ? <PagesPart label={openLabel} accounts={openAccounts} /> : null}
+        {open.part === 'pages' ? <PagesPart accounts={openAccounts} /> : null}
         {open.part === 'datasets' ? <DatasetsPart key={open.network} label={openLabel} accounts={openAccounts} /> : null}
         {open.part === 'audiences' ? <AudiencesPart label={openLabel} accounts={openAccounts} /> : null}
       </div>

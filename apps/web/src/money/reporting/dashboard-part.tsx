@@ -4,7 +4,7 @@
 
 import { Button, cn, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Notice, Popover, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Tabs, TabsContent, TabsList, TabsTrigger, Tag, Tooltip } from '@mados/ui';
 import { CalendarDays, ChartBarBig, ChartColumn, ChartLine, ChartPie, Check, ChevronDown, CircleCheck, Download, Filter, Grid3x3, Hash, ListFilter, MessagesSquare, Plus, Sparkles, Trophy, X } from 'lucide-react';
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { Suspense, useEffect, useMemo, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import type { TemplateCard } from '@mados/shared/templates';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
@@ -13,13 +13,15 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { mayShow, useMay } from '../../shared/may.tsx';
 import { PersonName, PersonPicker } from '../../shared/people.tsx';
-import { TemplateField } from '../../shared/templates/template-picker.tsx';
+import { TemplateFieldControl } from '../../shared/templates/template-field.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { errorOf, ReadState } from '../common.tsx';
 import { COMPARES, PRESETS, REPORT_READS, WIDGET_TYPES, type Compare, type Dashboard, type DashboardFigure, type Preset, type WidgetType } from './types.ts';
 import { fromTemplate, libraryByModule, widgetInputOf, widgetsOf, type Preset as LibraryPreset, type WidgetInput } from './library.ts';
-import { isLive, LIVE_READ_LIST, LIVE_READS } from './live-lists.tsx';
-import { WidgetGrid } from './arrange.tsx';
+import { isLive, LIVE_READ_LIST, LIVE_READS, usePrepareLists } from './live-lists.tsx';
+import { preloadable, usePrepareOnIntent } from '../../routes/intent.ts';
+import { widgetGrid } from '../../routes/screens.ts';
+import type { WidgetGrid as Widgets } from './arrange.tsx';
 import { DashboardMenu } from './dashboard-menu.tsx';
 import { isUnsaved, SaveFirstContext, useEdit, type SaveFirst } from './unsaved.ts';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
@@ -203,22 +205,37 @@ function FilterControl({ search, go }: { search: DashboardState; go: (next: Dash
   );
 }
 
-export function DashboardPart({ state, onChange, withPeriod = false }: { state: DashboardState; onChange: (next: DashboardState) => void; withPeriod?: boolean }) {
-  const { may, probe } = useMay(['dashboards.list', 'dashboards.create', 'dashboards.summarize', 'ai.gateway.call']);
-  if (may instanceof Set && !may.has('dashboards.list')) return probe;
-  const canCreate = may === null || (may?.has('dashboards.create') ?? false);
-  const canSummarize = may instanceof Set && may.has('dashboards.summarize') && may.has('ai.gateway.call');
+const { View: Library, prepare: prepareTemplate } = preloadable(async () => (await import('../../shared/templates/template-library.tsx')).TemplateLibrary);
+
+function DashboardLibrary(props: ComponentProps<typeof Library>) {
   return (
-    <>
-      {probe}
-      <Dashboards state={state} onChange={onChange} withPeriod={withPeriod} canCreate={canCreate} canSummarize={canSummarize} />
-    </>
+    <Suspense fallback={null}>
+      <Library {...props} />
+    </Suspense>
   );
+}
+
+const waitingForFigures = (
+  <div className="grid grid-cols-2 gap-3 md:grid-cols-4" aria-busy="true">
+    {Array.from({ length: 4 }, (_, i) => (
+      <Skeleton key={i} className="h-24 w-full" />
+    ))}
+  </div>
+);
+
+function WidgetGrid(props: ComponentProps<typeof Widgets>) {
+  // When the figures arrive first, show them as soon as the chart module finishes loading.
+  const [Grid, setGrid] = useState(widgetGrid.current);
+  useEffect(() => {
+    if (Grid) return;
+    void widgetGrid.read().then((view) => setGrid(() => view), (error: unknown) => setGrid(() => { throw error; }));
+  }, [Grid]);
+  return Grid ? <Suspense fallback={waitingForFigures}><Grid {...props} /></Suspense> : waitingForFigures;
 }
 
 const UNSAVED = 'unsaved';
 
-function Dashboards({ state, onChange, withPeriod, canCreate, canSummarize }: { state: DashboardState; onChange: (next: DashboardState) => void; withPeriod: boolean; canCreate: boolean; canSummarize: boolean }) {
+export function DashboardPart({ state, onChange, withPeriod, canCreate, canSummarize }: { state: DashboardState; onChange: (next: DashboardState) => void; withPeriod: boolean; canCreate: boolean; canSummarize: boolean }) {
   const search = state;
   const go = onChange;
   const period = state.period ?? 'last-30-days';
@@ -228,6 +245,7 @@ function Dashboards({ state, onChange, withPeriod, canCreate, canSummarize }: { 
   const api = useApi();
   const toast = useToast();
   const [creating, setCreating] = useState(false);
+  const templateIntent = usePrepareOnIntent(prepareTemplate);
   const [adding, setAdding] = useState(false);
   const list = useToolQuery('dashboards.list', {});
   const none = list.data?.dashboards.length === 0;
@@ -242,8 +260,9 @@ function Dashboards({ state, onChange, withPeriod, canCreate, canSummarize }: { 
   const readable = useReadable(none);
   const library = useToolQuery('dashboard-templates.list', none ? {} : null);
   const template = readable ? (library.data?.builtIns.find((b) => b.widgets.some((w) => w.metric !== undefined && readable.has(w.metric))) ?? null) : null;
-  const widgets = template && readable ? fromTemplate(template.widgets, readable) : null;
+  const widgets = useMemo(() => template && readable ? fromTemplate(template.widgets, readable) : null, [template, readable]);
   const drawn = useToolQuery('dashboards.preview', none && widgets ? { widgets, ...view } : null);
+  usePrepareLists(none && !drawn.data && !drawn.error ? widgets : null);
   const unsaved: Dashboard | null =
     none && template && drawn.data
       ? {
@@ -260,7 +279,7 @@ function Dashboards({ state, onChange, withPeriod, canCreate, canSummarize }: { 
         }
       : null;
   const current = none ? unsaved : (open.data?.dashboard ?? null);
-  const shownGrid = useRef<{ dashboard: Dashboard; figures: readonly DashboardFigure[] } | null>(null);
+  const shownGrid = useRef<{ dashboard: Dashboard; figures: readonly DashboardFigure[]; view: string } | null>(null);
 
   const saving = useRef<Promise<Dashboard> | null>(null);
   useEffect(() => {
@@ -356,7 +375,7 @@ function Dashboards({ state, onChange, withPeriod, canCreate, canSummarize }: { 
                 {canCreate ? (
                   <>
                     <MenuSeparator />
-                    <MenuItem onSelect={() => setCreating(true)} data-testid="new-dashboard-item">
+                    <MenuItem {...templateIntent} onSelect={() => setCreating(true)} data-testid="new-dashboard-item">
                       <Icon icon={Plus} size="sm" />
                       {t('money.report.newDashboard')}
                     </MenuItem>
@@ -367,7 +386,7 @@ function Dashboards({ state, onChange, withPeriod, canCreate, canSummarize }: { 
           ) : null}
           {canCreate && shown.length > 0 ? (
             <Tooltip label={t('money.report.newDashboard')}>
-              <Button size="icon-sm" variant="ghost" aria-label={t('money.report.newDashboard')} onClick={() => setCreating(true)} data-testid="new-dashboard">
+              <Button size="icon-sm" variant="ghost" aria-label={t('money.report.newDashboard')} {...templateIntent} onClick={() => setCreating(true)} data-testid="new-dashboard">
                 <Icon icon={Plus} size="sm" />
               </Button>
             </Tooltip>
@@ -421,10 +440,9 @@ function Dashboards({ state, onChange, withPeriod, canCreate, canSummarize }: { 
           empty={(d) => d.dashboards.length === 0 && readable !== null && template === null}
           icon={ChartColumn}
           emptyTitle={t('money.report.empty')}
-          emptyDescription={t('money.report.emptyDescription')}
           emptyAction={
             canCreate ? (
-              <Button size="sm" variant="primary" onClick={() => setCreating(true)} data-testid="new-dashboard">
+              <Button size="sm" variant="primary" {...templateIntent} onClick={() => setCreating(true)} data-testid="new-dashboard">
                 <Icon icon={Plus} size="sm" />
                 {t('money.report.newDashboard')}
               </Button>
@@ -434,17 +452,17 @@ function Dashboards({ state, onChange, withPeriod, canCreate, canSummarize }: { 
         >
           {() => {
             const figures = none ? drawn : open;
-            if (current && figures.data) shownGrid.current = { dashboard: current, figures: figures.data.figures };
-            const held = !figures.data && shownGrid.current && isUnsaved(shownGrid.current.dashboard) ? shownGrid.current : null;
-            if (held) return <WidgetGrid dashboard={held.dashboard} figures={held.figures} period={asked} />;
+            const viewKey = JSON.stringify(view);
+            if (figures.error) shownGrid.current = null;
+            else if (current && figures.data) shownGrid.current = { dashboard: current, figures: figures.data.figures, view: viewKey };
+            const held = shownGrid.current;
+            if (!current && held?.view === viewKey && (isUnsaved(held.dashboard) || (!none && held.dashboard.id === dashboardId))) {
+              return <WidgetGrid dashboard={held.dashboard} figures={held.figures} period={asked} />;
+            }
             return figures.error && !figures.data ? (
               <Notice tone="danger" title={t('money.readError')} description={figures.error.message} action={<Button size="sm" onClick={() => void figures.refresh()}>{t('records.retry')}</Button>} />
             ) : !current || !figures.data ? (
-              <div className="grid grid-cols-2 gap-3 md:grid-cols-4" aria-busy="true">
-                {Array.from({ length: 4 }, (_, i) => (
-                  <Skeleton key={i} className="h-24 w-full" />
-                ))}
-              </div>
+              waitingForFigures
             ) : (
               <WidgetGrid dashboard={current} figures={figures.data.figures} period={asked} />
             );
@@ -544,7 +562,7 @@ function DashboardSummary({ summary, madeFor, edited, onClose }: { summary: Tool
           </div>
           <p className="text-small text-text-muted" data-testid="dashboard-summary-from">
             {t('money.report.summary.from', { count: format.number(summary.figures.summed) })}
-            {summary.figures.leftOut ? ` ${t('money.report.summary.leftOut', { count: format.number(summary.figures.leftOut) })}` : ''}
+            {summary.figures.leftOut ? `, ${t('money.report.summary.leftOut', { count: format.number(summary.figures.leftOut) })}` : ''}
           </p>
         </>
       ) : (
@@ -560,7 +578,7 @@ function DashboardSummary({ summary, madeFor, edited, onClose }: { summary: Tool
 
 function useReadable(on = true): ReadonlySet<string> | null {
   const metrics = useToolQuery('metrics.list', on ? {} : null);
-  return metrics.data ? new Set(metrics.data.metrics.map((m) => m.key)) : null;
+  return useMemo(() => metrics.data ? new Set(metrics.data.metrics.map((m) => m.key)) : null, [metrics.data]);
 }
 
 function NewDashboardDialog({ open, onClose, onMade }: { open: boolean; onClose: () => void; onMade: (id: string) => void }) {
@@ -596,7 +614,7 @@ function NewDashboardDialog({ open, onClose, onMade }: { open: boolean; onClose:
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('money.report.newDashboard')} description={t('money.report.newDescription')} closeLabel={t('shell.close')} data-testid="dashboard-dialog">
+      <DialogContent title={t('money.report.newDashboard')} closeLabel={t('shell.close')} data-testid="dashboard-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -606,7 +624,8 @@ function NewDashboardDialog({ open, onClose, onMade }: { open: boolean; onClose:
         >
           {error ? <Notice tone="danger" title={t('money.report.refused')} description={error.message} /> : null}
           <FieldRow label={t('money.report.startFrom')} htmlFor="dashboard-template">
-            <TemplateField
+            <TemplateFieldControl
+              Library={DashboardLibrary}
               id="dashboard-template"
               type="dashboard"
               value={template}
@@ -729,10 +748,7 @@ function AddWidgetDialog({ open, dashboard, onClose }: { open: boolean; dashboar
                           <span className="flex size-8 shrink-0 items-center justify-center rounded-md bg-accent-soft text-text-accent">
                             <Icon icon={KIND_ICON[preset.type]} size="sm" />
                           </span>
-                          <span className="flex min-w-0 flex-col">
-                            <span className="truncate text-body-medium text-text">{t(preset.title)}</span>
-                            <span className="truncate text-caption text-text-muted">{t(isLive(preset.type) ? 'money.report.widget.live' : (`money.report.widget.${preset.type}` as MessageKey))}</span>
-                          </span>
+                          <span className="min-w-0 truncate text-body-medium text-text">{t(preset.title)}</span>
                         </button>
                       ))}
                     </div>

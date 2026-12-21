@@ -93,7 +93,7 @@ export function twilioFeesOn(client: TwilioClient, system: Pool, exchange: Excha
       const other = records.find((r) => typeof r.category === 'string' && FEE_CATEGORIES[r.category] !== undefined && r.start_date === day && typeof r.price_unit === 'string' && r.price_unit.toUpperCase() !== 'USD')?.price_unit;
       let rates: ExchangeRates | null = null;
       if (typeof other === 'string') {
-        rates = await (dayRates ??= exchange()).catch((error: unknown) => {
+        rates = await (dayRates ??= exchange(day)).catch((error: unknown) => {
           throw new Error(`Twilio priced the usage of ${day} in ${account} in ${other.toUpperCase()}, not USD, and ${noRate(other.toUpperCase(), error instanceof Error ? error.message : String(error))}`, { cause: error });
         });
       }

@@ -5,7 +5,7 @@
 import type { LucideIcon } from 'lucide-react';
 import { Settings } from 'lucide-react';
 import { areaCommands } from '../areas/index.ts';
-import type { AreaCommand } from '../areas/types.ts';
+import { settingsSectionText, type AreaCommand } from '../areas/types.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { isModuleId, menuLinks, moduleIcons, moduleText, type ModuleId } from '../menu.ts';
 
@@ -15,6 +15,7 @@ export interface MenuPage {
   module: ModuleId | null;
   icon: LucideIcon;
   path: string;
+  tool?: AreaCommand['tool'];
   shows: ModuleId | (typeof menuLinks)[number]['id'] | null;
 }
 
@@ -25,7 +26,7 @@ const moduleOf = (path: string): ModuleId | null => {
 
 const commandPage = (c: AreaCommand): MenuPage => {
   const module = moduleOf(c.path) ?? (c.tabOf && isModuleId(c.tabOf) ? c.tabOf : null);
-  return { key: `p.${c.id}`, label: c.label, module, icon: c.icon, path: c.path, shows: module };
+  return { key: `p.${c.id}`, label: c.label, module, icon: c.icon, path: c.path, tool: c.tool, shows: module };
 };
 
 export function pageOf(key: string): MenuPage | null {
@@ -38,7 +39,7 @@ export function pageOf(key: string): MenuPage | null {
   }
   if (key.startsWith('s.')) {
     const section = key.slice(2);
-    return { key, label: `settings.section.${section}` as MessageKey, module: 'settings', icon: Settings, path: `settings/${section}`, shows: 'settings' };
+    return { key, label: settingsSectionText(section).name, module: 'settings', icon: Settings, path: `settings/${section}`, shows: 'settings' };
   }
   return null;
 }

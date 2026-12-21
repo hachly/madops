@@ -5,29 +5,33 @@
 import { Badge, Button, Icon, Menu, MenuContent, MenuItem, MenuTrigger, Mono, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, cn } from '@mados/ui';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { CalendarDays, ChevronLeft, ChevronRight, FileUp, List, Mail, Megaphone, Plus, Repeat, Rss, Settings, Share2, Store, type LucideIcon } from 'lucide-react';
-import { useMemo, useState, type DragEvent } from 'react';
-import { weekStartOf } from '@mados/shared/local-time';
+import { Suspense, useMemo, useState, type DragEvent } from 'react';
+import { campaignRange } from './date-range.ts';
 import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import { useBootSession } from '../api/boot.ts';
 import type { ToolInput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
+import { weekStartHere } from '../i18n/device-clock.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ModulePage } from '../pages/module-page.tsx';
 import { Unparked } from '../shell/parked.tsx';
-import { ReadState, useAct } from '../money/common.tsx';
-import { AdAudiences } from './ad-accounts-section.tsx';
+import { preloadable } from '../routes/intent.ts';
+import { marketingTabs } from '../routes/tabs.ts';
+import { LoadingRows, ReadState, useAct } from '../money/common.tsx';
 import { CampaignTemplates, ImportDialog, SocialFeeds, SocialQueues } from './social-extras.tsx';
-import { AffiliateManager } from './affiliates.tsx';
-import { Prospecting } from './prospecting.tsx';
-import { RssEmails } from './email-rss.tsx';
-import { EmailStatistics } from './email-stats.tsx';
 import { EmailCampaignList } from './email-list.tsx';
 import { SocialStatistics } from './social-stats.tsx';
 import { ReconnectNotice } from './reconnect-notice.tsx';
-import { TriggerLinks } from './trigger-links.tsx';
-import { ApprovalBadge, StatusBadge, addDays, dayDate, instantOf, localDay, localTime, useZone, useZonedFormat, weekdayOf } from './common.tsx';
+import { ApprovalBadge, StatusBadge, addDays, dayDate, instantOf, localDay, localTime, useZone, useZonedFormat } from './common.tsx';
 import { CAMPAIGN_READS, NOT_GONE, STATUS_FILTERS, type CalendarItem, type CampaignType, type SocialAccount } from './types.ts';
 import type { MarketingSearch } from './search.ts';
+
+const { View: AdAudiences } = preloadable(marketingTabs.audiences);
+const { View: AffiliateManager } = preloadable(marketingTabs.affiliates);
+const { View: Prospecting } = preloadable(marketingTabs.prospecting);
+const { View: RssEmails } = preloadable(marketingTabs['email-rss']);
+const { View: EmailStatistics } = preloadable(marketingTabs['email-stats']);
+const { View: TriggerLinks } = preloadable(marketingTabs['trigger-links']);
 
 const CAMPAIGN_KINDS: readonly CampaignType[] = ['social', 'email', 'ad'];
 
@@ -68,23 +72,10 @@ function Marketing({ subAccountId }: { subAccountId: string }) {
     void navigate({ to: '/s/$subAccountId/marketing', params: { subAccountId }, search: next });
   };
 
-  const firstDay = weekStartOf(useBootSession().data?.country) ?? 1;
-  const { first, days } = useMemo(() => {
-    const back = (day: string) => (weekdayOf(day) + 1 - firstDay + 7) % 7;
-    if (range === 'week') {
-      const start = addDays(anchor, -back(anchor));
-      return { first: start, days: Array.from({ length: 7 }, (_, i) => addDays(start, i)) };
-    }
-    const monthStart = `${anchor.slice(0, 7)}-01`;
-    const start = addDays(monthStart, -back(monthStart));
-    const nextMonth = addDays(monthStart, 32).slice(0, 7);
-    const count = Math.ceil((Date.parse(`${nextMonth}-01`) - Date.parse(start)) / 86_400_000 / 7) * 7;
-    return { first: start, days: Array.from({ length: count }, (_, i) => addDays(start, i)) };
-  }, [anchor, range, firstDay]);
-  const last = days[days.length - 1] ?? first;
+  const firstDay = weekStartHere(useBootSession().data?.country);
+  const { first, last, days, period } = useMemo(() => campaignRange(anchor, range, firstDay, zone), [anchor, range, firstDay, zone]);
   const input: ToolInput<'campaigns.list'> = {
-    from: instantOf(first, '00:00', zone),
-    to: instantOf(addDays(last, 1), '00:00', zone),
+    ...period,
     ...(kind ? { types: [kind] } : {}),
     ...(search.status ? { statuses: [search.status] } : {}),
     ...(search.account ? { accountId: search.account } : {}),
@@ -112,7 +103,6 @@ function Marketing({ subAccountId }: { subAccountId: string }) {
     <div className="flex min-h-full flex-col" data-testid="marketing-page">
       <PageHeader
         title={t('module.marketing')}
-        description={t('marketing.description')}
         actions={
           <>
             {type === 'email' || type === 'email-rss' || type === 'email-stats' ? null : (
@@ -240,16 +230,18 @@ function Marketing({ subAccountId }: { subAccountId: string }) {
               onCalendar={() => set({ view: 'calendar' })}
             />
           ) : null}
-          {type === 'trigger-links' ? <TriggerLinks /> : null}
-          {type === 'audiences' ? <AdAudiences /> : null}
-          {type === 'feeds' ? <SocialFeeds /> : null}
-          {type === 'queues' ? <SocialQueues /> : null}
-          {type === 'templates' ? <CampaignTemplates /> : null}
-          {type === 'email-rss' ? <RssEmails /> : null}
-          {type === 'statistics' ? <SocialStatistics /> : null}
-          {type === 'email-stats' ? <EmailStatistics /> : null}
-          {type === 'prospecting' ? <Prospecting category={search.category} city={search.city} set={set} /> : null}
-          {type === 'affiliates' ? <AffiliateManager list={search.list ?? 'programs'} programId={search.program} state={search.state} affiliateId={search.affiliate} set={set} /> : null}
+          <Suspense fallback={<LoadingRows />}>
+            {type === 'trigger-links' ? <TriggerLinks /> : null}
+            {type === 'audiences' ? <AdAudiences /> : null}
+            {type === 'feeds' ? <SocialFeeds /> : null}
+            {type === 'queues' ? <SocialQueues /> : null}
+            {type === 'templates' ? <CampaignTemplates /> : null}
+            {type === 'email-rss' ? <RssEmails /> : null}
+            {type === 'statistics' ? <SocialStatistics /> : null}
+            {type === 'email-stats' ? <EmailStatistics /> : null}
+            {type === 'prospecting' ? <Prospecting category={search.category} city={search.city} set={set} /> : null}
+            {type === 'affiliates' ? <AffiliateManager list={search.list ?? 'programs'} programId={search.program} state={search.state} affiliateId={search.affiliate} set={set} /> : null}
+          </Suspense>
           {campaigns && type !== 'email' && accounts.data ? <ReconnectNotice subAccountId={subAccountId} accounts={accounts.data.accounts} /> : null}
           {campaigns && connected.length === 0 && accounts.data && type !== 'email' ? (
             <div className="pb-3">
@@ -262,7 +254,7 @@ function Marketing({ subAccountId }: { subAccountId: string }) {
           {!campaigns ? null : view === 'calendar' ? (
             <CampaignCalendar days={days} anchor={anchor} range={range} today={today} zone={zone} query={list} onOpen={openItem} onNew={newPost} />
           ) : (
-            <ReadState query={list} empty={(d) => d.campaigns.length === 0} icon={CalendarDays} emptyTitle={t('marketing.empty')} emptyDescription={t('marketing.emptyDescription')} testId="campaigns">
+            <ReadState query={list} empty={(d) => d.campaigns.length === 0} icon={CalendarDays} emptyTitle={t('marketing.empty')} testId="campaigns">
               {(d) => <CampaignTable items={d.campaigns} zone={zone} accounts={accounts.data?.accounts ?? []} onOpen={openItem} />}
             </ReadState>
           )}
@@ -434,7 +426,6 @@ function CampaignCalendar({ days, anchor, range, today, zone, query, onOpen, onN
             );
           })}
         </div>
-        {query.data && items.length === 0 ? <p className="pt-3 text-body text-text-muted">{t('marketing.emptyPeriod')}</p> : null}
       </div>
       <div className="flex flex-col gap-3 md:hidden" data-testid="campaign-agenda">
         {days

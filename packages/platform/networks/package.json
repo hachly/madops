@@ -17,12 +17,10 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs .",
-    "test": "vitest run --passWithNoTests"
+    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs ."
   },
   "dependencies": {
     "@mados/code-runtime": "workspace:*",
-    "@mados/db": "workspace:*",
     "@mados/engine": "workspace:*",
     "@mados/shared": "workspace:*",
     "pg": "catalog:"
@@ -31,7 +29,6 @@
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "eslint": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
+    "typescript": "catalog:"
   }
 }

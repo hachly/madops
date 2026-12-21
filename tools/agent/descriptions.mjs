@@ -3,7 +3,6 @@
 // Copyright (c) 2026 Hachly Limited and contributors
 // SPDX-License-Identifier: MIT
 
-import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
@@ -30,50 +29,16 @@ export function firstSentence(text) {
 }
 
 /**
- * @param {string} source
- * @param {number} at
- * @returns {string | null}
- */
-function literalAt(source, at) {
-  const quote = source[at];
-  if (quote !== "'" && quote !== '"' && quote !== '`') return null;
-  let out = '';
-  for (let i = at + 1; i < source.length; i++) {
-    const c = source[i];
-    if (c === '\\') {
-      out += source[i + 1] ?? '';
-      i++;
-    } else if (c === quote) return out;
-    else out += c;
-  }
-  return null;
-}
-
-/**
  * @param {string} [root]
  * @returns {{ name: string, file: string, core: boolean, description: string }[]}
  */
 export function toolDescriptions(root = ROOT) {
-  const files = execFileSync('git', ['ls-files', '-z', '--', 'packages/**/src/**/*.ts'], { cwd: root, encoding: 'utf8' })
-    .split('\0')
-    .filter((f) => f !== '' && !/\.(test|scratch\.test)\.ts$/.test(f) && !f.includes('/sample/'));
-  /** @type {{ name: string, file: string, core: boolean, description: string }[]} */
-  const out = [];
-  for (const file of files) {
-    const source = readFileSync(path.join(root, file), 'utf8');
-    const starts = [...source.matchAll(/name: '([a-z0-9-]+(?:\.[a-z0-9-]+)+)',\s*\n\s*title: /g)];
-    starts.forEach((match, n) => {
-      const from = match.index ?? 0;
-      const to = starts[n + 1]?.index ?? source.length;
-      const body = source.slice(from, to);
-      const said = /\n\s*description:\s*/.exec(body);
-      if (said === null) return;
-      const description = literalAt(body, said.index + said[0].length);
-      if (description === null || match[1] === undefined) return;
-      out.push({ name: match[1], file, core: /mcp: \{ core: true/.test(body), description });
-    });
-  }
-  return out;
+  const server = process.env['MADOS_RUST_SERVER_BIN'] ?? path.join(root, 'target/harness/server/madops-server');
+  const catalogue = execFileSync(server, ['catalogue'], { cwd: root, encoding: 'utf8', maxBuffer: 128 * 1024 * 1024 });
+  return catalogue.trim().split('\n').map((line) => {
+    const { name, description, core } = JSON.parse(line);
+    return { name, file: 'madops-server catalogue', description, core };
+  });
 }
 
 /**

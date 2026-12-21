@@ -5,8 +5,6 @@
 import { createSignIn, escapeHtml, scriptValue, signInPage, type SignInConfirmation, type SignInPlace } from '../sign-in.ts';
 import { GRAPH_VERSION, type MetaApp } from './graph.ts';
 import type { MetaChannel } from './messaging.ts';
-
-export const META_CONNECT_PATH = '/meta/connect/:channel';
 const PATH = '/meta/connect';
 const LABEL: Readonly<Record<MetaChannel, string>> = { whatsapp: 'WhatsApp', facebook: 'Facebook Messenger', instagram: 'Instagram' };
 const SDK_HOSTS = ['connect.facebook.net', '*.facebook.com'] as const;

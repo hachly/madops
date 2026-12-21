@@ -109,7 +109,7 @@ export default {
     const token = unsubscribeToken(expect, mail);
     const changed = `${token.slice(0, -2)}${token.endsWith('aa') ? 'bb' : 'aa'}`;
     const message = refused(expect, await call(recipient(h), E.Unsubscribe, { token: changed }), 'invalid_input', 'someone opens a link whose signature was changed', 'token');
-    mentions(expect, message, ['not valid', 'preferences'], 'it says the link is not valid and offers a preferences link');
+    mentions(expect, message, ['not valid', 'again from the email'], 'it says the link is not valid and to open it again from the email');
     expect.ok((await email(h, expect, a.id)).status !== 'blocked', 'nothing changes: marketing email still goes');
   },
   'email.unsubscribe.ac6': async ({ h, expect }) => {

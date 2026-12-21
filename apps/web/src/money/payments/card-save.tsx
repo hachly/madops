@@ -11,14 +11,16 @@ import { visitorForLink, type VisitorClient } from '../../api/visitor.ts';
 import { errorOf } from '../common.tsx';
 import { BankCheckFrame, bankCheckOver } from './bank-check.tsx';
 import type { CheckoutTheme } from './checkout-theme.ts';
-import { VisitorPage } from './visitor-page.tsx';
+import { VisitorPage, pageBusiness } from './visitor-page.tsx';
 
 interface CardLinkPage {
   theme: CheckoutTheme;
   business: string;
+  businessLogoUrl: string | null;
   agreement: string;
   status: 'open' | 'agreed' | 'saved';
   fieldsUrl: string | null;
+  provider: string | null;
   card: { brand: string; last4: string; expMonth: number; expYear: number } | null;
   expiresAt: string;
   check?: { url: string } | null;
@@ -91,14 +93,14 @@ export function CardSaveScreen() {
   };
 
   return (
-    <VisitorPage title={t('money.card.title')} testId="card-save" theme={page?.theme}>
+    <VisitorPage title={t('money.card.title')} testId="card-save" theme={page?.theme} business={pageBusiness(page)}>
       {missing ? (
         <Notice tone="danger" title={t('money.card.notFound')} description={t('money.card.notFoundDescription')} />
       ) : page === null ? (
         <p className="text-body text-text-muted">{t('money.card.loading')}</p>
       ) : page.status === 'saved' && page.card ? (
         <div className="flex flex-col gap-3">
-          <Notice tone="success" title={t('money.card.done')} description={page.business} />
+          <Notice tone="success" title={t('money.card.done')} />
           <p className="flex items-center justify-between text-body">
             <span className="text-text-muted">{page.card.brand}</span>
             <Mono>
@@ -114,10 +116,9 @@ export function CardSaveScreen() {
             void save();
           }}
         >
-          <p className="text-body text-text-muted">{t('money.card.description', { business: page.business })}</p>
           {check ? (
             <>
-              <Notice tone="info" title={t('money.check.title')} description={t('money.check.description')} />
+              <Notice tone="info" title={t('money.check.title')} />
               <BankCheckFrame url={check} title={t('money.check.title')} frame={checkFrame} />
             </>
           ) : page.fieldsUrl ? (

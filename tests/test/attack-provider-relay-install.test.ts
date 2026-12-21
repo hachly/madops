@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { listeningPort, rustServerBinary } from '../src/rust-server.ts';
 import { spawn, type ChildProcess } from 'node:child_process';
 import { createHmac, hkdfSync, randomBytes } from 'node:crypto';
 import { request } from 'node:http';
-import { createServer } from 'node:net';
-import path from 'node:path';
 import { workspaceRoot } from '@mados/db';
 import { RELAY_EVENT_PATH, signRelay } from '@mados/relay';
 import { newId } from '@mados/shared';
@@ -25,18 +24,6 @@ const SEED = randomBytes(32).toString('base64');
 function secretOnServer(number: string): string {
   const key = Buffer.from(hkdfSync('sha256', Buffer.from(SEED, 'base64'), Buffer.alloc(0), 'mados:twilio-numbers', 32));
   return createHmac('sha256', key).update(`twilio-number\u0000${number}`).digest('hex');
-}
-
-async function freePort(): Promise<number> {
-  return new Promise((resolve, reject) => {
-    const server = createServer();
-    server.once('error', reject);
-    server.listen(0, '127.0.0.1', () => {
-      const address = server.address();
-      const port = typeof address === 'object' && address !== null ? address.port : 0;
-      server.close(() => resolve(port));
-    });
-  });
 }
 
 interface Answer {
@@ -76,17 +63,16 @@ beforeAll(async () => {
   numberId = accounts.channelAccounts.find((a) => a.address === number)?.id ?? '';
   expect(numberId, "the number is one of Acme's Channel accounts").not.toBe('');
 
-  for (let tries = 0; server === null; tries++) server = await start(tries >= 4);
+  server = await start();
 }, 15 * 60_000);
 
-async function start(last: boolean): Promise<{ port: number; child: ChildProcess; output: () => string } | null> {
-  const port = await freePort();
+async function start(): Promise<{ port: number; child: ChildProcess; output: () => string }> {
   let output = '';
-  const child = spawn(process.execPath, [path.join(ROOT, 'apps/api/src/main.ts'), 'api'], {
+  const child = spawn(rustServerBinary(), ['api'], {
     cwd: ROOT,
     env: {
       ...process.env,
-      PORT: String(port),
+      PORT: '0',
       MADOS_ENVIRONMENT: 'local',
       DATABASE_APP_URL: h.database.app,
       DATABASE_MIGRATOR_URL: h.database.migrator,
@@ -105,12 +91,10 @@ async function start(last: boolean): Promise<{ port: number; child: ChildProcess
   child.stderr?.on('data', (c: Buffer) => (output += c.toString('utf8')));
   const until = Date.now() + 240_000;
   for (;;) {
-    if (child.exitCode !== null) {
-      if (!last && output.includes('EADDRINUSE')) return null;
-      throw new Error(`the API exited with ${child.exitCode} before it listened: ${output.slice(-3000)}`);
-    }
+    if (child.exitCode !== null) throw new Error(`the API exited with ${child.exitCode} before it listened: ${output.slice(-3000)}`);
+    const port = listeningPort(output);
     try {
-      if ((await send('127.0.0.1', 'GET', '/health', { accept: 'application/json' }, undefined, port)).status === 200) return { port, child, output: () => output };
+      if (port !== null && (await send('127.0.0.1', 'GET', '/health', { accept: 'application/json' }, undefined, port)).status === 200) return { port, child, output: () => output };
     } catch {
     }
     if (Date.now() > until) throw new Error(`the API did not answer /health in 4 minutes: ${output.slice(-3000)}`);

@@ -73,8 +73,8 @@ it('shows the catalogue amount and the actual last-issued invoice date when the 
     await row.getByText('Cora Shaw', { exact: true }).waitFor();
     await row.getByText(/69\.00/).waitFor();
     const instant = new Date(invoice.issuedOn + 'T12:00:00Z');
-    const dates = ['en-GB', 'en-US'].map(locale => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(instant));
-    await expect.poll(() => row.getByTestId('recurring-last').innerText()).toSatisfy((value: string) => dates.includes(value));
+    const expected = instant.toLocaleDateString('en-GB', { timeZone: 'UTC' });
+    await expect.poll(() => row.getByTestId('recurring-last').innerText()).toBe(expected);
     expect(sent('payments.products.list')).toHaveLength(1);
     expect(sent('payments.invoices.list')).toHaveLength(0);
   } finally { await page.context().close(); }
@@ -106,8 +106,8 @@ it('retains the newest linked issue date when more than one invoice page was cre
   try {
     const row = page.getByTestId('recurring-row').filter({ hasText: 'Weekly rehearsal' });
     await row.getByText('Lila Kern', { exact: true }).waitFor();
-    const expected = ['en-GB', 'en-US'].map(locale => new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(new Date(latest.issuedOn + 'T12:00:00Z')));
-    await expect.poll(() => row.getByTestId('recurring-last').innerText()).toSatisfy((value: string) => expected.includes(value));
+    const expected = new Date(latest.issuedOn + 'T12:00:00Z').toLocaleDateString('en-GB', { timeZone: 'UTC' });
+    await expect.poll(() => row.getByTestId('recurring-last').innerText()).toBe(expected);
     expect(sent('payments.invoices.list')).toHaveLength(0);
     const projected = ok<{ schedules: { id: string; lastIssuedOn: string | null }[] }>(await owner.call('payments.invoices.schedules.list', { contactId: buyer.id }), 'read the schedule projection').schedules;
     expect(projected.find(s => s.id === schedule.id)?.lastIssuedOn).toBe(latest.issuedOn);

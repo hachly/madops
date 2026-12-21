@@ -73,7 +73,7 @@ it('picks widely separated businesses for a staff invitation and grants just tho
     await recipient.locator('#invite-password').fill(password);
     await recipient.locator('#invite-again').fill(password);
     await recipient.locator('form button[type=submit]').click();
-    await recipient.getByTestId('invitation-sign-in').waitFor();
+    await recipient.waitForURL((u) => u.pathname.startsWith('/s/'));
     const member = await h.pools.migrator.query<{ id: string }>('SELECT id FROM users WHERE account_id=$1 AND email=$2', [brand.accountId, email]);
     const granted = ok<{ reach: {subAccountIds:string[]} }>(await rest(h, OWNER).call('users.get', {id:member.rows[0]!.id}), 'read the actual accepted staff grant');
     expect([...granted.reach.subAccountIds].sort()).toEqual([first.id, last.id].sort());

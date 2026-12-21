@@ -5,6 +5,7 @@
 import type { Turnstile } from '@mados/tools';
 import type { CodeRuntime } from '@mados/code-runtime';
 import type * as z from 'zod';
+import { uploadedPages } from './static-seo.ts';
 import { readComponent } from './components.ts';
 import { contentPath, fileKind, pageOf, siteOf, stylesOf, type Files } from './format.ts';
 import type { Project, SitePage } from './schemas.ts';
@@ -16,6 +17,7 @@ export interface Deps {
   codeRuntime: CodeRuntime;
   previewKey: Buffer;
   sitesDomain: string;
+  previewDomain: string;
   sitesScheme: 'https' | 'http';
   formBase: string;
 }
@@ -37,6 +39,12 @@ export function componentsOf(files: Files): { name: string; path: string; editab
 }
 
 export function pagesOut(row: Pick<ProjectRow, 'type' | 'files'>): z.input<typeof SitePage>[] {
+  const uploaded = uploadedPages(row.files);
+  if (uploaded) return uploaded.map((p) => ({
+    id: p.id, name: p.name, path: p.path, document: { format: 1, kind: 'web', body: [] },
+    seo: { title: p.title || null, description: p.description || null, image: null, canonical: p.canonical, noindex: p.noindex, nofollow: p.nofollow },
+    next: null, notFound: p.name === '404.html', translated: [],
+  }));
   const site = siteOf(row.files);
   const languages = site.languages.others;
   return site.pages.map((entry, i) => {
@@ -63,8 +71,9 @@ export function projectOut(deps: Deps, row: ProjectRow): z.input<typeof Project>
   return {
     id: row.id,
     type: row.type,
+    source: row.files['static.upload'] === undefined ? 'rendered' : 'static',
     name: row.name,
-    status: live === null ? 'draft' : 'published',
+    status: row.published ? 'published' : 'draft',
     version: row.draft_version,
     styles: { tokens: styles.tokens, css: styles.css, fonts: styles.fonts },
     components: componentsOf(row.files),

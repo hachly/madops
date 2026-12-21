@@ -78,7 +78,7 @@ import { PersonName, PersonPicker } from '../../shared/people.tsx';
 import { useOpenAssistant } from '../../shell/assistant-panel.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { type WorkflowsSearch } from '../search.ts';
-import { STATUS_TONE } from './editor-page.tsx';
+import { STATUS_TONE } from './types.ts';
 import { kindWords } from './steps.ts';
 import { CopyToDialog, ImportDialog, MoveDialog, NameDialog, type Recipe, TemplateLibrary } from './list-dialogs.tsx';
 import { CursorPager, DateRange, dayEnd, dayStart, ListTabs, ReviewTable, StatsStrip, useCursorPages } from './list-parts.tsx';
@@ -219,7 +219,8 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
 
   const create = async (name: string, recipe: Recipe | null) => {
     try {
-      const { data } = await api.change('workflows.create', { name, type: recipe?.type ?? 'marketing', ...(recipe ? { from: recipe.definition } : {}), ...(folderId && !trash ? { folderId } : {}) });
+      const from = recipe ? { ...recipe.definition, steps: recipe.definition.steps.map((s) => (s.kind === 'task' && s.assignee === 'owner' && !s.otherwise ? { ...s, otherwise: api.session.userId } : s)) } : null;
+      const { data } = await api.change('workflows.create', { name, type: recipe?.type ?? 'marketing', ...(from ? { from } : {}), ...(folderId && !trash ? { folderId } : {}) });
       refresh();
       void navigate(editorLink(data.id));
       return null;
@@ -733,7 +734,6 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
       <div className="flex flex-col md:mx-2 md:mb-6">
         {review ? (
           <div className="flex flex-col gap-3 p-4">
-            <p className="text-body text-text-muted">{t('automation.list.review.description')}</p>
             {problems.error ? <Notice tone="danger" title={t('automation.list.review.readError')} description={problems.error.message} /> : null}
             <ReviewTable subAccountId={subAccountId} problems={problems.data?.problems ?? []} loading={problems.loading} nameOf={(id) => allWorkflows.find((w) => w.id === id)?.name ?? null} />
           </div>
@@ -953,12 +953,11 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
                       }
                     />
                   ) : current ? (
-                    <EmptyState icon={FolderIcon} title={t('automation.list.folderEmpty')} description={t('automation.list.folderEmptyDescription')} />
+                    <EmptyState icon={FolderIcon} title={t('automation.list.folderEmpty')} />
                   ) : (
                     <EmptyState
                       icon={WorkflowIcon}
                       title={t('automation.list.empty')}
-                      description={t('automation.list.emptyDescription')}
                       action={
                         <Button variant="primary" onClick={() => setCreating('template')}>
                           {t('automation.list.fromTemplate')}
@@ -997,7 +996,6 @@ function WorkflowsList({ subAccountId }: { subAccountId: string }) {
       <NameDialog
         open={creatingFolder}
         title={t('automation.list.createFolder')}
-        description={t('automation.list.folderHint')}
         label={t('automation.list.folderName')}
         initial=""
         submit={t('automation.list.createSubmit')}

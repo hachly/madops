@@ -59,7 +59,7 @@ export function DropDialog({ contactId, open, onClose }: { contactId: string; op
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={t('messaging.drop.title')} description={t('messaging.drop.description')} closeLabel={t('shell.close')} className="max-w-lg">
+      <DialogContent title={t('messaging.drop.title')} closeLabel={t('shell.close')} className="max-w-lg">
         <div className="flex flex-col gap-3" data-testid="drop-dialog">
           {callControl ? <p className="text-small text-text-secondary">{t(callers.some((n) => n.voiceMode !== 'telnyx-call-control') ? 'messaging.drop.callControl' : 'messaging.drop.telnyxOnly')}</p> : null}
           {recordings.data && list.length === 0 && !callControl ? <Notice tone="info" title={t('messaging.drop.none')} description={t('messaging.drop.noneHint')} /> : null}

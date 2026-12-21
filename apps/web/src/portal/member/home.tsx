@@ -17,7 +17,7 @@ export function MemberHomeScreen() {
       <MemberRead query={home} empty={() => false} icon={House} emptyTitle="">
         {(h) => (
           <>
-            <MemberTitle title={h.member.name ? t('portal.m.hello', { name: h.member.name.split(' ')[0] ?? '' }) : t('member.home')} description={h.portal.name} />
+            <MemberTitle title={t('member.home')} />
             {h.homePage ? (
               <div className="pb-4">
                 <MemberPageFrame url={h.homePage.url} name={h.homePage.name} testId="member-home-page" />

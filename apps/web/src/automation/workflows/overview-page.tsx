@@ -68,7 +68,6 @@ function Overview({ subAccountId }: { subAccountId: string }) {
   const nameOf = (id: string | null) => names.data?.workflows.find((w) => w.id === id)?.name ?? t('automation.list.review.unnamed');
 
   const worst = [...(byWorkflow?.data?.rows ?? [])].sort((a, b) => (b.value ?? 0) - (a.value ?? 0)).slice(0, SHOWN);
-  const totalHints = [t('automation.overview.allTime'), t('automation.overview.allTime'), t('automation.overview.allTime')];
 
   return (
     <div className="flex flex-col gap-4 p-4 md:p-6" data-testid="workflows-overview">
@@ -81,7 +80,6 @@ function Overview({ subAccountId }: { subAccountId: string }) {
               key={metric}
               label={t(i === 0 ? 'automation.overview.total' : i === 1 ? 'automation.overview.published' : 'automation.overview.enrollments')}
               value={q?.data ? text(q.data.total, q.data.unit) : ''}
-              hint={totalHints[i] ?? ''}
               loading={!q?.data && !q?.error}
             />
           );

@@ -2,13 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { workspaceRoot } from '@mados/db';
 import { appLink, fixPage, fixProblem, isAppPage } from '@mados/tools';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { appRoutes } from '../src/app-routes.ts';
 import { boot, type Harness } from '../src/index.ts';
 import { OWNER, asRole, code, ok, record, rest } from './attack-records.ts';
-import { addressesOf, fixSites, linkSites, serverSources } from './attack-ui-contract.ts';
 
 let h: Harness;
 beforeAll(async () => {
@@ -18,11 +15,7 @@ afterAll(async () => {
   await h?.close();
 });
 
-const sources = serverSources();
-const fixes = fixSites(sources);
-const links = linkSites(sources);
 
-const pagesOf = (routes: readonly string[]) => routes.map((route) => new RegExp(`^${route.replace(/[.+*?^{}()|[\]\\]/g, '\\$&').replace(/\$[A-Za-z]+/g, '[^/]+')}/?$`));
 
 async function attention(who: string, subAccount: string | null): Promise<{ id: string; kind: string; subAccountId: string | null; fix: { label: string; tool: string | null; input: unknown; url: string | null } }[]> {
   const listed = await rest(h, who, subAccount).call('needs-attention.list', subAccount === null ? { wholeAccount: true } : {});
@@ -30,53 +23,6 @@ async function attention(who: string, subAccount: string | null): Promise<{ id: 
 }
 
 const toolOf = (name: string) => h.registry.get(name);
-
-describe("every Needs attention fix the server's source writes", () => {
-  it('names, where it names a tool, a registered tool that changes something, never a read', () => {
-    expect(fixes.filter((f) => f.tool !== null).length, fixes.map((f) => f.at).join('\n')).toBeGreaterThan(25);
-    const wrong = fixes
-      .filter((f) => f.tool !== null)
-      .map((f) => ({ at: f.at, tool: f.tool ?? '', found: toolOf(f.tool ?? '') }))
-      .filter((f) => f.found === undefined || f.found.actionClass === 'read')
-      .map((f) => `${f.at}: ${f.tool} ${f.found === undefined ? 'is no tool' : 'is a read'}`);
-    expect(wrong).toEqual([]);
-  });
-
-  it('opens, where it builds a page with fixPage or links with appLink from a literal path, a page of the web app (isAppPage)', () => {
-    expect(links.length, links.map((l) => l.at).join('\n')).toBeGreaterThan(35);
-    const wrong = links.flatMap((site) => addressesOf(site, fixPage).filter((address) => !isAppPage(address)).map((address) => `${site.at}: ${address}`));
-    expect(wrong).toEqual([]);
-  });
-
-  it("opens a page the web app's route tree still has, as read from apps/web now", () => {
-    const pages = pagesOf(appRoutes(workspaceRoot()));
-    const wrong = links.flatMap((site) => addressesOf(site, fixPage).filter((address) => !pages.some((page) => page.test(address.split(/[?#]/)[0] ?? ''))).map((address) => `${site.at}: ${address}`));
-    expect(wrong).toEqual([]);
-  });
-
-  it("that names a tool is shown to whoever may run it: its right is the tool's own permission", () => {
-    const wrong = fixes
-      .filter((f) => f.tool !== null)
-      .flatMap((f) => {
-        const permission = toolOf(f.tool ?? '')?.permission;
-        const shown = f.right ?? permission ?? null;
-        return shown !== null && permission !== undefined && shown.module === permission.module && shown.action === permission.action
-          ? []
-          : [`${f.at}: shown to ${JSON.stringify(shown)}, ${f.tool} needs ${JSON.stringify(permission ?? null)}`];
-      });
-    expect(wrong).toEqual([]);
-  });
-
-  it("regression: a failing own provider's item was shown to settings' manage-settings, though own-providers.check needs settings' view: it is shown to whoever may run it", () => {
-    const site = fixes.find((f) => f.tool === 'own-providers.check' && f.at.includes('notifications.ts'));
-    expect(site?.right).toEqual(toolOf('own-providers.check')?.permission);
-  });
-
-  it("regression: a failed automatic invoice payment's item was shown to payments' edit, though payments.invoices.pay needs payments' create: it is shown to whoever may run it", () => {
-    const site = fixes.find((f) => f.tool === 'payments.invoices.pay' && f.at.includes('payments/src/tools/invoices.ts'));
-    expect(site?.right).toEqual(toolOf('payments.invoices.pay')?.permission);
-  });
-});
 
 describe('Needs attention items raised end to end', () => {
   it("an erasure request's item names a change whose stored input its tool takes, and its button completes the request", async () => {

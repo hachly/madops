@@ -17,7 +17,8 @@ interface World {
   users: { id: string; name: string; accountId: string; reaches: string[] }[];
 }
 
-export const devSignInAvailable = import.meta.env.DEV;
+export const localDemo = import.meta.env.MODE === 'demo' && window.location.hostname === '127.0.0.1';
+export const devSignInAvailable = import.meta.env.DEV || localDemo;
 
 export async function devUsers(): Promise<DevUser[]> {
   const response = await fetch(`${BASE}/world`);

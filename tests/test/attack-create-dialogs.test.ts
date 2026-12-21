@@ -21,7 +21,7 @@ afterAll(async () => {
 let made: MadeWebinar | null = null;
 
 describe('the create dialogs, light and dark, desktop and phone', () => {
-  it('Sites › New opens on Create manually or Create with AI with the own-assistant line; manually every type from the whole list and the list\'s type as one row with Change from Funnels, Websites and Webinars; with AI the Studio on the list\'s type, a webinar its session then the editor', async () => {
+  it('Sites › New opens on Create manually or Create with AI with the own-assistant line; manually every type from the whole list and the list\'s type as one row with Change from Funnels, Websites and Webinars; with AI the description dialog on the list\'s type, a webinar its session then the editor', async () => {
     made = await sitesNewOffersBothWays({ h, browser }, LOOKS);
   }, 20 * 60_000);
 

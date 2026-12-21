@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHash, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import * as z from 'zod';
-import type { ToolContext } from './define-tool.ts';
 import { ToolError } from './errors.ts';
 
 export const TurnstilePrompt = z.object({ siteKey: z.string(), action: z.enum(['signup', 'form_submit']), cData: z.string() });
@@ -37,21 +36,4 @@ export function createTurnstile(keys: { siteKey: string; secretKey: string }, fe
       throw new ToolError({ code: 'internal', message: 'The visitor check is unavailable. Try again in a moment.' });
     },
   };
-}
-
-export function visitorPrompt(service: Turnstile, context: ToolContext, action: Prompt['action']): Prompt {
-  const { accountId, subAccountId, principal } = context.tenant;
-  const cData = createHash('sha256').update(JSON.stringify([accountId, subAccountId, principal.id, action])).digest('hex');
-  return { siteKey: service.siteKey, action, cData };
-}
-
-export async function requireTurnstile(service: Turnstile | undefined, context: ToolContext, action: Prompt['action']): Promise<void> {
-  if (!service) return;
-  const page = context.visitorPage;
-  const token = page?.response;
-  if (page && token && token.length <= 2048) {
-    const prompt = visitorPrompt(service, context, action);
-    if (await context.outside(() => service.verify(token, page.hostname, prompt), { again: 'checks-first', limitSeconds: 12 })) return;
-  }
-  throw new ToolError({ code: 'invalid_input', message: 'Complete the visitor check and try again.' });
 }

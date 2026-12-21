@@ -19,7 +19,6 @@ type FolderRow = ToolOutput<'workflows.list'>['folders'][number];
 export function NameDialog({
   open,
   title,
-  description,
   label,
   initial,
   submit,
@@ -29,7 +28,6 @@ export function NameDialog({
 }: {
   open: boolean;
   title: string;
-  description?: string;
   label: string;
   initial: string;
   submit: string;
@@ -51,7 +49,7 @@ export function NameDialog({
   }
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={title} description={description} closeLabel={t('shell.close')} data-testid={testId}>
+      <DialogContent title={title} closeLabel={t('shell.close')} data-testid={testId}>
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {
@@ -209,7 +207,7 @@ export function ImportDialog({ open, onClose, onDone }: { open: boolean; onClose
   }
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('automation.list.importTitle')} description={t('automation.list.importDescription')} closeLabel={t('shell.close')} data-testid="import-dialog">
+      <DialogContent title={t('automation.list.importTitle')} closeLabel={t('shell.close')} data-testid="import-dialog">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {
@@ -281,7 +279,7 @@ export function CopyToDialog({ workflow, onClose, onCopied }: { workflow: { id: 
   };
   return (
     <Dialog open={workflow !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('automation.list.copyToTitle', { name: workflow?.name ?? '' })} description={t('automation.list.copyToDescription')} closeLabel={t('shell.close')} data-testid="copy-to-dialog">
+      <DialogContent title={t('automation.list.copyToTitle', { name: workflow?.name ?? '' })} closeLabel={t('shell.close')} data-testid="copy-to-dialog">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {

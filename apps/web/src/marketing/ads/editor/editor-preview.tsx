@@ -37,7 +37,6 @@ export function AdPreview({ creativeFor, placements, pageName, compact = false }
       </div>
       {placements.length > 1 ? <Segmented value={current} options={placements.map((p) => ({ value: p, label: word('ads.editor.placement', p) }))} onChange={setTab} label={t('ads.editor.previewPlacement')} testId="ads-editor-preview-tab" /> : null}
       {tall(current) ? <TallMock creative={creative} pageName={pageName} /> : <FeedMock creative={creative} pageName={pageName} compact={compact} />}
-      <p className="text-small text-text-muted">{t('ads.editor.previewNote')}</p>
     </section>
   );
 }

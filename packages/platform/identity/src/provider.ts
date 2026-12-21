@@ -44,15 +44,6 @@ export function issuedTo(claims: { readonly aud?: unknown; readonly azp?: unknow
   return true;
 }
 
-export const normalEmailDomain = (domain: string): string => domain.trim().toLowerCase().replace(/^@/, '').replace(/\.$/, '');
-
-export function inEmailDomains(email: string, domains: readonly string[]): boolean {
-  const at = email.lastIndexOf('@');
-  if (at < 1 || at === email.length - 1) return false;
-  const domain = normalEmailDomain(email.slice(at + 1));
-  return domains.some((d) => normalEmailDomain(d) === domain && domain !== '');
-}
-
 export class SignInRefusal extends Error {
   override name = 'SignInRefusal';
 }
@@ -60,8 +51,6 @@ export class SignInRefusal extends Error {
 export function issuerForHost(host: string): string {
   return `https://${host}`;
 }
-
-export const PROTECTED_RESOURCE_PATHS: readonly string[] = ['/.well-known/oauth-protected-resource', '/.well-known/oauth-protected-resource/mcp'];
 
 export function protectedResourceMetadata(host: string, resourceName?: string, tools?: string | null): Record<string, unknown> {
   const issuer = issuerForHost(host);

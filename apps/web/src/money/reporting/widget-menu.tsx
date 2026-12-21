@@ -9,7 +9,7 @@ import { Fragment, useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
-import { routeOfKind } from '../../records/kinds.ts';
+import { routeOfKind } from '../../records/routes.ts';
 import { ReadNotice, useSettingsChange } from '../../settings/access.tsx';
 import { REPORT_READS, type Dashboard, type Period, type Widget } from './types.ts';
 import { isUnsaved, useEdit, widgetOn } from './unsaved.ts';

@@ -190,6 +190,20 @@
       "when": 1797700004000,
       "tag": "0027_erased_run_lines",
       "breakpoints": false
+    },
+    {
+      "idx": 27,
+      "version": "7",
+      "when": 1797700005000,
+      "tag": "0028_madops_erased_run_lines",
+      "breakpoints": false
+    },
+    {
+      "idx": 28,
+      "version": "7",
+      "when": 1797902200000,
+      "tag": "0029_cloud_setup",
+      "breakpoints": false
     }
   ]
 }

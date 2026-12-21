@@ -85,7 +85,7 @@ function ConnectDialog({
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title={t('messaging.providers.connect')} description={t('messaging.providers.connectDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={t('messaging.providers.connect')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3">
           <FieldRow label={t('messaging.providers.provider')}>
             <Select
@@ -151,7 +151,6 @@ function ConnectDialog({
                     {domain.domain}
                   </label>
                 ))}
-                <span className="text-small text-text-secondary">{t('messaging.providers.sendingDomainsHint')}</span>
               </fieldset>
             </>
           ) : null}
@@ -175,7 +174,7 @@ function ConnectDialog({
 }
 
 export function ProvidersSection() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const { refused } = useSettingsAccess();
   const { change } = useSettingsChange();
   const list = useToolQuery('own-providers.list', {});
@@ -186,7 +185,6 @@ export function ProvidersSection() {
     <SettingsSection width="form" data-testid="settings-providers">
       <SectionHeader
         title={t('settings.section.own-providers')}
-        description={t('settings.section.own-providers.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setOpen(true)}>
             <Icon icon={Plus} size="sm" />
@@ -200,7 +198,7 @@ export function ProvidersSection() {
         <Skeleton className="h-16 w-full" />
       ) : providers.length === 0 ? (
         <SettingsCard>
-          <EmptyState icon={KeyRound} title={t('messaging.providers.none')} description={t('messaging.providers.noneDescription')} />
+          <EmptyState icon={KeyRound} title={t('messaging.providers.none')} />
         </SettingsCard>
       ) : (
         providers.map((p) => (
@@ -224,7 +222,6 @@ export function ProvidersSection() {
               <Badge tone={p.status === 'healthy' ? 'success' : p.status === 'failing' ? 'danger' : 'neutral'}>{t(`messaging.providers.status.${p.status}` as MessageKey)}</Badge>
               <span className="text-text-muted">{t('messaging.providers.lastFour', { last: p.lastFour })}</span>
               {p.numbers.length ? <Mono className="text-mono-meta">{p.numbers.map((n) => displayPhone(n)).join(', ')}</Mono> : null}
-              {p.checkedAt ? <span className="text-text-muted">{t('messaging.email.checkedAt', { time: format.dateTime(new Date(p.checkedAt)) })}</span> : null}
               {p.problem ? <span className="text-danger">{p.problem}</span> : null}
               {p.host ? <span className="basis-full text-text-secondary">{t('messaging.providers.sipHost', { address: `sip:<number>@${p.host}` })}</span> : null}
             </div>

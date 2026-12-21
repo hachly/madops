@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Checkbox, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch } from '@mados/ui';
+import { Button, Checkbox, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch } from '@mados/ui';
 import { AI_FEATURES, type AiFeature } from '@mados/shared';
 import { useState } from 'react';
 import { ReadCache, useApi, useToolQuery } from '../../api/api-context.tsx';
@@ -31,7 +31,7 @@ export function AiSettingsSection() {
     });
   return (
     <SettingsSection width="form" data-testid="settings-ai">
-      <SectionHeader title={t('settings.section.ai')} description={t('settings.section.ai.description')} />
+      <SectionHeader title={t('settings.section.ai')} />
       <ReadOnlyNotice />
       {settings.error && !settings.data ? <ReadError error={settings.error} onRetry={() => void settings.refresh()} /> : null}
       <SettingsCard title={t('ai.settings.features')}>
@@ -44,11 +44,9 @@ export function AiSettingsSection() {
               return (
                 <li key={feature} className="flex items-start gap-3 px-6 py-3" data-testid="ai-feature">
                   <Switch id={`ai-feature-${feature}`} className="mt-0.5" checked={row.on} disabled={locked} onCheckedChange={(on) => switchFeature(feature, on)} />
-                  <label htmlFor={`ai-feature-${feature}`} className="flex min-w-0 flex-1 flex-col">
-                    <span className="text-body text-text">{t(`ai.feature.${feature}` as MessageKey)}</span>
-                    <span className="text-small text-text-muted">{t(`ai.feature.${feature}.hint` as MessageKey)}</span>
+                  <label htmlFor={`ai-feature-${feature}`} className="min-w-0 flex-1 text-body text-text">
+                    {t(`ai.feature.${feature}` as MessageKey)}
                   </label>
-                  {row.setBy === 'account' ? <Badge>{t(locked ? 'ai.settings.agencyLocked' : 'ai.settings.agencySet')}</Badge> : null}
                 </li>
               );
             })}
@@ -64,7 +62,6 @@ export function AiSettingsSection() {
               <SettingsToggle
                 htmlFor="preview-only"
                 label={t('ai.settings.previewOnlyLabel')}
-                hint={assistant.data.previewOnlyNote}
                 control={
                 <Switch
                   id="preview-only"
@@ -142,7 +139,7 @@ export function OwnKeysSection() {
   };
   return (
     <SettingsSection width="form" data-testid="settings-ai-own-keys">
-      <SectionHeader title={t('settings.section.ai-own-keys')} description={t('settings.section.ai-own-keys.description')} />
+      <SectionHeader title={t('settings.section.ai-own-keys')} />
       <ReadOnlyNotice />
       {settings.error && !data ? <ReadError error={settings.error} onRetry={() => void settings.refresh()} /> : null}
       {!data ? <Skeleton className="h-row w-full" /> : null}
@@ -230,7 +227,7 @@ export function OwnKeysSection() {
                   </SelectContent>
                 </Select>
               </SettingsField>
-              <SettingsField label={t('ai.ownKey.key')} htmlFor="own-key-value" hint={t('ai.ownKey.keyHint')} error={error?.fieldMessage('apiKey') ?? null}>
+              <SettingsField label={t('ai.ownKey.key')} htmlFor="own-key-value" error={error?.fieldMessage('apiKey') ?? null}>
                 <Input id="own-key-value" type="password" autoComplete="off" className="font-mono text-mono" value={key} onChange={(e) => setKey(e.target.value)} />
               </SettingsField>
               <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-subtle p-4 sm:col-span-2">

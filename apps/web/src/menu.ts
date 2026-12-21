@@ -28,7 +28,10 @@ import {
   type LucideIcon,
 } from 'lucide-react';
 import type { ToolName, ToolOutput } from './api/tools.generated.ts';
+import { linkTools } from './api/shell-tools.ts';
 import type { MessageKey } from './i18n/translator.ts';
+
+export { moduleTools } from './api/shell-tools.ts';
 
 export const menuGroups = [
   { id: 'work', modules: ['home', 'conversations', 'calendars', 'contacts', 'companies', 'opportunities', 'tasks', 'payments'] },
@@ -36,26 +39,9 @@ export const menuGroups = [
 ] as const;
 
 export const menuLinks = [
-  { id: 'media', after: 'memberships', path: 'media', label: 'money.command.media', icon: Images, tool: 'media.files.list' },
-  { id: 'marketplace', after: 'reporting', path: 'settings/marketplace', label: 'settings.section.marketplace', icon: Store, tool: 'marketplace.apps.list' },
+  { id: 'media', after: 'memberships', path: 'media', label: 'money.command.media', icon: Images, tool: linkTools.media },
+  { id: 'marketplace', after: 'reporting', path: 'settings/marketplace', label: 'settings.section.marketplace', icon: Store, tool: linkTools.marketplace },
 ] as const satisfies readonly { id: string; after: ModuleId; path: string; label: MessageKey; icon: LucideIcon; tool: ToolName }[];
-
-export const moduleTools: Readonly<Partial<Record<ModuleId, ToolName>>> = {
-  conversations: 'conversations.list',
-  calendars: 'calendars.list',
-  tasks: 'tasks.list',
-  contacts: 'contacts.list',
-  companies: 'companies.list',
-  opportunities: 'opportunities.list',
-  marketing: 'campaigns.list',
-  sites: 'sites.projects.list',
-  memberships: 'memberships.courses.list',
-  reputation: 'reviews.list',
-  automation: 'workflows.list',
-  'ai-agents': 'live-ai-agents.list',
-  payments: 'payments.invoices.list',
-  reporting: 'dashboards.list',
-};
 
 export const brandMenuKeys: readonly { key: string; label: string; shows: ModuleId | (typeof menuLinks)[number]['id'] | null }[] = [
   { key: 'dashboard', label: 'Dashboard', shows: 'home' },
@@ -142,8 +128,7 @@ export function isModuleId(value: string): value is ModuleId {
 export const moduleText = (module: ModuleId) =>
   ({
     name: `module.${module}`,
-    description: `module.${module}.description`,
     keywords: `module.${module}.keywords`,
-  }) as { name: MessageKey; description: MessageKey; keywords: MessageKey };
+  }) as { name: MessageKey; keywords: MessageKey };
 
 export const PREVIEW_SUB_ACCOUNT: string | null = import.meta.env.DEV || import.meta.env.MODE === 'test' ? 'preview' : null;

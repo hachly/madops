@@ -41,9 +41,9 @@ describe.each(['light', 'dark'] as const)('the Workflows screens, %s', (theme) =
   it('the publish switch says Paused, Unpublished or Draft at its off side and is named for what switching does; live it is as before', () =>
     check("the publish switch says Paused, Unpublished or Draft at its off side and is named for what switching does; live it is as before", theme), T);
 
-  it('the run sheet sits on the denser glass with no colour boost, solid when less transparency is asked for', () =>
-    check('the run sheet sits on the denser glass with no colour boost, solid when less transparency is asked for', theme), T);
-  it('the versions sheet sits on the denser glass too', () => check('the versions sheet sits on the denser glass too', theme), T);
+  it('the run sheet is opaque without a backdrop filter, including with reduced transparency', () =>
+    check('the run sheet is opaque without a backdrop filter, including with reduced transparency', theme), T);
+  it('the versions sheet is opaque without a backdrop filter', () => check('the versions sheet is opaque without a backdrop filter', theme), T);
   it("the run sheet's first line names the trigger as the canvas does", () => check("the run sheet's first line names the trigger as the canvas does", theme), T);
 
   it('a Scheduler added with nothing set names Repeat, At and Smart list once each in plain words, and its filters say everyone on the smart list enters', () =>

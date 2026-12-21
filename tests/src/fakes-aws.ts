@@ -18,6 +18,8 @@ export const SES_HOOK_BASE = 'https://hooks.mados.test';
 const SNS_HOST = `sns.${AWS_REGION}.amazonaws.com`;
 const STS_HOST = `sts.${AWS_REGION}.amazonaws.com`;
 const SES_HOST = `email.${AWS_REGION}.amazonaws.com`;
+export const INBOUND_BUCKET = 'mados-ses-inbound-test';
+const S3_HOST = `${INBOUND_BUCKET}.s3.${AWS_REGION}.amazonaws.com`;
 const CERT_FILE = 'SimpleNotificationService-0123456789abcdef0123456789abcdef.pem';
 const GLOBAL_CERT_FILE = 'SimpleNotificationService-fedcba9876543210fedcba9876543210.pem';
 
@@ -49,7 +51,7 @@ export interface SnsAnswer {
 }
 
 export interface FakeAws {
-  readonly settings: SesSettings;
+  readonly settings: SesSettings & { readonly inboundBucket: string };
   readonly hookBase: string;
   readonly transport: AwsTransport;
   readonly calls: FakeAwsCall[];
@@ -69,7 +71,14 @@ export interface FakeAws {
   };
   readonly notices: { connection: string; payload: string; status: number; answer: string }[];
   readonly refused: string[];
+  readonly s3: InboundStore;
   bindEndpoint(post: EndpointPost): void;
+}
+
+export interface InboundStore {
+  readonly bucket: string;
+  put(key: string, raw: Buffer): void;
+  has(key: string): boolean;
 }
 
 export function sesEvent(
@@ -88,7 +97,10 @@ export function sesEvent(
   });
 }
 
-export function sesReceived(mail: { from: string; recipients: readonly string[]; to?: readonly string[]; subject: string; text: string; spam?: boolean; headers?: Readonly<Record<string, string>> }): string {
+export function sesReceived(
+  mail: { from: string; recipients: readonly string[]; to?: readonly string[]; subject: string; text: string; spam?: boolean; headers?: Readonly<Record<string, string>>; raw?: Buffer },
+  stored?: InboundStore,
+): string {
   const at = new Date().toISOString();
   const to = mail.to ?? mail.recipients;
   const raw = [
@@ -106,9 +118,13 @@ export function sesReceived(mail: { from: string; recipients: readonly string[];
     '',
   ].join('\r\n');
   const pass = { status: 'PASS' };
+  const bytes = mail.raw ?? Buffer.from(raw, 'utf8');
+  const messageId = randomUUID().replace(/-/g, '');
+  const key = `inbound/${messageId}`;
+  stored?.put(key, bytes);
   return JSON.stringify({
     notificationType: 'Received',
-    mail: { timestamp: at, source: mail.from, messageId: randomUUID().replace(/-/g, ''), destination: [...mail.recipients], headersTruncated: false, commonHeaders: { from: [mail.from], to: [...to], subject: mail.subject } },
+    mail: { timestamp: at, source: mail.from, messageId, destination: [...mail.recipients], headersTruncated: false, commonHeaders: { from: [mail.from], to: [...to], subject: mail.subject } },
     receipt: {
       timestamp: at,
       processingTimeMillis: 12,
@@ -118,9 +134,11 @@ export function sesReceived(mail: { from: string; recipients: readonly string[];
       spfVerdict: pass,
       dkimVerdict: pass,
       dmarcVerdict: pass,
-      action: { type: 'SNS', topicArn: `arn:aws:sns:${AWS_REGION}:${AWS_ACCOUNT}:${SES_PREFIX}-ses-inbound`, encoding: 'BASE64' },
+      action: stored
+        ? { type: 'S3', topicArn: `arn:aws:sns:${AWS_REGION}:${AWS_ACCOUNT}:${SES_PREFIX}-ses-inbound`, bucketName: stored.bucket, objectKey: key }
+        : { type: 'SNS', topicArn: `arn:aws:sns:${AWS_REGION}:${AWS_ACCOUNT}:${SES_PREFIX}-ses-inbound`, encoding: 'BASE64' },
     },
-    content: Buffer.from(raw, 'utf8').toString('base64'),
+    ...(stored ? {} : { content: bytes.toString('base64') }),
   });
 }
 
@@ -227,6 +245,15 @@ export function createFakeAws(now: () => number = Date.now): FakeAws {
     return answer(200, '<Response/>');
   }
 
+  const objects = new Map<string, Buffer>();
+  const s3: InboundStore = { bucket: INBOUND_BUCKET, put: (key, raw) => objects.set(key, raw), has: (key) => objects.has(key) };
+  function object(call: AwsCall): AwsOutcome {
+    const found = call.method === 'GET' ? objects.get(call.path.slice(1)) : undefined;
+    if (!call.headers['x-amz-content-sha256']) return answer(400, '<Error><Code>InvalidRequest</Code><Message>Missing x-amz-content-sha256</Message></Error>');
+    if (!found) return answer(404, '<Error><Code>NoSuchKey</Code><Message>The specified key does not exist.</Message></Error>');
+    return { kind: 'answered', answer: { status: 200, headers: { 'content-type': 'application/octet-stream' }, body: found.toString('latin1'), bodyBase64: found.toString('base64') } as AwsOutcome extends { answer: infer A } ? A : never };
+  }
+
   const transport: AwsTransport = async (call) => {
     const body = call.body.toString('utf8');
     const action = call.path === '/' ? new URLSearchParams(body).get('Action') : null;
@@ -236,6 +263,7 @@ export function createFakeAws(now: () => number = Date.now): FakeAws {
     if (call.host === STS_HOST) return answer(200, `<GetCallerIdentityResponse><GetCallerIdentityResult><Account>${AWS_ACCOUNT}</Account></GetCallerIdentityResult></GetCallerIdentityResponse>`);
     if (call.host === SNS_HOST) return sns(call, action);
     if (call.host === SES_HOST) return ses(call, body);
+    if (call.host === S3_HOST) return object(call);
     return answer(404, 'Not Found');
   };
 
@@ -275,6 +303,7 @@ export function createFakeAws(now: () => number = Date.now): FakeAws {
       prefix: SES_PREFIX,
       dkimPrivateKey: 'MIIBharnesskey',
       receiving: true,
+      inboundBucket: INBOUND_BUCKET,
     },
     hookBase: SES_HOOK_BASE,
     transport,
@@ -311,6 +340,7 @@ export function createFakeAws(now: () => number = Date.now): FakeAws {
     },
     notices,
     refused,
+    s3,
     bindEndpoint(next) {
       endpoint = next;
     },

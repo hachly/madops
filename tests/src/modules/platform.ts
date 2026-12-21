@@ -4,24 +4,21 @@
 
 import { randomUUID } from 'node:crypto';
 import { sipKeys } from '@mados/ai';
-import { brandAppHost, brandSender, brandSystemEmails } from '@mados/brands';
-import { EXAMPLE_SOURCE_KEY, createGrantSeams, createImportSource, createPlatform, createSendLimitSource } from '@mados/platform-module';
+import { WEBHOOK_CHANNEL } from '@mados/engine';
+import { type PlatformOptions, webhookProvider, EXAMPLE_SOURCE_KEY, createGrantSeams, createImportSource, createSendLimitSource, type RelayLinkState } from '@mados/platform-module';
 import { actingUserOf } from '@mados/shared';
-import { signClaims } from '@mados/tools';
-import { searchIndexFromEnv } from '@mados/search';
 import { createAppSeams } from '../apps.ts';
 import { SOCIAL, signIn } from '../sign-in.ts';
 import { virtualAuthenticator } from '../passkeys.ts';
 import { fakeIdp } from '../fakes-idp.ts';
 import { textingNumber } from '../texting-number.ts';
 import { defineHarnessModule } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 import type { FakeProviders } from '../fakes.ts';
 import { harnessRelayLink } from '../relay-link.ts';
-import { fakeProvider, openOwnBusiness } from '@mados/payments';
-import { relayStripeOf } from './payments.ts';
-import { relaySignIn } from '@mados/relay';
+import { type RelayStanding } from '@mados/relay';
 import { NEUTRAL_DOMAIN } from './brands.ts';
-import { signupHosts } from '../seed.ts';
+import { bridged, bridgeMethods, type BridgeHandler } from '../rust-server.ts';
 
 export const SCRIPTS_DOMAIN = 'scripts.harness.example';
 
@@ -39,7 +36,7 @@ async function relayCode(fakes: FakeProviders, call: (tool: string, input: unkno
 export default defineHarnessModule({
   name: 'platform',
   after: ['records'],
-  compose({ pools, db, fakes, now, onError, catalog, linkKey, harness, runtime, options }) {
+  compose({ pools, fakes, now, onError, catalog, harness, options, rust }) {
     let imported = 0;
     const appSecrets = new Map<string, string>();
     let factorTurn: Promise<unknown> = Promise.resolve();
@@ -56,98 +53,112 @@ export default defineHarnessModule({
     fakes.importSources.addBusiness('hubspot', { id: 'example-account', name: 'Example account' }, { token: EXAMPLE_SOURCE_KEY });
     fakeIdp({ fakes, clock: { now } }, 'accounts.google.com', { 'code-from-google': { clientId: SOCIAL.google.clientId, claims: { sub: 'example-google-person', email: 'sam@example.com', email_verified: true } } });
     const relayLink = harnessRelayLink({ pools, fakes, options, onError, now });
-    const platform = createPlatform({
-      signupHosts: signupHosts(options.empty),
-      installHost: signupHosts(options.empty)[0] ?? null,
-      parkedModules: (process.env['MADOS_PARKED_MODULES'] ?? '').split(',').map((m) => m.trim().toLowerCase()).filter((m) => m !== ''),
-      signupNotify: process.env['MADOS_SIGNUP_NOTIFY_EMAIL']?.trim() || null,
-      workspaceAppHost: brandAppHost({ migrator: pools.migrator, liveOnly: true }),
-      pools,
-      relay: relayLink,
-      relaySignIn: () => relaySignIn(fakes.relay.connector),
-      relayOwnPayments: (o) => openOwnBusiness(options.relay?.payments ? relayStripeOf(fakes) : fakeProvider(fakes.payments), o),
-      db,
-      now,
-      sendEmail: (email) => fakes.email.send(email),
-      sender: brandSender({ migrator: pools.migrator, neutralDomain: NEUTRAL_DOMAIN }),
-      systemEmails: brandSystemEmails({ migrator: pools.migrator }),
-      fallbackDomain: NEUTRAL_DOMAIN,
-      fetch: (url, init) => fakes.hooks.fetch(url, init),
-      importSources: fakes.importSources.sources,
-      ownProviders: {
-        verify(kind, provider, keys) {
-          if (kind === 'email') {
-            const name = provider === 'amazon-ses' ? 'ses' : provider === 'mailgun' || provider === 'sendgrid' ? provider : null;
-            const example = provider === 'mailgun' && keys['apiKey'] === 'key-0123456789abcdef';
-            const ok = example || (name !== null && fakes.ownEmail.accepts(name, keys));
-            return Promise.resolve(ok ? { ok: true as const, numbers: [] } : { ok: false as const, reason: 'the keys are not valid, or the account fails its check.' });
-          }
-          const sip = provider === 'sip' ? sipKeys(keys) : null;
-          if (sip !== null && !sip.ok) return Promise.resolve(sip);
-          const own = fakes.carrier.ownAccounts.find((a) => a.provider === provider && Object.entries(a.keys).every(([k, v]) => keys[k] === v));
-          if (!own) return Promise.resolve({ ok: false as const, reason: 'the keys are not valid.' });
-          if (own.suspended) return Promise.resolve({ ok: false as const, reason: 'the account is suspended.' });
-          const lines = sip === null ? {} : { lines: own.numbers.map((number) => ({ number, abilities: ['voice' as const] })), host: 'sip.rooms.fake' };
-          return Promise.resolve({ ok: true as const, numbers: [...own.numbers], events: { ...own.events }, ...lines });
-        },
+    const ownProviders: NonNullable<PlatformOptions['ownProviders']> = options.providers?.own ?? {
+      verify(kind, provider, keys) {
+        if (kind === 'email') {
+          const name = provider === 'amazon-ses' ? 'ses' : provider === 'mailgun' || provider === 'sendgrid' ? provider : null;
+          const example = provider === 'mailgun' && keys['apiKey'] === 'key-0123456789abcdef';
+          const ok = example || (name !== null && fakes.ownEmail.accepts(name, keys));
+          return Promise.resolve(ok ? { ok: true as const, numbers: [] } : { ok: false as const, reason: 'the keys are not valid, or the account fails its check.' });
+        }
+        const sip = provider === 'sip' ? sipKeys(keys) : null;
+        if (sip !== null && !sip.ok) return Promise.resolve(sip);
+        const own = fakes.carrier.ownAccounts.find((a) => a.provider === provider && Object.entries(a.keys).every(([k, v]) => keys[k] === v));
+        if (!own) return Promise.resolve({ ok: false as const, reason: 'the keys are not valid.' });
+        if (own.suspended) return Promise.resolve({ ok: false as const, reason: 'the account is suspended.' });
+        const lines = sip === null ? {} : { lines: own.numbers.map((number) => ({ number, abilities: ['voice' as const] })), host: 'sip.rooms.fake' };
+        return Promise.resolve({ ok: true as const, numbers: [...own.numbers], events: { ...own.events }, ...lines });
       },
-      passwords: {
-        checkPassword: (host, email, password) => signIn(harness()).checkPassword(host, email, password),
-        addAuthenticator: (host, email) => signIn(harness()).addAuthenticator(host, email),
-        addRecoveryCodes: (host, email) => signIn(harness()).addRecoveryCodes(host, email),
-        checkSecondFactor: (host, email, code) => signIn(harness()).checkSecondFactor(host, email, code),
-        removeAuthenticator: (host, email) => signIn(harness()).removeAuthenticator(host, email),
-        removeRecoveryCodes: (host, email) => signIn(harness()).removeRecoveryCodes(host, email),
-        removePasskeys: (host, email, which) => signIn(harness()).removePasskeys(host, email, which),
-        addIdentityProvider: (host, provider) => signIn(harness()).addIdentityProvider(host, provider),
-        signInExternally: (host, provider, code) => signIn(harness()).signInExternally(host, provider, code),
-        linkExternal: (host, email, provider, code) => signIn(harness()).linkExternal(host, email, provider, code),
-        startExternal: (_host, provider, urls) => Promise.resolve({ url: `${urls.success}${urls.success.includes('?') ? '&' : '?'}id=code-from-${provider}&token=stand-in` }),
-        identifyExternally: (host, provider, code) => signIn(harness()).identifyExternally(host, provider, code.replace(/:stand-in$/, '')),
-        addPasskey: (host, email, registration) => signIn(harness()).addPasskey(host, email, registration),
-        checkPasskey: (host, email, assertion) => signIn(harness()).checkPasskey(host, email, assertion),
-        startPasskey: (host, email) => signIn(harness()).startPasskey(host, email),
-        startPasskeyCheck: (host, email) => signIn(harness()).startPasskeyCheck(host, email),
-        socialProviders: (host) => signIn(harness()).socialProviders(host),
-        refuse: (host) => signIn(harness()).refuse(host),
-        authRequest: (host, id) => signIn(harness()).authRequest(host, id),
-        finishSignIn: (host, id, email) => signIn(harness()).finishSignIn(host, id, email),
-        finishSignInVouched: (host, id, email) => signIn(harness()).finishSignInVouched(host, id, email),
-        async addPerson(host, email, password) {
-          const { rows } = await pools.migrator.query<{ account_id: string }>('SELECT account_id FROM identity.hosts WHERE host = $1 AND removed_at IS NULL', [host]);
-          const accountId = rows[0]?.account_id;
-          if (accountId === undefined) throw new Error(`the sign-in service serves no host ${host}`);
-          signIn(harness()).setPasswordFor(accountId, email, password);
-          return { subject: `person-${randomUUID()}` };
-        },
-        async endSessions() {
-          return Promise.resolve();
-        },
-        setActive: (host, email, active) => signIn(harness()).setActive(host, email, active),
-        setName: (host, email, name) => signIn(harness()).setName(host, email, name),
-        addPersonOf(accountId, email, password) {
-          signIn(harness()).setPasswordFor(accountId, email, password);
-          return Promise.resolve({ subject: `person-${randomUUID()}` });
-        },
+    };
+    const passwords: NonNullable<PlatformOptions['passwords']> = {
+      checkPassword: (host, email, password) => signIn(harness()).checkPassword(host, email, password),
+      addAuthenticator: (host, email) => signIn(harness()).addAuthenticator(host, email),
+      addRecoveryCodes: (host, email) => signIn(harness()).addRecoveryCodes(host, email),
+      checkSecondFactor: (host, email, code) => signIn(harness()).checkSecondFactor(host, email, code),
+      removeAuthenticator: (host, email) => signIn(harness()).removeAuthenticator(host, email),
+      removeRecoveryCodes: (host, email) => signIn(harness()).removeRecoveryCodes(host, email),
+      removePasskeys: (host, email, which) => signIn(harness()).removePasskeys(host, email, which),
+      addIdentityProvider: (host, provider) => signIn(harness()).addIdentityProvider(host, provider),
+      signInExternally: (host, provider, code) => signIn(harness()).signInExternally(host, provider, code),
+      linkExternal: (host, email, provider, code) => signIn(harness()).linkExternal(host, email, provider, code),
+      startExternal: (_host, provider, urls) => Promise.resolve({ url: `${urls.success}${urls.success.includes('?') ? '&' : '?'}id=code-from-${provider}&token=stand-in` }),
+      identifyExternally: (host, provider, code) => signIn(harness()).identifyExternally(host, provider, code.replace(/:stand-in$/, '')),
+      addPasskey: (host, email, registration) => signIn(harness()).addPasskey(host, email, registration),
+      checkPasskey: (host, email, assertion) => signIn(harness()).checkPasskey(host, email, assertion),
+      startPasskey: (host, email) => signIn(harness()).startPasskey(host, email),
+      startPasskeyCheck: (host, email) => signIn(harness()).startPasskeyCheck(host, email),
+      socialProviders: (host) => signIn(harness()).socialProviders(host),
+      refuse: (host) => signIn(harness()).refuse(host),
+      authRequest: (host, id) => signIn(harness()).authRequest(host, id),
+      finishSignIn: (host, id, email) => signIn(harness()).finishSignIn(host, id, email),
+      finishSignInVouched: (host, id, email) => signIn(harness()).finishSignInVouched(host, id, email),
+      async addPerson(host, email, password) {
+        const { rows } = await pools.migrator.query<{ account_id: string }>('SELECT account_id FROM identity.hosts WHERE host = $1 AND removed_at IS NULL', [host]);
+        const accountId = rows[0]?.account_id;
+        if (accountId === undefined) throw new Error(`the sign-in service serves no host ${host}`);
+        signIn(harness()).setPasswordFor(accountId, email, password);
+        return { subject: `person-${randomUUID()}` };
       },
-      appClients: {
-        put: (client) => signIn(harness()).appClients.put(client),
-        remove: (client) => signIn(harness()).appClients.remove(client),
+      async endSessions() {
+        return Promise.resolve();
       },
-      linkKey,
-      catalog,
-      pollMs: 50,
-      onError: (error) => onError('platform.notifications (worker)', error),
-      search: { index: searchIndexFromEnv(process.env, pools.migrator.options), fresh: true, idleMs: 50 },
-      live: { publisher: fakes.live.publisher, tokenSecret: fakes.live.tokenSecret, url: null, idleMs: 50 },
-      runtime,
-      scriptFrames: { domain: SCRIPTS_DOMAIN, scheme: 'http', devAncestors: ['http://127.0.0.1:*', 'http://localhost:*'] },
+      setActive: (host, email, active) => signIn(harness()).setActive(host, email, active),
+      setName: (host, email, name) => signIn(harness()).setName(host, email, name),
+      addPersonOf(accountId, email, password) {
+        signIn(harness()).setPasswordFor(accountId, email, password);
+        return Promise.resolve({ subject: `person-${randomUUID()}` });
+      },
+    };
+    const appClients: NonNullable<PlatformOptions['appClients']> = {
+      put: (client) => signIn(harness()).appClients.put(client),
+      remove: (client) => signIn(harness()).appClients.remove(client),
+    };
+    const add = (route: string, handler: BridgeHandler) => rust.bridge(route, handler);
+    bridgeMethods(add, 'fakes/passwords', passwords, Object.keys(passwords));
+    bridgeMethods(add, 'fakes/appClients', appClients, ['put', 'remove']);
+    bridgeMethods(add, 'fakes/ownProviders', ownProviders, ['verify']);
+    if (ownProviders.forget) bridgeMethods(add, 'fakes/ownProviders', ownProviders, ['forget']);
+    else add('fakes/ownProviders/forget', bridged(() => null));
+    add('fakes/platform/sendEmail', bridged((email) => fakes.email.send(email as Parameters<typeof fakes.email.send>[0])));
+    for (const [name, source] of Object.entries(fakes.importSources.sources)) bridgeMethods(add, `fakes/importSources/${name}`, source, ['connect', 'setup', 'page']);
+    add('fakes/relayLink/connector', () => Promise.resolve({ url: fakes.relay.url, key: fakes.relay.key }));
+    let shared: [RelayLinkState, RelayStanding | null] | null = null;
+    add('fakes/relayLink/state', ({ link }) => {
+      shared = link as typeof shared;
+      return Promise.resolve(null);
     });
+    relayLink.current = () => shared?.[0] ?? null;
+    relayLink.uses = (provider) => shared !== null && shared[0].providers[provider] !== false;
+    relayLink.standingNow = () => shared?.[1] ?? null;
+    relayLink.serves = (provider, seam) => relayLink.uses(provider) && relayLink.standingNow()?.seams.includes(seam) === true;
+    add('fakes/relayLink/options', () => Promise.resolve({ fixed: relayLink.options.fixed ?? null, defaultUrl: relayLink.options.defaultUrl ?? null, own: relayLink.options.own ?? {}, hookBase: relayLink.options.hookBase ?? null }));
+    add('fakes/relayLink/firstAccount', async () => ({ id: await relayLink.options.firstAccount() }));
+    add(
+      'fakes/relayLink/fetch',
+      bridged(async (asked) => {
+        const { method, url, headers, bodyBase64 } = asked as { method: string; url: string; headers: [string, string][]; bodyBase64?: string };
+        const answer = await relayLink.options.fetch(new Request(url, { method, headers, ...(bodyBase64 ? { body: Buffer.from(bodyBase64, 'base64') } : {}) }));
+        return { status: answer.status, body: await answer.text() };
+      }),
+    );
+    add('fakes/platform/fallbackDomain', bridged(() => NEUTRAL_DOMAIN));
+    add('fakes/scriptFrames/options', bridged(() => ({ domain: SCRIPTS_DOMAIN, scheme: 'http', devAncestors: ['http://127.0.0.1:*', 'http://localhost:*'] })));
+    add('fakes/live/tokenSecret', bridged(() => fakes.live.tokenSecret));
+    bridgeMethods(add, 'fakes/live/publisher', fakes.live.publisher, ['publish']);
+    add(
+      'fakes/hooks/fetch',
+      bridged(async (url, init) => {
+        const given = init as { method: string; headers: Record<string, string>; body: string; timeoutMs: number };
+        const response = await fakes.hooks.fetch(String(url), { method: given.method, headers: given.headers, body: given.body, signal: AbortSignal.timeout(given.timeoutMs) });
+        const headers: [string, string][] = [];
+        response.headers.forEach((value, key) => headers.push([key, value]));
+        return { status: response.status, statusText: response.statusText, headers, body: await response.text() };
+      }),
+    );
     const grants = createGrantSeams({ migrator: pools.migrator, catalog });
     const apps = createAppSeams({ migrator: pools.migrator, catalog, now });
     return {
-      tools: platform.tools,
-      undoTargets: platform.undoTargets,
+      tools: moduleTools('platform'),
       undoStateReaders: {
         'notifications.preferences.set': async (session) => {
           const { rows } = await pools.migrator.query<{ choices: Record<string, unknown> }>(
@@ -159,34 +170,7 @@ export default defineHarnessModule({
           return rows[0]?.choices ?? null;
         },
       },
-      sendProviders: platform.sendProviders,
-      routes: [{ path: '*', host: (host) => platform.scriptFrames.matches(host), fetch: (request) => platform.scriptFrames.fetch(request) }],
-      close: async () => {
-        await platform.appClients?.stop();
-        platform.sessionEnds?.stop();
-        await platform.worker.stop();
-        await platform.searchFeed?.stop();
-        await platform.liveFeed?.stop();
-        await platform.searchFeed?.drop();
-      },
-      drain: async () => {
-        await relayLink.refresh();
-        await platform.worker.settle();
-      },
-      settle: async () => {
-        await relayLink.refresh();
-        await platform.appClients?.settle();
-        await platform.sessionEnds?.settle();
-      },
-      advance: async (ms) => {
-        await pools.migrator.query(
-          `UPDATE platform_objects
-              SET data = jsonb_set(data, '{expiresAt}', to_jsonb(to_char(((data->>'expiresAt')::timestamptz - make_interval(secs => $1::double precision / 1000)) AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"')))
-            WHERE kind = 'invitation' AND data->>'status' = 'waiting' AND data ? 'expiresAt'`,
-          [ms],
-        );
-        await platform.sessionEnds?.settle();
-      },
+      sendProviders: { [WEBHOOK_CHANNEL]: webhookProvider((url, init) => fakes.hooks.fetch(url, init)) },
       exampleFills: {
         'auth.password-reset.complete': async ({ call, fakes: given }) => {
           const email = harness().world.user('Acme Admin').email;
@@ -209,7 +193,8 @@ export default defineHarnessModule({
             "INSERT INTO platform_objects (account_id, id, kind, data) VALUES ($1, $2, 'sign-in', jsonb_build_object('what', 'email-unconfirmed', 'userId', $3::text))",
             [user.accountId, randomUUID(), user.id],
           );
-          return { token: signClaims(linkKey, { k: 'email-confirm', u: user.id, b: brand.id, h: brand.host, x: h.clock.now() + 86_400_000 }) };
+          const claims = { u: user.id, b: brand.id, h: brand.host, x: h.clock.now() + 86_400_000 };
+          return { token: await rust.server().hook('platform', 'email-confirmation', claims) };
         },
         'auth.first-password.set': async () => {
           const user = harness().world.user('Owner of Harbor');
@@ -314,7 +299,7 @@ export default defineHarnessModule({
         'webhooks.dispatch:dispatch': async ({ call }) => {
           const made = await call('webhooks.subscriptions.create', { events: ['contact.created'], url: fakes.hooks.url(`maker ${Date.now()}`) });
           await call('contacts.create', { firstName: 'Hooked', email: `hooked-${Date.now()}-${Math.random().toString(36).slice(2, 8)}@example.com` });
-          await platform.worker.settle();
+          await rust.server().hook('platform', 'worker');
           const { rows } = await pools.migrator.query<{ id: string }>(
             `SELECT id FROM platform_objects WHERE kind = 'webhook-delivery' AND data->>'subscriptionId' = $1 ORDER BY created_at LIMIT 1`,
             [String((made['subscription'] as { id: string }).id)],

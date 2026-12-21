@@ -147,8 +147,8 @@ describe("Acme's resold product, cancelled from elsewhere", () => {
     ok(await deliver(h, pay, { type: 'account.updated', data: { requirements: [], ready: true, lossesCarriedBy: 'provider' } }), 'the Payment account ready');
     ok(await owner.call('brands.payment-account.set', { brandId, paymentAccountId: pay }), 'Harbor Digital sells through it');
     const price = { amountMicros: 49_000_000, currency: 'USD' };
-    ok(await owner.call('reselling.price.set', { productKey: 'branded-app', brandId, price, interval: 'month' }), 'Harbor reselling the branded app');
-    const bought = ok<{ id: string; checkoutId: string }>(await rest(h, OWNER, 'Acme').call('reselling.subscribe', { productKey: 'branded-app' }), 'Acme buying it');
+    ok(await owner.call('reselling.price.set', { productKey: 'reputation-ai', brandId, price, interval: 'month' }), 'Harbor reselling the branded app');
+    const bought = ok<{ id: string; checkoutId: string }>(await rest(h, OWNER, 'Acme').call('reselling.subscribe', { productKey: 'reputation-ai' }), 'Acme buying it');
     ok(await deliver(h, pay, { type: 'payment.succeeded', data: { paymentId: `pay_${randomUUID()}`, checkoutId: bought.checkoutId, ...price } }), "the provider reporting Acme's first month paid");
     await h.engine?.settle();
     const atProvider = () => [...h.fakes.payments.subscriptions.values()].filter((s) => s.reference.id === bought.checkoutId).map((s) => s.ended ?? 'runs');

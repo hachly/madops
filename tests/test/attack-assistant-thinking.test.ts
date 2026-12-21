@@ -71,7 +71,7 @@ describe("the in-app assistant's own calls", () => {
   });
 });
 
-describe('every other agent loop keeps the model its own default', () => {
+describe('thinking time for routines, text replies and workflow steps', () => {
   it("a Routine's run", async () => {
     const c = await contact();
     const made = ok<{ id: string }>(await rest(h, 'Sam').call('routines.create', { name: `Helper ${tag()}`, task: 'Read the Contact Nora.', grant: { tools: ['contacts.get'] } }), 'making a Routine');
@@ -83,7 +83,7 @@ describe('every other agent loop keeps the model its own default', () => {
     expect(calls.filter((x) => x.thinking !== null), 'no call asks to think briefly').toEqual([]);
   });
 
-  it('a Live AI agent answering a text', async () => {
+  it('an AI agent answering a text asks Neon to think briefly', async () => {
     await textingAgent(h, `Front desk ${tag()}`);
     const c = await contact();
     const m = mark();
@@ -92,7 +92,7 @@ describe('every other agent loop keeps the model its own default', () => {
     const calls = textCalls(m);
     expect(calls.length, "the agent's answer reached the model").toBeGreaterThan(0);
     expect(calls.some((x) => x.tools), 'with tools offered').toBe(true);
-    expect(calls.filter((x) => x.thinking !== null), 'no call asks to think briefly').toEqual([]);
+    expect(calls.every((x) => x.thinking === 'low'), 'each call asks to think briefly').toBe(true);
   });
 
   it("a workflow AI step's agent task", async () => {

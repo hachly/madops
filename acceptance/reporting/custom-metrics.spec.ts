@@ -125,10 +125,10 @@ export default {
     const row = page.locator(`[data-testid="custom-metric"][data-key="${metric.key}"]`);
     await row.getByTestId('custom-metric-menu').click({ timeout: 20_000 });
     await page.getByTestId('custom-metric-delete').click();
-    expect.ok((await toastSaying(page, 'say it is missing')) !== null, 'deleting the Metric on the web');
+    expect.ok((await toastSaying(page, /^Deleted /)) !== null, 'deleting the Metric on the web');
     expect.ok(!(await done(expect, rest(h, ADMIN), M.MetricList, {}, 'listing Metrics')).metrics.some((m) => m.key === metric.key), 'it is deleted');
     expect.equal(await state(), 'missing-metric', 'the widget shows the Metric missing');
-    expect.ok(await undoInToast(page, 'say it is missing'), 'undoing from the toast');
+    expect.ok(await undoInToast(page, /^Deleted /), 'undoing from the toast');
     expect.ok(await shows(row), 'the Metric is back in the list');
     const back = await poll(async () => ((await state()) === 'ok' ? 'ok' : null), 'the widget to show a figure again', 30_000).catch(() => state());
     expect.equal(back, 'ok', 'undo brings it back: the widget shows a figure');

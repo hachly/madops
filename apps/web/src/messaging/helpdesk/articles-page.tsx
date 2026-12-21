@@ -80,7 +80,6 @@ function ArticleList({ subAccountId }: { subAccountId: string }) {
         <PageHeader
           className="p-0 md:px-0"
           title={t('helpdesk.articles.title')}
-          description={t('helpdesk.articles.description')}
           actions={
             <Button variant="primary" onClick={() => open('new')} data-testid="article-new">
               <Icon icon={Plus} size="sm" />
@@ -126,7 +125,6 @@ function ArticleList({ subAccountId }: { subAccountId: string }) {
           <EmptyState
             icon={query ? SearchX : BookOpen}
             title={query ? t('helpdesk.articles.none', { q: query }) : t('helpdesk.articles.empty')}
-            description={t('helpdesk.articles.emptyDescription')}
           />
         ) : (
           <Table aria-label={t('helpdesk.articles.title')}>
@@ -273,7 +271,7 @@ function ArticleView({ subAccountId, articleId }: { subAccountId: string; articl
   if (read.error) {
     return (
       <div className="flex h-full flex-col">
-        <EmptyState icon={SearchX} title={t('helpdesk.article.notFound')} description={read.error.message} />
+        <EmptyState icon={SearchX} title={t('helpdesk.article.notFound')} description={read.error.code === 'not_found' ? undefined : read.error.message} />
       </div>
     );
   }

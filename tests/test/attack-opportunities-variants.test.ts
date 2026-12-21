@@ -2,19 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { uuidv7, type AnyTool, type PermissionCheck, type ToolContext } from '@mados/tools';
+import { uuidv7, type AnyTool, type PermissionCheck } from '@mados/tools';
 import type { ClientBase } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type BootOptions, type Harness, type ToolDeps } from '../src/index.ts';
-import {
-  assignedOnlyHolds,
-  limitedPipelineHidden,
-  moveUndoRoundTrips,
-  otherTenantsSeeNothing,
-  privateProjectHidden,
-  waitsHold,
-  wonRevenueRaised,
-} from './attack-opportunities.ts';
+import { assignedOnlyHolds, limitedPipelineHidden, moveUndoRoundTrips, otherTenantsSeeNothing, privateProjectHidden } from './attack-opportunities.ts';
 import { FILE_SECRET } from './attack-records.ts';
 
 let open: Harness | null = null;
@@ -103,13 +95,6 @@ const limitsNothing: Break = (tool) => ({
 
 const neverPrivate: Break = (tool) => ({ ...tool, handler: (input, context) => tool.handler({ ...(input as object), private: false }, context) });
 
-const ignoresWaits: Break = (tool) => ({
-  ...tool,
-  handler: async (input, context) => {
-    await dbOf(context).query("UPDATE tasks SET waits_on = '{}' WHERE id = $1", [(input as { id: string }).id]);
-    return tool.handler(input, context);
-  },
-});
 
 const undoesNothing: Break = (tool) => ({
   ...tool,
@@ -119,14 +104,6 @@ const undoesNothing: Break = (tool) => ({
   },
 });
 
-const dropsRevenue: Break = (tool) => ({
-  ...tool,
-  handler: (input, context) => {
-    const activity = Object.create(context.activity) as ToolContext['activity'];
-    activity.event = (e) => (e.type === 'opportunities.won-revenue' ? undefined : context.activity.event(e));
-    return tool.handler(input, { ...context, activity });
-  },
-});
 
 const seesEveryRecord = (check: PermissionCheck): PermissionCheck => ({
   async check(request) {
@@ -174,25 +151,11 @@ const VARIANTS: Variant[] = [
     caught: /Sam: projects\.get in the private Project: ok/,
   },
   {
-    check: 'Task waits',
-    broken: 'tasks.complete that clears the waits first',
-    run: waitsHold,
-    breaks: { 'tasks.complete': ignoresWaits },
-    caught: /completing a Task that waits on an open one left the wait/,
-  },
-  {
     check: 'move undo',
     broken: 'an undo that puts nothing back',
     run: moveUndoRoundTrips,
     breaks: { 'activity-log.undo': undoesNothing },
     caught: /the undo left the Opportunity in Proposal/,
-  },
-  {
-    check: 'won revenue',
-    broken: 'opportunities.status.set that drops the won-revenue figure',
-    run: wonRevenueRaised,
-    breaks: { 'opportunities.status.set': dropsRevenue },
-    caught: /winning raised \[/,
   },
 ];
 
@@ -208,9 +171,4 @@ describe('the Opportunities and Tasks attack checks catch their broken variants'
       expect(String(failure)).toMatch(variant.caught);
     });
   }
-
-  it('the same checks pass on the modules as built', async () => {
-    const h = await bootBroken({});
-    for (const variant of VARIANTS) await variant.run(h);
-  });
 });

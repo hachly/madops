@@ -11,7 +11,7 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useAct } from '../../money/common.tsx';
 import { useOpenAssistant } from '../../shell/assistant-panel.tsx';
-import { BackToList, StatusBadge, typeKey } from '../common.tsx';
+import { BackToList, StatusBadge } from '../common.tsx';
 import type { Project } from '../types.ts';
 import { ProjectTitle } from '../projects/rename.tsx';
 import { FORM_READS } from './common.ts';
@@ -54,6 +54,13 @@ function FormBuilder({ form, project, subAccountId }: { form: Form; project: Pro
   const unpublished = form.changed || pending !== null;
   const openAssistant = useOpenAssistant();
   const askAi = () => openAssistant?.({ about: [{ kind: form.kind, id: form.id, label: form.name }] });
+  const openFix = (fix: string) => {
+    const here = `/sites/forms/${form.id}#`;
+    if (fix.startsWith(here)) {
+      const part = fix.slice(here.length).split('/')[0];
+      go(part === 'settings' ? 'settings' : part === 'scoring' ? 'results' : 'fields');
+    } else void navigate({ href: `/s/${subAccountId}${fix}` });
+  };
   const switchOpen = (open: boolean) => void act({ tool: 'sites.forms.update', input: { id: form.id, open }, done: () => (open ? t('sites.form.opened') : t('sites.form.closed')), refresh: FORM_READS });
 
   return (
@@ -66,9 +73,8 @@ function FormBuilder({ form, project, subAccountId }: { form: Form; project: Pro
         title={<ProjectTitle project={{ id: project.id, name: form.name }} />}
         description={
           <span className="flex flex-wrap items-center gap-2">
-            <span>{t(typeKey(project.type))}</span>
             <StatusBadge status={form.status} />
-            {form.status === 'draft' || unpublished ? <Mono className="text-mono-meta">{t(form.status === 'draft' ? 'sites.versions.number' : 'sites.project.draftVersion', { version: form.version })}</Mono> : null}
+            {form.status !== 'draft' && unpublished ? <Mono className="text-mono-meta">{t('sites.project.draftVersion', { version: form.version })}</Mono> : null}
           </span>
         }
         actions={
@@ -133,7 +139,7 @@ function FormBuilder({ form, project, subAccountId }: { form: Form; project: Pro
             </div>
           ) : null}
           {view === 'settings' ? <FormSettings form={form} /> : null}
-          {view === 'checks' ? <FormChecks form={form} /> : null}
+          {view === 'checks' ? <FormChecks form={form} onFix={openFix} /> : null}
           {view === 'submissions' ? <Submissions form={form} {...(search.submission ? { open: search.submission } : {})} /> : null}
           {view === 'share' ? <FormShare form={form} /> : null}
         </main>

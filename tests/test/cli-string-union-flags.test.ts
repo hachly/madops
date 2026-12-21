@@ -3,13 +3,19 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { runCli, type CliManifest } from '@mados/cli';
-import { createConversations } from '@mados/conversations';
-import { cliManifest } from '@mados/tools';
-import { expect, it } from 'vitest';
+import { beforeAll, expect, it } from 'vitest';
+import { boot } from '../src/boot.ts';
+import { manifestOf } from '../src/drivers.ts';
 
-function unused(): never { throw new Error('Generating CLI metadata does not open a database or send a message'); }
-const conversations = createConversations({ db: { withTenant: unused, withTenantClient: unused }, files: { put: unused }, guidePrice: unused });
-const generated = cliManifest({ tools: conversations.tools.filter(({ name }) => name === 'conversations.send') });
+let generated: CliManifest;
+beforeAll(async () => {
+  const h = await boot({});
+  try {
+    generated = { commands: manifestOf(h.registry).commands.filter(({ tool }) => tool === 'conversations.send') };
+  } finally {
+    await h.close();
+  }
+}, 120_000);
 
 async function invoke(args: string[], manifest: CliManifest = generated) {
   const calls: { name: string; input: unknown }[] = [];

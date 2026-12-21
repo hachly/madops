@@ -28,7 +28,7 @@ function paint(c: CanvasRenderingContext2D, strokes: readonly Stroke[], colour: 
   }
 }
 
-export function SignaturePad({ label, hint, clearLabel, disabled, onChange }: { label: string; hint: string; clearLabel: string; disabled: boolean; onChange: (png: string | null) => void }) {
+export function SignaturePad({ label, clearLabel, disabled, onChange }: { label: string; clearLabel: string; disabled: boolean; onChange: (png: string | null) => void }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const strokes = useRef<Stroke[]>([]);
   const drawing = useRef(false);
@@ -87,8 +87,7 @@ export function SignaturePad({ label, hint, clearLabel, disabled, onChange }: { 
         onPointerUp={finish}
         onPointerCancel={finish}
       />
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-small text-text-muted">{hint}</span>
+      <div className="flex items-center justify-end gap-2">
         <Button variant="ghost" size="sm" onClick={clear} disabled={disabled}>
           {clearLabel}
         </Button>

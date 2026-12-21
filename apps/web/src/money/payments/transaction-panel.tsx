@@ -62,31 +62,30 @@ export function TransactionPanel({ transaction, onClose, onRefund }: { transacti
               {p?.dispute ? <Badge tone={p.dispute.lost ? 'danger' : p.dispute.stage === 'won' ? 'success' : 'warning'} data-testid="transaction-dispute">{t(`money.transactionPanel.dispute.${p.dispute.stage}` as MessageKey)}</Badge> : null}
             </div>
             {read.error && !p ? <Notice tone="danger" title={t('money.readError')} description={read.error.message} /> : null}
-            <DetailList title={t('money.transactionPanel.amounts')}>
-              <DetailRow label={t('money.invoice.amount')}>
-                <Mono>{money(x.amount)}</Mono>
-              </DetailRow>
-              {x.kind === 'payment' && x.tip && x.tip.amountMicros > 0 ? (
-                <DetailRow label={t('money.transactionPanel.tip')} testId="transaction-tip">
-                  <Mono>{money(x.tip)}</Mono>
-                </DetailRow>
-              ) : null}
-              {x.fee && x.fee.amountMicros > 0 ? (
-                <DetailRow label={t('money.transactionPanel.fee')} testId="transaction-fee">
-                  <Mono>{money(x.fee)}</Mono>
-                </DetailRow>
-              ) : null}
-              {x.kind === 'payment' ? (
-                <>
-                  <DetailRow label={t('money.transactionPanel.refunded')} testId="transaction-refunded">
-                    {p ? <Mono>{money(p.refunded)}</Mono> : <Skeleton className="h-4 w-16" />}
+            {x.kind === 'payment' || (x.fee && x.fee.amountMicros > 0) ? (
+              <DetailList title={t('money.transactionPanel.amounts')}>
+                {x.kind === 'payment' && x.tip && x.tip.amountMicros > 0 ? (
+                  <DetailRow label={t('money.transactionPanel.tip')} testId="transaction-tip">
+                    <Mono>{money(x.tip)}</Mono>
                   </DetailRow>
-                  <DetailRow label={t('money.transactionPanel.left')} testId="transaction-left">
-                    {left ? <Mono>{money(left)}</Mono> : <Skeleton className="h-4 w-16" />}
+                ) : null}
+                {x.fee && x.fee.amountMicros > 0 ? (
+                  <DetailRow label={t('money.transactionPanel.fee')} testId="transaction-fee">
+                    <Mono>{money(x.fee)}</Mono>
                   </DetailRow>
-                </>
-              ) : null}
-            </DetailList>
+                ) : null}
+                {x.kind === 'payment' ? (
+                  <>
+                    <DetailRow label={t('money.transactionPanel.refunded')} testId="transaction-refunded">
+                      {p ? <Mono>{money(p.refunded)}</Mono> : <Skeleton className="h-4 w-16" />}
+                    </DetailRow>
+                    <DetailRow label={t('money.transactionPanel.left')} testId="transaction-left">
+                      {left ? <Mono>{money(left)}</Mono> : <Skeleton className="h-4 w-16" />}
+                    </DetailRow>
+                  </>
+                ) : null}
+              </DetailList>
+            ) : null}
             <DetailList title={t('money.transactionPanel.details')}>
               <DetailRow label={t('money.invoice.contact')}>
                 <ContactName id={x.contactId} />
@@ -113,7 +112,6 @@ export function TransactionPanel({ transaction, onClose, onRefund }: { transacti
                   <Mono>{p.couponCode}</Mono>
                 </DetailRow>
               ) : null}
-              {p?.dispute ? <DetailRow label={t('money.transactionPanel.disputeLabel')}>{t(`money.transactionPanel.disputeAbout.${p.dispute.stage}` as MessageKey)}</DetailRow> : null}
             </DetailList>
             {x.kind === 'payment' && x.status === 'succeeded' && left && left.amountMicros > 0 ? (
               <Button variant="danger" className="self-start" onClick={() => onRefund(x.id)} data-testid="transaction-refund">
@@ -133,7 +131,8 @@ export function RefundDialog({ paymentId, method: given, onClose }: { paymentId:
   const read = useToolQuery('payments.payments.get', paymentId ? { id: paymentId } : null);
   const payment = read.data && read.data.id === paymentId ? read.data : null;
   const methods = useToolQuery('payments.transactions.list', given === undefined && payment?.contactId ? { contactId: payment.contactId, kind: 'payment', limit: 200 } : null);
-  const method = given ?? methods.data?.transactions.find((x) => x.id === paymentId)?.method ?? 'card';
+  const method = given ?? methods.data?.transactions.find((x) => x.id === paymentId)?.method;
+  const cash = method === 'cash';
   const payer = useToolQuery('contacts.get', payment?.contactId ? { id: payment.contactId } : null);
   const payerName = payer.data ? [payer.data.firstName, payer.data.lastName].filter(Boolean).join(' ') || payer.data.email || null : null;
   const act = useAct();
@@ -156,7 +155,7 @@ export function RefundDialog({ paymentId, method: given, onClose }: { paymentId:
   const tooMuch = left !== null && amount !== null && amount > left.amountMicros;
   const nothing = amount !== null && (amount <= 0 || (asked?.part ?? 0) <= 0);
   const backWords = (r: { back: number; fee: number }, currency: string, plain: MessageKey, withFee: MessageKey) =>
-    r.fee > 0 ? t(withFee, { amount: money({ amountMicros: r.back, currency }), fee: money({ amountMicros: r.fee, currency }) }) : t(plain, { amount: money({ amountMicros: r.back, currency }) });
+    !cash && r.fee > 0 ? t(withFee, { amount: money({ amountMicros: r.back, currency }), fee: money({ amountMicros: r.fee, currency }) }) : t(plain, { amount: money({ amountMicros: r.back, currency }) });
   const refund = async () => {
     if (!payment || !left || !asked) return;
     setBusy(true);
@@ -164,7 +163,7 @@ export function RefundDialog({ paymentId, method: given, onClose }: { paymentId:
       tool: 'payments.refunds.create',
       input: { paymentId: payment.id, ...(asked.all ? {} : { amount: { amountMicros: asked.part, currency: left.currency } }), ...(reason.trim() ? { reason: reason.trim() } : {}) },
       intent,
-      done: () => t('money.refund.done'),
+      done: () => t(cash ? 'money.refund.cashDone' : 'money.refund.done'),
       refresh: [...PAYMENT_READS, 'payments.payments.get'],
       undoable: false,
       onError: (caught) => {
@@ -175,7 +174,7 @@ export function RefundDialog({ paymentId, method: given, onClose }: { paymentId:
     setBusy(false);
     if (done) onClose();
   };
-  const methodWord = t(`money.method.${method}` as MessageKey).toLowerCase();
+  const methodWord = method ? t(`money.method.${method}` as MessageKey).toLowerCase() : '';
   return (
     <Dialog open={paymentId !== null} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent title={t('money.refund.title')} description={most && left ? backWords(most, left.currency, 'money.refund.description', 'money.refund.descriptionFee') : ''} closeLabel={t('shell.close')} data-testid="refund-dialog">
@@ -183,19 +182,25 @@ export function RefundDialog({ paymentId, method: given, onClose }: { paymentId:
           {error ? <Notice tone="danger" title={t('money.refund.refused')} description={<ProviderText message={error.message} />} /> : null}
           {read.error && !payment ? <Notice tone="danger" title={t('money.readError')} description={read.error.message} /> : null}
           {!payment ? <Skeleton className="h-24 w-full" /> : null}
-          {payment && left && left.amountMicros === 0 ? <Notice tone="info" title={t('money.refund.allRefunded')} description={t('money.refund.allRefundedDescription', { amount: money(payment.refunded) })} data-testid="refund-all-done" /> : null}
+          {payment && left && left.amountMicros === 0 ? <Notice tone="info" title={t('money.refund.allRefunded')} data-testid="refund-all-done" /> : null}
           {payment && left && left.amountMicros > 0 ? (
             <>
               <ul className="flex list-disc flex-col gap-1 ps-5 text-body text-text-secondary" data-testid="refund-terms">
-                <li>{payerName ? t('money.refund.who', { name: payerName, method: methodWord }) : t('money.refund.whoUnknown', { method: methodWord })}</li>
-                <li>{t('money.refund.fee')}</li>
+                {cash ? (
+                  <li>{payerName ? t('money.refund.cash', { name: payerName }) : t('money.refund.cashUnknown')}</li>
+                ) : methodWord ? (
+                  <>
+                    <li>{payerName ? t('money.refund.who', { name: payerName, method: methodWord }) : t('money.refund.whoUnknown', { method: methodWord })}</li>
+                    <li>{t('money.refund.fee')}</li>
+                  </>
+                ) : null}
                 <li>{t('money.refund.final')}</li>
               </ul>
               {payment.refunded.amountMicros > 0 ? <p className="text-body text-text-secondary">{t('money.refund.already', { refunded: money(payment.refunded), left: money(left) })}</p> : null}
               <FieldRow label={t('money.refund.amount')} htmlFor="refund-amount" error={tooMuch ? t('money.refund.tooMuch', { left: money(left) }) : (error?.fieldMessage('amount') ?? null)}>
                 <MoneyInput id="refund-amount" value={amount} onChange={setAmount} currency={left.currency} />
               </FieldRow>
-              <FieldRow label={t('money.refund.reason')} htmlFor="refund-reason">
+              <FieldRow label={t('money.invoice.refundReason')} htmlFor="refund-reason">
                 <Input id="refund-reason" value={reason} onChange={(e) => setReason(e.target.value)} />
               </FieldRow>
             </>
@@ -206,7 +211,7 @@ export function RefundDialog({ paymentId, method: given, onClose }: { paymentId:
             </Button>
             {left && left.amountMicros > 0 ? (
               <Button variant="danger" disabled={busy || tooMuch || nothing} onClick={() => void refund()} data-testid="refund-submit">
-                {backWords(asked && !tooMuch && !nothing ? asked : (most ?? { back: left.amountMicros, fee: 0 }), left.currency, 'money.refund.actionAmount', 'money.refund.actionAmountFee')}
+                {backWords(asked && !tooMuch && !nothing ? asked : (most ?? { back: left.amountMicros, fee: 0 }), left.currency, cash ? 'money.refund.cashAction' : 'money.refund.actionAmount', 'money.refund.actionAmountFee')}
               </Button>
             ) : null}
           </div>

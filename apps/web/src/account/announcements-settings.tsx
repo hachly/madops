@@ -244,7 +244,6 @@ export function AnnouncementsSection() {
     <div className="flex flex-col gap-4" data-testid="announcements-settings">
       <SectionHeader
         title={t('settings.section.announcements')}
-        description={t('settings.section.announcements.description')}
         actions={
           <Button variant="primary" onClick={() => open('new')} data-testid="announcement-new">
             <Icon icon={Plus} size="sm" />
@@ -268,7 +267,7 @@ export function AnnouncementsSection() {
       <Loaded query={list}>
         {(data) =>
           data.announcements.length === 0 ? (
-            <EmptyState icon={Megaphone} title={t('announcements.empty')} description={t('announcements.emptyHint')} />
+            <EmptyState icon={Megaphone} title={t('announcements.empty')} />
           ) : (
             <Table>
               <TableHeader>
@@ -403,9 +402,11 @@ export function AnnouncementsSection() {
                 {t('announcements.field.publish')}
               </label>
             ) : null}
-            <FieldRow label={t('announcements.preview')} htmlFor="announcement-preview">
-              {preview ?? <p className="text-small text-text-muted">{t('announcements.previewEmpty')}</p>}
-            </FieldRow>
+            {preview ? (
+              <FieldRow label={t('announcements.preview')} htmlFor="announcement-preview">
+                {preview}
+              </FieldRow>
+            ) : null}
           </div>
         )}
       </FormDialog>

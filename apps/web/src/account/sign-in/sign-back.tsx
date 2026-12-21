@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { useSearch } from '@tanstack/react-router';
 import { Button, Notice, Skeleton } from '@mados/ui';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { keepConnect, pendingConnect, withConnect } from '../../api/oidc.ts';
@@ -68,7 +69,7 @@ export function SignBack(props: { provider: string; from: string | null; failed:
 
   const again =
     known === undefined ? null : (
-      <Button type="button" variant="ghost" onClick={() => window.location.assign(`/sign-in/social?provider=${known}${from === null ? '' : `&from=${encodeURIComponent(from)}`}`)}>
+      <Button size="lg" className="w-full text-heading" type="button" variant="ghost" onClick={() => window.location.assign(`/sign-in/social?provider=${known}${from === null ? '' : `&from=${encodeURIComponent(from)}`}`)}>
         {t('signIn.withProvider', { provider: known === 'google' ? t('signIn.google') : t('signIn.apple') })}
       </Button>
     );
@@ -76,11 +77,10 @@ export function SignBack(props: { provider: string; from: string | null; failed:
   if (step.kind === 'choose') {
     return (
       <SignInFrame title={t('signIn.signBackChooseTitle')} testId="sign-back">
-        <p className="text-body text-text-secondary">{t('signIn.signBackChoose', { email: step.email })}</p>
-        <ProblemNotice problem={problem} seconds={0} title={t('signIn.failed')} />
-        <div className="flex flex-col gap-2">
+        <ProblemNotice problem={problem} seconds={0} />
+        <div className="flex flex-col gap-2.5">
           {step.choices.map((c) => (
-            <Button key={c.choice} type="button" disabled={busy} onClick={() => void choose(c.choice)} data-testid="sign-back-choice">
+            <Button key={c.choice} size="lg" className="w-full text-heading" type="button" disabled={busy} onClick={() => void choose(c.choice)} data-testid="sign-back-choice">
               {c.name} ({c.host})
             </Button>
           ))}
@@ -93,7 +93,7 @@ export function SignBack(props: { provider: string; from: string | null; failed:
       <SignInFrame title={t('signIn.title')} testId="sign-back">
         <Notice tone="warning" title={t('signIn.signBackNoneTitle')} description={t('signIn.signBackNone', { email: step.email })} data-testid="sign-back-none" />
         {connecting === null ? null : (
-          <Button type="button" onClick={() => window.location.assign(`/sign-up?plan=free&connect=${encodeURIComponent(connecting)}`)} data-testid="sign-back-create">
+          <Button size="lg" className="w-full text-heading" type="button" onClick={() => window.location.assign(`/sign-up?plan=free&connect=${encodeURIComponent(connecting)}`)} data-testid="sign-back-create">
             {t('signIn.signBackCreate')}
           </Button>
         )}
@@ -104,7 +104,7 @@ export function SignBack(props: { provider: string; from: string | null; failed:
   if (step.kind === 'problem') {
     return (
       <SignInFrame title={t('signIn.title')} testId="sign-back">
-        <ProblemNotice problem={problem} seconds={0} title={t('signIn.failed')} />
+        <ProblemNotice problem={problem} seconds={0} />
         {again}
       </SignInFrame>
     );
@@ -117,4 +117,9 @@ export function SignBack(props: { provider: string; from: string | null; failed:
       </div>
     </SignInFrame>
   );
+}
+
+export function SignBackScreen() {
+  const { provider, from, failed } = useSearch({ from: '/sign-in/social' });
+  return <SignBack provider={provider} from={from ?? null} failed={failed !== undefined} />;
 }

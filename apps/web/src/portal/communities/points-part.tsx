@@ -237,7 +237,6 @@ function BadgesCard() {
         </Button>
       }
     >
-      {list.data && list.data.badges.length === 0 ? <p className="p-3 text-body text-text-muted">{t('portal.badge.none')}</p> : null}
       <ul className="flex flex-col">
         {(list.data?.badges ?? []).map((b) => {
           const holders = (list.data?.awards ?? []).filter((a) => a.badgeId === b.id);

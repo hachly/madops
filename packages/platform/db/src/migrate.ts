@@ -10,8 +10,6 @@ import { migrate } from 'drizzle-orm/node-postgres/migrator';
 import pg from 'pg';
 import { sealStagedSecrets } from './secrets.ts';
 import type { DatabaseUrls } from './urls.ts';
-
-export const MIGRATIONS_FOLDER = fileURLToPath(new URL('../migrations', import.meta.url));
 const ROLES_SQL = fileURLToPath(new URL('../migrations/bootstrap/roles.sql', import.meta.url));
 
 const MIGRATION_LOCK = 4_706_170_727_371;

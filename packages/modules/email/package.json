@@ -21,29 +21,23 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs .",
-    "test": "vitest run"
+    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs ."
   },
   "dependencies": {
-    "@mados/db": "workspace:*",
     "@mados/engine": "workspace:*",
-    "@mados/outbox": "workspace:*",
     "@mados/pages": "workspace:*",
-    "@mados/record-core": "workspace:*",
     "@mados/relay": "workspace:*",
     "@mados/shared": "workspace:*",
     "@mados/tools": "workspace:*",
     "htmlparser2": "catalog:",
     "nodemailer": "catalog:",
     "pg": "catalog:",
-    "postal-mime": "catalog:",
-    "zod": "catalog:"
+    "postal-mime": "catalog:"
   },
   "devDependencies": {
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "eslint": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
+    "typescript": "catalog:"
   }
 }

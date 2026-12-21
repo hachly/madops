@@ -64,7 +64,7 @@ export default {
     const { message, providerId } = await texted(h, expect, b.id, 'Are you coming?');
     await fake(h, 'sms').report(providerId, 'undelivered', { errorCode: '30003' });
     const shown = await waitMessage(h, expect, message.id, (m) => String(m.status) === 'undelivered', 'the message to show undelivered');
-    mentions(expect, shown.statusDetail ?? '', ['unreachable'], 'with the reason in plain words');
+    mentions(expect, shown.statusDetail ?? '', ['off or out of coverage'], 'with the reason in plain words');
   },
   'phone.delivery-status.ac4': async ({ h, expect }) => {
     await channelAccount(h, expect, 'Acme main number');
@@ -85,9 +85,9 @@ export default {
     );
     expect.equal(rows.length, 10, 'each Contact has the text in their conversation');
     expect.ok(rows.every((r) => r.status === 'blocked'), `each shows blocked (${JSON.stringify(rows.map((r) => r.status))})`);
-    expect.ok(rows.every((r) => /campaign|a2p|10dlc/i.test(r.status_detail ?? '')), `with that reason (${JSON.stringify(rows.map((r) => r.status_detail))})`);
+    expect.ok(rows.every((r) => /registered for texting|texting registration/i.test(r.status_detail ?? '')), `with that reason (${JSON.stringify(rows.map((r) => r.status_detail))})`);
     const { items } = await done(expect, rest(h, ADMIN), PL.NeedsAttentionList, {}, 'reading Needs attention');
-    const about = items.filter((item) => /campaign/i.test(`${item.title} ${item.detail}`));
+    const about = items.filter((item) => /for texting US phones/i.test(`${item.title} ${item.detail}`));
     expect.equal(about.length, 1, `Needs attention has one item with the fix (${JSON.stringify(items.map((i) => i.title))})`);
   },
   'phone.delivery-status.ac5': async ({ h, expect }) => {

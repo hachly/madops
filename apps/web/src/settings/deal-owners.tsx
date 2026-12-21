@@ -12,10 +12,10 @@ import { SettingsCard, SettingsCardBody, SettingsToggle } from './section.tsx';
 
 type Key = 'allowDifferentOwners' | 'ownerFollowsContact' | 'contactOwnerFollows';
 
-const WORDS: Record<Key, { label: MessageKey; hint: MessageKey }> = {
+const WORDS: Record<Key, { label: MessageKey; hint?: MessageKey }> = {
   allowDifferentOwners: { label: 'settings.dealOwners.different', hint: 'settings.dealOwners.differentHint' },
-  ownerFollowsContact: { label: 'settings.dealOwners.ownerFollows', hint: 'settings.dealOwners.ownerFollowsHint' },
-  contactOwnerFollows: { label: 'settings.dealOwners.contactOwnerFollows', hint: 'settings.dealOwners.contactOwnerFollowsHint' },
+  ownerFollowsContact: { label: 'settings.dealOwners.ownerFollows' },
+  contactOwnerFollows: { label: 'settings.dealOwners.contactOwnerFollows' },
 };
 
 export function DealOwners({ readOnly }: { readOnly: boolean }) {
@@ -43,13 +43,13 @@ export function DealOwners({ readOnly }: { readOnly: boolean }) {
         {...(under ? { className: 'ps-8' } : {})}
         htmlFor={`deal-owners-${key}`}
         label={t(WORDS[key].label)}
-        hint={t(WORDS[key].hint)}
+        {...(WORDS[key].hint ? { hint: t(WORDS[key].hint) } : {})}
         control={<Switch id={`deal-owners-${key}`} checked={saved[key]} disabled={readOnly || busy} onCheckedChange={(on) => void flip(key, on)} data-testid={`deal-owners-${key}`} />}
       />
     ) : null;
 
   return (
-    <SettingsCard title={t('settings.dealOwners.title')} description={t('settings.dealOwners.description')} className="max-w-200" data-testid="deal-owners">
+    <SettingsCard title={t('settings.dealOwners.title')} className="max-w-200" data-testid="deal-owners">
       <SettingsCardBody>
         {query.error ? (
           <div className="sm:col-span-2">

@@ -8,7 +8,7 @@ import type { ComponentProps } from 'react';
 import { cn } from '../cn.ts';
 
 export const buttonStyles = cva(
-  'inline-flex shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-sm text-control transition-colors disabled:pointer-events-none disabled:opacity-50 [&_svg]:shrink-0',
+  'inline-flex shrink-0 select-none items-center justify-center gap-1.5 whitespace-nowrap rounded-md text-control transition-colors disabled:pointer-events-none disabled:opacity-50 [&_svg]:shrink-0',
   {
     variants: {
       variant: {
@@ -20,7 +20,7 @@ export const buttonStyles = cva(
       size: {
         md: 'h-control px-2.5',
         sm: 'h-control-sm px-2 text-control-sm',
-        lg: 'h-control-lg rounded-md px-4',
+        lg: 'h-control-lg px-4',
         icon: 'size-control',
         'icon-sm': 'size-control-sm pointer-coarse:size-control',
       },

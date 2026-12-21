@@ -11,7 +11,7 @@ export function ModulePage({ module }: { module: ModuleId }) {
   const text = moduleText(module);
   return (
     <div data-testid={`module-${module}`}>
-      <PageHeader title={t(text.name)} description={t(text.description)} />
+      <PageHeader title={t(text.name)} />
       <EmptyState size="page" icon={moduleIcons[module]} title={t('page.emptyTitle')} />
     </div>
   );

@@ -642,7 +642,7 @@ describe('the 10% cap on a large flat amount (25.00): the page, the charge, the 
     });
   });
   it("the payer's receipt says the capped fee, 10.00, as its own line in the 110.00 received", () => {
-    expect({ received: seen.receipt.includes('We received 110.00 USD'), fee: seen.receipt.includes('Processing fee: 10.00 USD, included in 110.00 USD.'), uncapped: seen.receipt.includes('25.00') }, seen.receipt).toEqual({ received: true, fee: true, uncapped: false });
+    expect({ received: seen.receipt.includes('We received $110.00'), fee: seen.receipt.includes('Processing fee: $10.00, included in $110.00.'), uncapped: seen.receipt.includes('25.00') }, seen.receipt).toEqual({ received: true, fee: true, uncapped: false });
   });
   it('a client confirming the 25.00 uncapped is charged the capped fee: 110.00, the payment keeping 10.00', () => {
     expect(seen.overstated, seen.overstated?.said).toEqual({ code: 'ok', charged: [110_000_000], fee: 10_000_000, said: seen.overstated?.said });

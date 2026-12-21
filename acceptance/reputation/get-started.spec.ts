@@ -127,7 +127,7 @@ export default {
       const empty = empties.nth(i);
       const id = (await empty.getAttribute('data-testid')) ?? `empty section ${i + 1}`;
       const lines = (await empty.locator('p').allInnerTexts()).map((t) => t.trim()).filter((t) => t !== '');
-      expect.equal(lines.length, 2, `${id} shows its name and one line (${JSON.stringify(lines)})`);
+      expect.equal(lines.length, 1, `${id} shows one line (${JSON.stringify(lines)})`);
       expect.ok((await empty.locator('a, button').count()) >= 1, `${id} offers the action that fills it`);
     }
   },

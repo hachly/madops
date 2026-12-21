@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, Combobox, EmptyState, Icon, Mono, Notice, Skeleton, cn } from '@mados/ui';
+import { Badge, Button, Card, Combobox, Icon, Mono, Notice, Skeleton, cn } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { CalendarDays, CreditCard, FileText, History, Link2, ListChecks, NotebookPen, Plus, Target, Workflow, X } from 'lucide-react';
 import { Suspense, lazy, useMemo, useState } from 'react';
@@ -19,7 +19,8 @@ import { ConversationLinksCard } from './conversation-links.tsx';
 import type { DetailTab } from './details.tsx';
 import { RelatedCard } from './links.tsx';
 import type { RailPanel } from './rail.tsx';
-import { FilesCard, useChange } from './side-cards.tsx';
+import { FilesCard } from './files-card.tsx';
+import { useChange } from './side-cards.tsx';
 import { Timeline } from './timeline.tsx';
 
 const ContactPaymentActions = lazy(() => import('../../money/payments/contact-payments.tsx').then((m) => ({ default: m.ContactPaymentActions })));
@@ -40,11 +41,12 @@ function ContactAppointments({ contactId, subAccountId }: { contactId: string; s
   );
 }
 
-const OPTIONAL_READS = ['calendars.bookings.list', 'payments.invoices.list', 'payments.transactions.list', 'payments.subscriptions.list', 'workflows.enrollments.list', 'memberships.members.list'] as const;
+const CONTACT_TOOLS = ['conversations.list', 'opportunities.list', 'tasks.list', 'records.notes.get', 'records.notes.create', 'payments.invoices.create', 'payments.estimates.create', 'payments.cards.charge', 'payments.cards.list', 'payments.cards.remove', 'payments.card-links.create', 'payments.subscriptions.create', 'calendars.bookings.list', 'payments.invoices.list', 'payments.transactions.list', 'payments.subscriptions.list', 'workflows.enrollments.list', 'memberships.members.list'] as const;
 
 export function AppointmentsCard({ contactId, subAccountId, opportunityId, onBook }: { contactId: string; subAccountId: string; opportunityId?: string; onBook?: () => void }) {
   const { t, format } = useApp();
   const [past, setPast] = useState(false);
+  const { may, probe } = useMay(['calendars.bookings.create'], { failedIsNone: true });
   const bookings = useToolQuery('calendars.bookings.list', { contactId, filter: past ? 'all' : 'upcoming', limit: 50 });
   const calendars = useToolQuery('calendars.list', {});
   const now = Date.now();
@@ -57,7 +59,7 @@ export function AppointmentsCard({ contactId, subAccountId, opportunityId, onBoo
     <Card
       title={t('records.rail.appointments')}
       data-testid="appointments-card"
-      actions={
+      actions={mayShow(may, 'calendars.bookings.create') ? (
         onBook ? (
           <Button variant="ghost" size="sm" onClick={onBook}>
             <Icon icon={Plus} size="sm" />
@@ -71,8 +73,9 @@ export function AppointmentsCard({ contactId, subAccountId, opportunityId, onBoo
             </Link>
           </Button>
         )
-      }
+      ) : null}
     >
+      {probe}
       <div className="flex flex-col gap-2 p-3">
         <div role="group" aria-label={t('records.rail.appointments')} className="grid grid-cols-2 gap-0.5 rounded-md bg-chip p-0.5">
           {[false, true].map((value) => (
@@ -192,7 +195,7 @@ export function PaymentsCard({ contactId, subAccountId }: { contactId: string; s
           <Skeleton className="w-2/3" />
         </div>
       ) : list.length === 0 ? (
-        <EmptyState icon={CreditCard} title={t('records.payments.none')} />
+        <p className="px-3 py-2 text-small text-text-muted">{t('records.payments.none')}</p>
       ) : (
         <ul className="flex flex-col p-1">
           {list.map((invoice) => (
@@ -223,13 +226,16 @@ function WorkflowsCard({ contactId }: { contactId: string }) {
   const api = useApi();
   const change = useChange();
   const [q, setQ] = useState('');
+  const { may, probe } = useMay(['workflows.enrol', 'workflows.list', 'workflows.enrollments.remove'], { failedIsNone: true });
+  const canAdd = mayShow(may, 'workflows.enrol') && mayShow(may, 'workflows.list');
   const enrollments = useToolQuery('workflows.enrollments.list', { recordId: contactId, status: ['active'], limit: 50 });
-  const workflows = useToolQuery('workflows.list', { status: ['published'], limit: 50, ...(q ? { q } : {}) });
+  const workflows = useToolQuery('workflows.list', canAdd ? { status: ['published'], limit: 50, ...(q ? { q } : {}) } : null);
   const active = enrollments.data?.enrollments ?? [];
   const refresh = () => api.cache.invalidate('workflows.enrollments.list');
   const options = useMemo(() => (workflows.data?.workflows ?? []).map((w) => ({ id: w.id, label: w.name, ...(w.folderPath.length ? { hint: w.folderPath.join(' / ') } : {}) })), [workflows.data]);
   return (
     <Card title={t('records.workflows.title')} data-testid="workflows-card">
+      {probe}
       <div className="flex flex-col gap-2 p-3">
         {enrollments.error ? <Notice tone="danger" title={enrollments.error.message} /> : null}
         {enrollments.loading ? (
@@ -242,29 +248,33 @@ function WorkflowsCard({ contactId }: { contactId: string }) {
               <li key={e.id} className="flex h-row items-center gap-2 rounded-sm hover:bg-hover" data-testid="contact-enrollment">
                 <Icon icon={Workflow} size="sm" className="shrink-0 text-text-muted" />
                 <span className="min-w-0 flex-1 truncate text-body text-text">{e.workflowName}</span>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('records.workflows.remove', { name: e.workflowName })}
-                  onClick={() => void change({ tool: 'workflows.enrollments.remove', input: { ids: [e.id] }, done: t('records.workflows.removed', { name: e.workflowName }), after: refresh })}
-                >
-                  <Icon icon={X} size="sm" />
-                </Button>
+                {mayShow(may, 'workflows.enrollments.remove') ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t('records.workflows.remove', { name: e.workflowName })}
+                    onClick={() => void change({ tool: 'workflows.enrollments.remove', input: { ids: [e.id] }, done: t('records.workflows.removed', { name: e.workflowName }), after: refresh })}
+                  >
+                    <Icon icon={X} size="sm" />
+                  </Button>
+                ) : null}
               </li>
             ))}
           </ul>
         )}
-        <Combobox
-          options={options}
-          value={null}
-          loading={workflows.loading}
-          onQueryChange={setQ}
-          onValueChange={(workflowId) => {
-            const name = options.find((o) => o.id === workflowId)?.label ?? '';
-            if (workflowId) void change({ tool: 'workflows.enrol', input: { workflowId, recordIds: [contactId] }, done: t('records.workflows.added', { name }), after: refresh });
-          }}
-          text={{ label: t('records.workflows.add'), placeholder: t('records.workflows.add'), search: t('records.workflows.search'), empty: t('records.workflows.noneToAdd') }}
-        />
+        {canAdd ? (
+          <Combobox
+            options={options}
+            value={null}
+            loading={workflows.loading}
+            onQueryChange={setQ}
+            onValueChange={(workflowId) => {
+              const name = options.find((o) => o.id === workflowId)?.label ?? '';
+              if (workflowId) void change({ tool: 'workflows.enrol', input: { workflowId, recordIds: [contactId] }, done: t('records.workflows.added', { name }), after: refresh });
+            }}
+            text={{ label: t('records.workflows.add'), placeholder: t('records.workflows.add'), search: t('records.workflows.search'), empty: t('records.workflows.noneToAdd') }}
+          />
+        ) : null}
       </div>
     </Card>
   );
@@ -274,11 +284,13 @@ function ClientPortalCard({ contactId }: { contactId: string }) {
   const { t } = useApp();
   const api = useApi();
   const change = useChange();
+  const { may, probe } = useMay(['memberships.members.invite'], { failedIsNone: true });
   const members = useToolQuery('memberships.members.list', { includeRemoved: true });
   const member = members.data?.members.find((m) => m.contactId === contactId) ?? null;
   const live = member !== null && (member.status === 'active' || member.status === 'invited');
   return (
     <Card title={t('records.portal.title')} data-testid="client-portal-card">
+      {probe}
       <div className="flex flex-col gap-2 p-3">
         {members.error ? <Notice tone="danger" title={members.error.message} /> : null}
         {members.loading ? (
@@ -286,7 +298,7 @@ function ClientPortalCard({ contactId }: { contactId: string }) {
         ) : (
           <p className="text-small text-text-secondary">{member ? t(`records.portal.status.${member.status}` as MessageKey) : t('records.portal.notMember')}</p>
         )}
-        {members.data && !live ? (
+        {members.data && !live && mayShow(may, 'memberships.members.invite') ? (
           <Button
             size="sm"
             className="w-fit"
@@ -304,7 +316,7 @@ function ClientPortalCard({ contactId }: { contactId: string }) {
 }
 
 export function useContactMay() {
-  return useMay(OPTIONAL_READS);
+  return useMay(CONTACT_TOOLS, { failedIsNone: true });
 }
 
 export function contactPanels(t: ReturnType<typeof useApp>['t'], row: RecordRow, subAccountId: string, may: ReturnType<typeof useContactMay>['may']): RailPanel[] {
@@ -323,9 +335,9 @@ export function contactPanels(t: ReturnType<typeof useApp>['t'], row: RecordRow,
         </>
       ),
     },
-    { id: 'opportunities', label: t('records.opportunity.many'), icon: Target, render: () => <OpportunitiesCard filter={{ field: 'contactId', op: 'is', value: id }} subAccountId={subAccountId} contact={{ id, name }} /> },
-    { id: 'tasks', label: t('records.task.many'), icon: ListChecks, render: () => <RecordTasksCard recordId={id} subAccountId={subAccountId} /> },
-    { id: 'notes', label: t('records.rail.notes'), icon: NotebookPen, render: () => <Timeline recordId={id} kind={contactKind} title={t('records.rail.notes')} only={['note']} /> },
+    mayShow(may, 'opportunities.list') ? { id: 'opportunities', label: t('records.opportunity.many'), icon: Target, render: () => <OpportunitiesCard filter={{ field: 'contactId', op: 'is', value: id }} subAccountId={subAccountId} contact={{ id, name }} /> } : null,
+    mayShow(may, 'tasks.list') ? { id: 'tasks', label: t('records.task.many'), icon: ListChecks, render: () => <RecordTasksCard recordId={id} subAccountId={subAccountId} /> } : null,
+    mayShow(may, 'records.notes.get') || mayShow(may, 'records.notes.create') ? { id: 'notes', label: t('records.rail.notes'), icon: NotebookPen, render: () => <Timeline recordId={id} kind={contactKind} title={t('records.rail.notes')} only={['note']} /> } : null,
     mayShow(may, 'calendars.bookings.list') ? { id: 'appointments', label: t('records.rail.appointments'), icon: CalendarDays, render: () => <ContactAppointments contactId={id} subAccountId={subAccountId} /> } : null,
     { id: 'documents', label: t('records.rail.documents'), icon: FileText, render: () => <FilesCard recordId={id} /> },
     mayShow(may, 'payments.invoices.list')
@@ -335,9 +347,11 @@ export function contactPanels(t: ReturnType<typeof useApp>['t'], row: RecordRow,
           icon: CreditCard,
           render: () => (
             <>
-              <Suspense fallback={<Skeleton className="h-24 w-full" />}>
-                <ContactPaymentActions contactId={id} subAccountId={subAccountId} />
-              </Suspense>
+              {may?.has('payments.invoices.create') || may?.has('payments.cards.charge') || may?.has('payments.card-links.create') || may?.has('payments.subscriptions.create') || may?.has('payments.estimates.create') ? (
+                <Suspense fallback={<Skeleton className="h-24 w-full" />}>
+                  <ContactPaymentActions may={may} contactId={id} subAccountId={subAccountId} />
+                </Suspense>
+              ) : null}
               {mayShow(may, 'payments.transactions.list') ? <TransactionsCard contactId={id} /> : null}
               {mayShow(may, 'payments.subscriptions.list') ? <SubscriptionsCard contactId={id} /> : null}
               <PaymentsCard contactId={id} subAccountId={subAccountId} />
@@ -358,7 +372,9 @@ export function contactTabs(t: ReturnType<typeof useApp>['t'], row: RecordRow, s
       label: t('records.page.actions'),
       content: (
         <>
-          <OpportunitiesCard filter={{ field: 'contactId', op: 'is', value: row.id }} subAccountId={subAccountId} contact={{ id: row.id, name: contactKind.name(row) }} />
+          {mayShow(may, 'opportunities.list') ? (
+            <OpportunitiesCard filter={{ field: 'contactId', op: 'is', value: row.id }} subAccountId={subAccountId} contact={{ id: row.id, name: contactKind.name(row) }} />
+          ) : null}
           {mayShow(may, 'workflows.enrollments.list') ? <WorkflowsCard contactId={row.id} /> : null}
           {mayShow(may, 'memberships.members.list') ? <ClientPortalCard contactId={row.id} /> : null}
           {recordSideParts(contactKind.kind).map(({ component: Part }, i) => (

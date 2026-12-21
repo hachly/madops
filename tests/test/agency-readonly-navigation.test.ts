@@ -80,7 +80,7 @@ it('a coordinator with no assigned businesses has no Wallet or new-business entr
       const coordinatorPages = await discoverablePages(page);
       const allowedPages = ['dashboard', 'clients', 'templates', 'settings'];
       expect.soft(coordinatorPages).toEqual({ sidebar: allowedPages, commands: allowedPages, billing: false, choosePlan: false });
-      const homeOffersCreation = await dashboard.locator('a[href*="/agency/clients?create="]:visible').count();
+      const homeOffersCreation = await dashboard.locator('a[href*="/agency/sub-accounts?create="]:visible').count();
       const walletInMenu = await page.locator('a[data-agency-page="wallet"]:visible').count();
       const commands = await commandChoices(page);
 

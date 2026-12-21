@@ -541,6 +541,8 @@ describe('Company › Regional defaults', () => {
     await page.goto('/agency/clients?create=1');
     const dialog = page.getByTestId('create-client');
     await dialog.waitFor({ state: 'visible', timeout: WAIT });
+    await dialog.getByTestId('start-none').click({ timeout: WAIT });
+    await dialog.locator('#client-zone').waitFor({ state: 'visible', timeout: WAIT });
     expect(await dialog.innerText(), "the new Sub-account's time zone").toContain('Denver');
   }, LONG);
 
@@ -644,7 +646,7 @@ describe("the Wallet's Held card", () => {
     await page.goto('/agency/wallet');
     const card = page.getByTestId('wallet-held');
     const shown = await card.getByTestId('wallet-held-table').waitFor({ state: 'visible', timeout: WAIT }).then(() => true, () => false);
-    expect(shown, `the Held card; the page says: ${await words(page)}`).toBe(true);
+    expect(shown, `the Reserved card; the page says: ${await words(page)}`).toBe(true);
     const rows = card.getByTestId('wallet-held-row');
     expect(await rows.count()).toBe(listed.reservations.length);
     const said = await card.innerText();
@@ -656,9 +658,9 @@ describe("the Wallet's Held card", () => {
     expect((await opened).status()).toBe(200);
     const detail = page.getByTestId('wallet-held-detail');
     await detail.waitFor({ state: 'visible', timeout: WAIT });
-    await expect.poll(async () => detail.innerText(), { timeout: WAIT }).toContain('Held back');
+    await expect.poll(async () => detail.innerText(), { timeout: WAIT }).toContain('Reserved');
     const text = await detail.innerText();
-    expect(text).toMatch(/State\s*Held/);
+    expect(text).toMatch(/State\s*Reserved/);
     expect(text).toMatch(/\$\s?\d/);
   }, LONG);
 

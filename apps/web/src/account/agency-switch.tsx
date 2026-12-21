@@ -22,13 +22,12 @@ export function AgencySwitchSection() {
   const [done, setDone] = useState(false);
   return (
     <div className="flex max-w-180 flex-col gap-4" data-testid="settings-agency-switch">
-      <SectionHeader title={t('account.agencySwitch.title')} description={t('account.agencySwitch.description')} />
+      <SectionHeader title={t('account.agencySwitch.title')} />
       <Card title={t('account.agencySwitch.what')}>
         <ul className="flex list-disc flex-col gap-1 py-3 ps-8 pe-4 text-body text-text-secondary">
           <li>{t('account.agencySwitch.point.clients')}</li>
           <li>{t('account.agencySwitch.point.tools')}</li>
           <li>{t('account.agencySwitch.point.keep')}</li>
-          <li>{t('account.agencySwitch.point.once')}</li>
         </ul>
       </Card>
       {done ? (

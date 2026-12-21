@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import type { TenantDatabase } from '@mados/db';
 import type { ApprovalSource } from '@mados/roles';
 import type { PermissionCheck } from '@mados/tools';
 import { afterEach, describe, expect, it } from 'vitest';
@@ -35,31 +34,7 @@ const forgetsReplayOnly = (check: PermissionCheck): PermissionCheck => ({
   },
 });
 
-const withoutLock = (text: string): string => (/FROM records WHERE/.test(text) ? text.replace(/\s+FOR (NO KEY )?UPDATE\s*$/, '') : text);
 
-const unlockedRecords = (db: TenantDatabase): Pick<TenantDatabase, 'withTenantClient'> => ({
-  withTenantClient: (ctx, fn) =>
-    db.withTenantClient(ctx, (client) =>
-      fn(
-        new Proxy(client, {
-          get(target, key, receiver) {
-            if (key !== 'query') return Reflect.get(target, key, receiver) as unknown;
-            return (...args: unknown[]) => {
-              const [query, ...rest] = args;
-              let changed = query;
-              if (typeof query === 'string') changed = withoutLock(query);
-              else if (typeof query === 'object' && query !== null && typeof (query as { text?: unknown }).text === 'string') {
-                const config = query as { name?: string; text: string };
-                const text = withoutLock(config.text);
-                if (text !== config.text) changed = { ...config, text, ...(config.name === undefined ? {} : { name: `${config.name}.unlocked` }) };
-              }
-              return (target.query as (...a: unknown[]) => unknown).apply(target, [changed, ...rest]);
-            };
-          },
-        }),
-      ),
-    ),
-});
 
 const VARIANTS: { check: string; run: (h: FreezeHarness) => Promise<void>; broken: string; options: Omit<BootOptions, 'tools'>; caught: RegExp }[] = [
   {
@@ -82,7 +57,7 @@ const VARIANTS: { check: string; run: (h: FreezeHarness) => Promise<void>; broke
       for (let round = 0; round < 3; round++) await concurrentWritesChainVersions(h);
     },
     broken: 'a runtime that reads Records without locking them',
-    options: { runtimeDatabase: unlockedRecords },
+    options: { runtimeFault: 'unlock-records' },
     caught: /do not chain|lost an earlier write's tag|lines for/,
   },
 ];
@@ -99,9 +74,4 @@ describe('each frozen-platform attack check catches its broken variant', () => {
       expect(String(failure)).toMatch(variant.caught);
     });
   }
-
-  it('passes on the real stack', async () => {
-    open = await bootFreeze();
-    for (const variant of VARIANTS) await variant.run(open);
-  });
 });

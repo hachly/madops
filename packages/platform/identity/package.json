@@ -24,7 +24,6 @@
     "@mados/db": "workspace:*",
     "@mados/shared": "workspace:*",
     "@mados/tools": "workspace:*",
-    "drizzle-orm": "0.45.4",
     "jose": "catalog:",
     "otpauth": "catalog:",
     "pg": "catalog:"
@@ -33,7 +32,6 @@
     "@types/node": "catalog:",
     "@types/pg": "catalog:",
     "eslint": "catalog:",
-    "hono": "catalog:",
     "typescript": "catalog:",
     "vitest": "catalog:"
   }

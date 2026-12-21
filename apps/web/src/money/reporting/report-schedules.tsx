@@ -49,11 +49,6 @@ export function ReportSchedules({ report, scope }: { report: Report; scope: Repo
     >
       {list.error ? <ReadNotice className="m-3" title={t('money.readError')} error={list.error} /> : null}
       {!list.data && !list.error ? <Skeleton className="m-3 h-12" /> : null}
-      {list.data && schedules.length === 0 ? (
-        <p className="p-3 text-body text-text-muted" data-testid="schedules-empty">
-          {t('money.schedules.empty')}
-        </p>
-      ) : null}
       {schedules.length > 0 ? (
         <ul className="flex flex-col divide-y divide-border">
           {schedules.map((s) => (
@@ -92,6 +87,8 @@ function ScheduleRow({ schedule, scope, onEdit, onRuns }: { schedule: Schedule; 
   const act = useAct();
   const repeatText = useRepeatText();
   const mine = schedule.requesterId === api.session.userId;
+  const next = schedule.status === 'active' ? schedule.nextRunAt : null;
+  const otherRequester = schedule.requesterId && !mine ? schedule.requesterId : null;
   const editable = schedule.access !== 'view';
   const quick = (input: Pick<ToolInput<'reports.schedules.update'>, 'paused' | 'takeOver'>, done: string) => void act({ tool: 'reports.schedules.update', input: { id: schedule.id, ...input }, refresh: REPORTS_READS, done: () => done });
   return (
@@ -100,28 +97,28 @@ function ScheduleRow({ schedule, scope, onEdit, onRuns }: { schedule: Schedule; 
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="flex flex-wrap items-center gap-2">
           <span className="text-body-medium text-text">{repeatText(schedule.rule)}</span>
-          <Badge tone={STATUS_TONE[schedule.status]}>{t(`money.schedules.status.${schedule.status}` as MessageKey)}</Badge>
+          {schedule.status === 'active' ? null : <Badge tone={STATUS_TONE[schedule.status]}>{t(`money.schedules.status.${schedule.status}` as MessageKey)}</Badge>}
         </span>
         <span className="text-small text-text-secondary">
           <RecipientsLine schedule={schedule} scope={scope} />
         </span>
-        <span className="text-small text-text-muted">
-          {schedule.status === 'active' && schedule.nextRunAt ? t('money.schedules.next', { when: format.dateTime(new Date(schedule.nextRunAt)) }) : null}
-          {schedule.requesterId ? (
-            <>
-              {schedule.status === 'active' && schedule.nextRunAt ? ' · ' : ''}
-              {mine ? (
-                t('money.schedules.runsAsYou')
-              ) : scope === 'account' ? (
-                t('money.schedules.runsAsOther')
-              ) : (
-                <>
-                  {t('money.schedules.runsAs')} <PersonName userId={schedule.requesterId} />
-                </>
-              )}
-            </>
-          ) : null}
-        </span>
+        {next || otherRequester ? (
+          <span className="text-small text-text-muted">
+            {next ? t('money.schedules.next', { when: format.dateTime(new Date(next)) }) : null}
+            {otherRequester ? (
+              <>
+                {next ? ' · ' : ''}
+                {scope === 'account' ? (
+                  t('money.schedules.runsAsOther')
+                ) : (
+                  <>
+                    {t('money.schedules.runsAs')} <PersonName userId={otherRequester} />
+                  </>
+                )}
+              </>
+            ) : null}
+          </span>
+        ) : null}
         {schedule.status === 'needs-owner' ? <span className="text-small text-warning">{t('money.schedules.needsOwner')}</span> : null}
       </span>
       <Menu>
@@ -250,7 +247,7 @@ function ScheduleDialog({ report, schedule, scope, onClose }: { report: Report; 
   const ready = account ? chosen.length > 0 : true;
   return (
     <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
-      <DialogContent title={schedule ? t('money.schedules.changeTitle') : t('money.schedules.newTitle', { name: report.name })} description={t('money.schedules.description')} closeLabel={t('shell.close')} data-testid="schedule-dialog">
+      <DialogContent title={schedule ? t('money.schedules.changeTitle') : t('money.schedules.newTitle', { name: report.name })} closeLabel={t('shell.close')} data-testid="schedule-dialog">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {
@@ -328,7 +325,7 @@ function RunsDialog({ schedule, onClose }: { schedule: Schedule; onClose: () => 
   const runs = useToolQuery('reports.schedules.runs.list', { id: schedule.id, limit: 20 });
   return (
     <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
-      <DialogContent title={t('money.schedules.runs')} description={t('money.schedules.runsDescription')} closeLabel={t('shell.close')} data-testid="runs-dialog">
+      <DialogContent title={t('money.schedules.runs')} closeLabel={t('shell.close')} data-testid="runs-dialog">
         {runs.error ? <ReadNotice title={t('money.readError')} error={runs.error} /> : null}
         {!runs.data && !runs.error ? <Skeleton className="h-16 w-full" /> : null}
         {runs.data && runs.data.runs.length === 0 ? <p className="text-body text-text-muted">{t('money.schedules.noRuns')}</p> : null}

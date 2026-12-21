@@ -1,0 +1,53 @@
+# Copyright (c) 2026 Hachly Limited and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms: see LICENSE-EXCEPTION.md and NOTICE
+
+[package]
+name = "madops-base"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[dependencies]
+madops-base-core = { path = "core" }
+madops-base-schema = { path = "schema" }
+madops-base-shared = { path = "shared" }
+madops-base-roles = { path = "roles" }
+madops-base-identity = { path = "identity" }
+madops-base-record = { path = "record" }
+madops-base-seams = { path = "seams" }
+madops-base-kit = { path = "kit" }
+madops-base-runtime = { path = "runtime" }
+madops-base-front = { path = "front" }
+async-trait.workspace = true
+axum.workspace = true
+base64.workspace = true
+chrono.workspace = true
+deadpool-postgres.workspace = true
+fancy-regex.workspace = true
+form_urlencoded.workspace = true
+futures.workspace = true
+hmac.workspace = true
+indexmap.workspace = true
+jsonwebtoken.workspace = true
+oxc_allocator.workspace = true
+oxc_ast.workspace = true
+oxc_parser.workspace = true
+oxc_semantic.workspace = true
+oxc_span.workspace = true
+phonenumber.workspace = true
+rand.workspace = true
+regex.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+tokio.workspace = true
+tokio-postgres.workspace = true
+unicode-normalization.workspace = true
+url.workspace = true
+uuid.workspace = true
+
+[features]
+harness = ["madops-base-core/harness", "madops-base-schema/harness", "madops-base-shared/harness", "madops-base-roles/harness", "madops-base-identity/harness", "madops-base-record/harness", "madops-base-seams/harness", "madops-base-kit/harness", "madops-base-runtime/harness", "madops-base-front/harness"]

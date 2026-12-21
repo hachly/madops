@@ -59,11 +59,12 @@ export default {
     for (const d of surfaces(h, 'Sam')) {
       const made = await done(expect, d, T.TaskCreate, { title: 'Call back', dueAt: at(1), assigneeIds: [sam, kim], recordIds: [a.id] }, `creating Call back over ${d.surface}`);
       expect.equal([made.title, instant(made.dueAt), [...made.assigneeIds].sort(), made.recordIds], ['Call back', instant(at(1)), [sam, kim].sort(), [a.id]], 'due tomorrow at 10:00, for Sam and Kim, linked to Ada');
-      for (const who of ['Sam', 'Kim']) {
+      for (const who of ['Kim', 'Sam']) {
         const theirs = await done(expect, rest(h, who), T.TaskList, { assigneeId: userId(h, who), limit: 500 }, `${who}'s Tasks`);
         expect.ok(theirs.tasks.some((t) => t.id === made.id), `${who} sees it in their Tasks`);
-        expect.ok((await notices(h, expect, who, made.id)) >= 1, `${who} gets a Notification`);
       }
+      expect.ok((await notices(h, expect, 'Kim', made.id)) >= 1, 'Kim gets a Notification');
+      expect.equal(await notices(h, expect, 'Sam', made.id), 0, 'Sam, who made it, gets none');
       const timeline = await done(expect, rest(h, 'Sam'), R.TimelineList, { recordId: a.id, types: ['task'] }, "Ada's timeline");
       expect.ok(timeline.entries.some((e) => e.refId === made.id), "it shows on Ada's timeline");
       await loggedBy(h, expect, made.id, 'Sam', 'creating Call back');

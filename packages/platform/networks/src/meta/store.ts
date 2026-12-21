@@ -8,33 +8,41 @@ export const LOOKUP_WAIT_SECONDS = 10 * 60;
 const KEEP_DAYS = 7;
 
 export interface SendStore {
-  asked(ref: string, channel: string, account: string): Promise<void>;
+  asked(ref: string, channel: string, account: string, multipart?: boolean): Promise<void>;
   named(ref: string, account: string, providerId: string): Promise<void>;
-  lookup(ref: string, attemptAt?: number): Promise<{ providerId: string } | false | null>;
+  lookup(ref: string, attemptAt?: number): Promise<{ providerId: string } | { unknown: true } | false | null>;
   part(account: string, providerId: string, ref: string): Promise<void>;
   ours(account: string, providerId: string): Promise<boolean>;
   firstPart(account: string, providerId: string): Promise<string | null>;
   sweep(): Promise<number>;
 }
 
-export function sendStore(system: pg.Pool): SendStore {
+export function sendStore(system: pg.Pool): SendStore & { complete(ref: string, account: string): Promise<void> } {
   return {
-    async asked(ref, channel, account) {
+    async asked(ref, channel, account, multipart = false) {
       await system.query(
-        'INSERT INTO meta_messaging.sends (ref, channel, account) VALUES ($1, $2, $3) ON CONFLICT (ref) DO UPDATE SET asked_at = now() WHERE meta_messaging.sends.provider_id IS NULL',
-        [ref, channel, account],
+        `INSERT INTO meta_messaging.sends (ref, channel, account, seen_at)
+         VALUES ($1, $2, $3, CASE WHEN $4 THEN 'infinity'::timestamptz END)
+         ON CONFLICT (ref) DO UPDATE SET asked_at = now(), seen_at = excluded.seen_at WHERE meta_messaging.sends.provider_id IS NULL`,
+        [ref, channel, account, multipart],
       );
+    },
+    async complete(ref, account) {
+      await system.query("UPDATE meta_messaging.sends SET seen_at = now() WHERE ref = $1 AND account = $2 AND seen_at = 'infinity'", [ref, account]);
     },
     async named(ref, account, providerId) {
       await system.query('UPDATE meta_messaging.sends SET provider_id = coalesce(provider_id, $3), seen_at = coalesce(seen_at, now()) WHERE ref = $1 AND account = $2', [ref, account, providerId]);
     },
     async lookup(ref, attemptAt) {
-      const { rows } = await system.query<{ provider_id: string | null; waited: boolean }>(
-        `SELECT provider_id, greatest(asked_at, to_timestamp($3::float8 / 1000)) < now() - make_interval(secs => $2) AS waited FROM meta_messaging.sends WHERE ref = $1`,
+      const { rows } = await system.query<{ provider_id: string | null; incomplete: boolean | null; waited: boolean }>(
+        `SELECT provider_id, seen_at = 'infinity' AS incomplete,
+                greatest(asked_at, to_timestamp($3::float8 / 1000)) < now() - make_interval(secs => $2) AS waited
+         FROM meta_messaging.sends WHERE ref = $1`,
         [ref, LOOKUP_WAIT_SECONDS, attemptAt ?? 0],
       );
       const row = rows[0];
       if (row === undefined) return false;
+      if (row.incomplete) return { unknown: true };
       if (row.provider_id !== null) return { providerId: row.provider_id };
       return row.waited ? false : null;
     },

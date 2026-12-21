@@ -142,7 +142,7 @@ describe("a person's comments and direct messages in one conversation", () => {
       await tab.getByTestId('composer-body').fill(fresh('draft'));
       expect({ ...(await said(tab)), wanted: await reply.getAttribute('data-wanted') }).toEqual({
         ...SAYS_NOTHING,
-        via: 'Sent as a private reply to their comment: they get it in Messenger.',
+        via: 'They get this privately in Messenger',
         button: 'Send',
         sends: true,
         wanted: null,
@@ -159,7 +159,7 @@ describe("a person's comments and direct messages in one conversation", () => {
       await tab.getByTestId('composer-body').fill(fresh('One more thing'));
       expect({ ...(await said(tab)), wanted: await reply.getAttribute('data-wanted') }).toEqual({
         ...SAYS_NOTHING,
-        closed: "They haven't messaged you; reply to one of their comments instead.",
+        closed: "They haven't messaged you: reply to one of their comments",
         button: 'Send',
         sends: false,
         wanted: 'true',

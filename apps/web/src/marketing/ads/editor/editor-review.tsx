@@ -90,9 +90,8 @@ export function Review({ campaign, sets, ads, account, rules, onEditAd, onEditSe
 
   return (
     <div className="@container flex flex-col gap-6" data-testid="ads-editor-review">
-      <header className="flex flex-col gap-0.5 border-b border-border pb-4">
+      <header className="border-b border-border pb-4">
         <h2 className="text-title-sm text-text">{t('ads.editor.reviewTitle')}</h2>
-        <p className="text-body text-text-muted">{t('ads.editor.reviewHint', { network: account.networkLabel })}</p>
       </header>
 
       <section className="flex flex-col gap-3 rounded-md border border-border p-4" data-testid="ads-editor-review-campaign">
@@ -225,7 +224,7 @@ export function Review({ campaign, sets, ads, account, rules, onEditAd, onEditSe
       </footer>
 
       <Dialog open={confirming} onOpenChange={setConfirming}>
-        <DialogContent title={t(rules.createsPaused ? 'ads.editor.confirmPaused' : 'ads.editor.confirmTitle')} description={t(rules.createsPaused ? 'ads.editor.pausedHint' : 'ads.editor.confirmHint')} closeLabel={t('shell.close')} data-testid="ads-editor-publish-confirm">
+        <DialogContent title={t(rules.createsPaused ? 'ads.editor.confirmPaused' : 'ads.editor.confirmTitle')} {...(rules.createsPaused ? {} : { description: t('ads.editor.confirmHint') })} closeLabel={t('shell.close')} data-testid="ads-editor-publish-confirm">
           <dl className="grid gap-3 sm:grid-cols-2">
             <Line label={t('ads.editor.adAccount')} value={account.name} />
             <Line label={t('ads.editor.network')} value={account.networkLabel} />
@@ -235,7 +234,7 @@ export function Review({ campaign, sets, ads, account, rules, onEditAd, onEditSe
               value={[spend.daily > 0 ? t('ads.editor.perDay', { amount: money(spend.daily, campaign.currency) }) : '', spend.lifetime > 0 ? t('ads.editor.inAll', { amount: money(spend.lifetime, campaign.currency) }) : ''].filter(Boolean).join(' · ') || t('ads.editor.noBudget')}
             />
           </dl>
-          <Notice tone="info" title={t('ads.editor.spentAt', { network: account.networkLabel })} />
+          <Notice tone="info" title={t('ads.editor.spentAt')} />
           <div className="flex justify-end gap-2">
             <Button size="lg" variant="ghost" onClick={() => setConfirming(false)} data-testid="ads-editor-publish-cancel">
               {t('ads.editor.cancel')}

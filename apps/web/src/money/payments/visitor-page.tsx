@@ -3,16 +3,28 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Card, cn } from '@mados/ui';
-import type { CSSProperties, ReactNode } from 'react';
+import { useEffect, useState, type CSSProperties, type ReactNode } from 'react';
 import { useApp } from '../../app-context.tsx';
-import { type CheckoutTheme, THEME_SCOPE, pageLook } from './checkout-theme.ts';
+import { type CheckoutTheme, THEME_SCOPE, darkBackground, pageLook } from './checkout-theme.ts';
 
 const WIDTH = { md: 'max-w-md', lg: 'max-w-lg', '3xl': 'max-w-3xl' } as const;
 
-export function VisitorPage({ title, width = 'md', testId, theme, children }: { title: ReactNode; width?: keyof typeof WIDTH; testId: string; theme?: CheckoutTheme | null | undefined; children: ReactNode }) {
-  const { brand } = useApp();
+export interface PageBusiness {
+  name: string;
+  logoUrl: string | null;
+}
+
+export function pageBusiness(page: { business: string; businessLogoUrl?: string | null | undefined } | null | undefined): PageBusiness | null {
+  return page ? { name: page.business, logoUrl: page.businessLogoUrl ?? null } : null;
+}
+
+export function VisitorPage({ title, width = 'md', testId, theme, business, children }: { title: ReactNode; width?: keyof typeof WIDTH; testId: string; theme?: CheckoutTheme | null | undefined; business?: PageBusiness | null | undefined; children: ReactNode }) {
+  const name = business?.name ?? '';
+  useEffect(() => {
+    if (name) document.title = name;
+  }, [name]);
   return (
-    <ThemedFrame theme={theme} brand={brand} element="main" className="min-h-screen py-12" testId={testId}>
+    <ThemedFrame theme={theme} business={business ?? null} element="main" className="min-h-screen py-12" testId={testId}>
       <Card title={title} className={cn('w-full', WIDTH[width])}>
         <div className="flex flex-col gap-3 p-3">{children}</div>
       </Card>
@@ -20,8 +32,11 @@ export function VisitorPage({ title, width = 'md', testId, theme, children }: { 
   );
 }
 
-export function ThemedFrame({ theme, brand, element = 'div', className, testId, children }: { theme: CheckoutTheme | null | undefined; brand: { name: string; logoUrl?: string; background?: string }; element?: 'main' | 'div'; className?: string; testId?: string; children: ReactNode }) {
-  const look = pageLook(theme, brand);
+export function ThemedFrame({ theme, business, element = 'div', className, testId, children }: { theme: CheckoutTheme | null | undefined; business: PageBusiness | null; element?: 'main' | 'div'; className?: string; testId?: string; children: ReactNode }) {
+  const { brand } = useApp();
+  const look = pageLook(theme, business?.logoUrl ?? null, brand);
+  const [broken, setBroken] = useState<string | null>(null);
+  const logo = look.logoUrl !== null && look.logoUrl !== broken ? look.logoUrl : null;
   const Frame = element;
   return (
     <Frame
@@ -31,7 +46,13 @@ export function ThemedFrame({ theme, brand, element = 'div', className, testId, 
       data-testid={testId}
     >
       {look.css ? <style>{look.css}</style> : null}
-      {look.logoUrl ? <img src={look.logoUrl} alt={brand.name} className="max-h-12 max-w-48 object-contain" data-testid="visitor-logo" /> : null}
+      {logo ? (
+        <img src={logo} alt={business?.name ?? ''} className="max-h-12 max-w-48 object-contain" onError={() => setBroken(logo)} data-testid="visitor-logo" />
+      ) : business?.name ? (
+        <p className={cn('max-w-full truncate text-title-sm', look.background && darkBackground(look.background) ? 'text-surface' : 'text-text')} data-testid="visitor-business">
+          {business.name}
+        </p>
+      ) : null}
       {children}
     </Frame>
   );

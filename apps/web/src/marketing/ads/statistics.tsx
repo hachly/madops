@@ -46,7 +46,6 @@ function AllStatistics({ subAccountId, search, set }: AdTabProps) {
         <EmptyState
           icon={Plug}
           title={t('ads.campaigns.noAccountTitle')}
-          description={t('ads.statistics.noAccountDescription')}
           action={
             <Button variant="primary" onClick={() => set({ tab: 'settings' })} data-testid="ads-statistics-connect">
               {t('ads.campaigns.noAccountAction')}
@@ -123,7 +122,6 @@ function AllStatistics({ subAccountId, search, set }: AdTabProps) {
                 rows={shown}
                 name={name}
                 columns={[...figureColumns.slice(0, 1), ...saleColumns, ...figureColumns.slice(1)]}
-                lead={<p className="text-body-medium text-text">{t('ads.statistics.count', { count: format.number(shown.length) })}</p>}
                 search={{ value: q, onChange: setQ, placeholder: t('ads.statistics.search') }}
                 fileName={`ad-campaigns-${period.from}-${period.to}.csv`}
                 emptyText={list.data === undefined ? t('ads.statistics.loading') : rows.length === 0 ? t('ads.statistics.noCampaigns') : t('ads.statistics.noMatch')}

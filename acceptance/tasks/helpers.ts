@@ -70,7 +70,7 @@ export async function countNamed(h: Harness, expect: Expect, name: string): Prom
 
 export async function notices(h: Harness, expect: Expect, who: string, recordId: string): Promise<number> {
   const list = await done(expect, rest(h, who), R.NotificationList, {}, `reading ${who}'s Notifications`);
-  return list.notifications.filter((n) => n.recordId === recordId).length;
+  return list.notifications.filter((n) => n.recordId === recordId).reduce((sum, n) => sum + n.count, 0);
 }
 
 export async function beforeAfter(h: Harness, expect: Expect, recordId: string, before: string, after: string, what: string): Promise<void> {

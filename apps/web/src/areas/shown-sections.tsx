@@ -7,7 +7,7 @@ import { useOptionalApi, useSession } from '../api/api-context.tsx';
 import { isSingleBusiness } from '../api/session.ts';
 import { mayShow, useMay } from '../shared/may.tsx';
 import { AccountScope } from '../shell/scope.tsx';
-import { areaCommands, atAccount, clientSettingsSections, settingsSections, settingsToolsAtAccount, settingsToolsHere } from './index.ts';
+import { areaCommands, commandToolsHere, atAccount, clientSettingsSections, settingsSections, settingsToolsAtAccount, settingsToolsHere } from './index.ts';
 import type { AreaCommand, SettingsSection } from './types.ts';
 
 export function useShownSections(): { shown: readonly SettingsSection[]; sections: readonly SettingsSection[]; probe: ReactNode } {
@@ -39,6 +39,13 @@ export function useShownCommands(commands: readonly AreaCommand[] = areaCommands
   const api = useOptionalApi();
   const single = isSingleBusiness(useSession().session);
   const account = useMay(commandToolsAtAccount, { failedIsNone: true });
-  const shown = commands.filter((c) => c.atAccount === undefined || (!single && (!api || mayShow(account.may, c.atAccount))));
-  return { shown, probe: api && commands.some((c) => c.atAccount !== undefined) ? <AccountScope>{account.probe}</AccountScope> : null };
+  const here = useMay(commandToolsHere, { failedIsNone: true });
+  const shown = commands.filter((c) => (!api || mayShow(here.may, c.tool)) && (c.atAccount === undefined || (!single && (!api || mayShow(account.may, c.atAccount)))));
+  const probe = api ? (
+    <>
+      {commands.some((c) => c.tool !== undefined) ? here.probe : null}
+      {commands.some((c) => c.atAccount !== undefined) ? <AccountScope>{account.probe}</AccountScope> : null}
+    </>
+  ) : null;
+  return { shown, probe };
 }

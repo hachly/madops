@@ -16,6 +16,7 @@ export const opensInEditor = (type: ListType): boolean => type === 'website' || 
 export const FORM_TYPES: readonly ProjectType[] = ['form', 'survey', 'quiz'];
 
 export interface ListItem {
+  source: "static" | "rendered";
   id: string;
   type: ListType;
   name: string;
@@ -63,6 +64,7 @@ export interface SitePage {
 }
 
 export interface Project {
+  source: "static" | "rendered";
   id: string;
   type: ProjectType;
   name: string;

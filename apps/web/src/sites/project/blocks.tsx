@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
-import { Blocks, MoreHorizontal } from 'lucide-react';
+import { Badge, Button, Card, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
+import { MoreHorizontal } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
@@ -39,16 +39,13 @@ export function BlocksPart({ project }: { project: Project }) {
   const act = useAct();
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-blocks-view">
-      <div className="flex flex-col gap-0.5">
-        <h2 className="text-title-sm text-text">{t('sites.blocks.title')}</h2>
-        <p className="text-body text-text-muted">{t('sites.blocks.description')}</p>
-      </div>
+      <h2 className="text-title-sm text-text">{t('sites.blocks.title')}</h2>
       <SaveBlockCard project={project} />
+      {list.data && list.data.blocks.length === 0 ? null : (
       <Card title={t('sites.blocks.list')}>
         <div className="flex flex-col gap-2 p-3">
           {list.error && !list.data ? <ReadNotice title={t('sites.list.readError')} error={list.error} /> : null}
           {!list.data && !list.error ? <Skeleton className="h-row w-full" /> : null}
-          {list.data && list.data.blocks.length === 0 ? <EmptyState icon={Blocks} title={t('sites.blocks.none')} description={t('sites.blocks.noneDescription')} /> : null}
           {list.data && list.data.blocks.length > 0 ? (
             <ul className="flex flex-col divide-y divide-border rounded-md border border-border" data-testid="block-list">
               {list.data.blocks.map((b) => (
@@ -84,6 +81,7 @@ export function BlocksPart({ project }: { project: Project }) {
           ) : null}
         </div>
       </Card>
+      )}
       {renaming ? <RenameBlock block={renaming} onClose={() => setRenaming(null)} /> : null}
       {using ? <UsageDialog block={using} onClose={() => setUsing(null)} /> : null}
     </section>

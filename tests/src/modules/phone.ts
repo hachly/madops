@@ -2,11 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { AREA_CODES, CALL_FALLBACK_ANSWER, CARRIER_SEAM, POOL_SCRIPT, createPhone, relayCarrier, type Carrier } from '@mados/phone';
-import { createScriptHost } from '@mados/platform-module';
-import { createWalletPricing } from '@mados/wallet';
+import { AREA_CODES, CALL_FALLBACK_ANSWER, CARRIER_SEAM, relayCarrier, type Carrier } from '@mados/phone';
+import { bridgeMethods, bridged } from '../rust-server.ts';
 import { textingNumber } from '../texting-number.ts';
 import { defineHarnessModule, type ObjectMaker } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 const ADDRESS = { lines: ['1 Main Street'], city: 'Washington', region: 'DC', postalCode: '20001', country: 'US' };
 const AREAS = ['646', '718', '917', '347', '929', '628', '415', '510'];
@@ -15,7 +15,7 @@ const SENDER_NAME = 'MakerName';
 export default defineHarnessModule({
   name: 'phone',
   after: ['contacts'],
-  compose({ pools, db, fakes, now, options, harness }) {
+  compose({ pools, sideDb, fakes, now, options, rust }) {
     const relayed = options.relay?.phone === true;
     const softphone = options.relay?.softphone === true;
     const keyOf = (account: string) => ({ id: `SK${account.slice(2)}`, secret: `softphone-secret-${account}` });
@@ -47,15 +47,34 @@ export default defineHarnessModule({
       fakes.relay.serve(CARRIER_SEAM, softphone ? atTheRelay(fakes.carrierProvider) : fakes.carrierProvider);
       fakes.relay.events(fakes.carrierProvider.provider, { fallback: CALL_FALLBACK_ANSWER, live: (request) => !/\\?"event\\?":\\?"(drop-delivered|drop-failed|recording|completed)\\?"/.test(request.body) && /\\?"carrierCallId\\?"/.test(request.body) });
     }
-    const carrier = relayed ? relayCarrier(fakes.relay.connector, { provider: fakes.carrierProvider.provider, optional: ['joinCampaign', 'useCases', 'withdraw', 'senderName', ...(softphone ? (['softphoneToken'] as const) : [])] }) : softphone ? withSoftphone(fakes.carrierProvider) : fakes.carrierProvider;
-    const guidePrice = (item: string, units: number): number => {
-      const guide = harness().workerParts.reservations?.guidePrice;
-      if (!guide) throw new Error('the phone guide needs the Wallet price book');
-      return guide(item, units);
-    };
-    const prices = () => harness().workerParts.reservations?.routes ?? null;
-    const phone = createPhone({ pools, db, carrier, now, guidePrice, pricing: createWalletPricing({ migrator: pools.migrator, now }), prices });
-    const scripts = createScriptHost({ migrator: pools.migrator, scripts: [POOL_SCRIPT] });
+    const supplied = options.providers?.phone?.({ pools, sideDb, fakes });
+    const carrier = supplied?.carrier ?? (relayed ? relayCarrier(fakes.relay.connector, { provider: fakes.carrierProvider.provider, optional: ['joinCampaign', 'useCases', 'withdraw', 'senderName', ...(softphone ? (['softphoneToken'] as const) : [])] }) : softphone ? withSoftphone(fakes.carrierProvider) : fakes.carrierProvider);
+    const settle = () => fakes.voice.endsReported();
+    const reach = carrier as unknown as Record<string, unknown>;
+    const optional = ['joinCampaign', 'useCases', 'withdraw', 'softphoneToken', 'callCountries', 'senderName'];
+    let bound = false;
+    rust.bridge('fakes/carrier/describe', bridged(() => {
+      if (!bound) {
+        const server = rust.server();
+        const each = server.each.bind(server);
+        // The voice fake detects its own callbacks through AsyncLocalStorage, which an HTTP round trip loses.
+        server.each = async (name, input) => {
+          const result = await each(name, input);
+          if (name === 'settle') await settle();
+          return result;
+        };
+        bound = true;
+      }
+      return {
+        provider: carrier.provider,
+        optional: optional.filter((method) => typeof reach[method] === 'function'),
+        soleProprietorConfirms: carrier.soleProprietorConfirms ?? null,
+        files: !!supplied?.files,
+        links: !!supplied?.links,
+      };
+    }));
+    if (supplied?.links) bridgeMethods((route, handler) => rust.bridge(route, handler), 'fakes/phone/links', supplied.links, ['publicUrl']);
+    bridgeMethods((route, handler) => rust.bridge(route, handler), 'fakes/carrier', carrier, CARRIER_SEAM.methods);
     let next = 0;
     const fresh = (tollFree = false) => {
       const n = next++;
@@ -165,9 +184,7 @@ export default defineHarnessModule({
         : ringing(context);
 
     return {
-      tools: phone.tools,
-      undoTargets: phone.undoTargets,
-      fileOwners: phone.fileOwners,
+      tools: moduleTools('phone'),
       exampleFills: {
         'verified-numbers.verify': async ({ input, call, fakes: given }) => {
           const { rows } = await pools.migrator.query<{ number: string | null }>("SELECT data ->> 'number' AS number FROM phone.objects WHERE id = $1 AND kind = 'verified-number'", [input['id']]);
@@ -181,10 +198,7 @@ export default defineHarnessModule({
         },
       },
       webhooks: { [fakes.carrierProvider.provider]: 'phone.events.receive' },
-      settle: () => fakes.voice.endsReported(),
-      drain: () => fakes.voice.endsReported(),
       operatorTools: ['a2p-brands.requests.decide', 'sender-names.registrations.decide'],
-      routes: [{ path: `/${POOL_SCRIPT.path}/*`, fetch: (request) => scripts.fetch(request) }],
       makers: {
         'phone-numbers:toSubAccount': async ({ call }) => idOf(await call('clients.create', { name: `Moved to ${next++}`, timeZone: 'UTC' })),
         number,

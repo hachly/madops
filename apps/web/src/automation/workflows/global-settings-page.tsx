@@ -55,11 +55,8 @@ function GlobalSettings() {
           {!now && !current.error ? <Skeleton className="h-24 w-full" /> : null}
           {now ? (
             <>
-              <div className="flex items-start justify-between gap-4">
-                <div className="flex flex-col">
-                  <Label htmlFor="error-notifications-on">{t('automation.globalSettings.errors')}</Label>
-                  <span className="text-caption text-text-muted">{t('automation.globalSettings.errors.description')}</span>
-                </div>
+              <div className="flex items-center justify-between gap-4">
+                <Label htmlFor="error-notifications-on">{t('automation.globalSettings.errors')}</Label>
                 <Switch id="error-notifications-on" checked={now.enabled} disabled={readOnly || busy} onCheckedChange={(on) => void save({ enabled: on })} data-testid="error-notifications-on" />
               </div>
               {now.enabled ? (
@@ -193,7 +190,7 @@ function PausesCard({ readOnly }: { readOnly: boolean }) {
       data-testid="workflows-pauses"
     >
       <div className="flex flex-col gap-3 px-4 pb-4">
-        <p className="text-small text-text-muted">{t('automation.globalSettings.pausesDescription', { most: format.number(most) })}</p>
+        <p className="text-small text-text-muted">{t('automation.globalSettings.pausesDescription')}</p>
         {list.error ? <ReadNotice title={t('automation.globalSettings.readError')} error={list.error} /> : null}
         {!list.data && !list.error ? <Skeleton className="h-16 w-full" /> : null}
         {error && !shown.some((_, i) => atRow(i)) ? <Notice tone="danger" title={t('automation.globalSettings.notSaved')} description={error.message} /> : null}
@@ -240,7 +237,6 @@ function PausesCard({ readOnly }: { readOnly: boolean }) {
             );
           })}
         </ol>
-        {shown.length === 0 && list.data ? <p className="text-body text-text-muted">{t('automation.globalSettings.noPauses')}</p> : null}
         {readOnly ? null : (
           <Button size="sm" variant="ghost" className="self-start" disabled={shown.length >= most} onClick={() => add()} data-testid="pause-add">
             <Icon icon={Plus} size="sm" />

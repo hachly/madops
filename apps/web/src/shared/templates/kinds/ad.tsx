@@ -6,7 +6,7 @@ import { Avatar, Icon } from '@mados/ui';
 import type { TemplateCard } from '@mados/shared/templates';
 import { Copy, Image } from 'lucide-react';
 import { useMemo } from 'react';
-import { useToolQuery } from '../../../api/api-context.tsx';
+import { useApi, useToolQuery } from '../../../api/api-context.tsx';
 import type { ToolOutput } from '../../../api/tools.generated.ts';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
@@ -104,6 +104,7 @@ export function useAdExtras(enabled: boolean, context: TemplateContext): Templat
   const { t, format } = useApp();
   const act = useAct();
   const objectiveWords = useObjectiveWords();
+  const { cache } = useApi();
   const list = useToolQuery('ad-templates.list', enabled ? {} : null);
   const data = list.data;
   const byId = useMemo(() => new Map<string, AdTemplate>((data?.templates ?? []).map((x) => [x.id, x])), [data]);
@@ -118,6 +119,12 @@ export function useAdExtras(enabled: boolean, context: TemplateContext): Templat
       tool: 'ad-templates.update',
       input: { id: x.id, favorite: !x.favorite },
       done: () => t(x.favorite ? 'ads.templates.unfavourited' : 'ads.templates.favourited', { name: x.name }),
+      apply: (saved) => {
+        cache.update<ToolOutput<'ad-templates.list'>>('ad-templates.list', (page, input) => {
+          if (input['favorite'] !== undefined || !page.templates.some((item) => item.id === saved.id)) return page;
+          return { ...page, templates: page.templates.map((item) => (item.id === saved.id ? { ...item, favorite: saved.favorite } : item)) };
+        });
+      },
       refresh: ['ad-templates.list', 'templates.list'],
     });
   };

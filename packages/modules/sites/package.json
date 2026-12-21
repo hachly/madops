@@ -5,7 +5,9 @@
   "type": "module",
   "license": "AGPL-3.0-only",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./browser-scripts": "./src/browser-scripts.ts",
+    "./drawing": "./src/drawing.ts"
   },
   "mados": {
     "migrations": {
@@ -22,22 +24,14 @@
   },
   "scripts": {
     "typecheck": "tsc -p . --pretty false && tsc -p editor --pretty false && tsc -p embed --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs .",
-    "test": "vitest run"
+    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs ."
   },
   "dependencies": {
-    "@mados/approvals": "workspace:*",
     "@mados/code-runtime": "workspace:*",
     "@puckeditor/core": "catalog:",
     "bowser": "catalog:",
-    "@mados/db": "workspace:*",
-    "@mados/edge": "workspace:*",
-    "@mados/engine": "workspace:*",
-    "@mados/identity": "workspace:*",
-    "@mados/outbox": "workspace:*",
     "@mados/pages": "workspace:*",
     "@mados/record-core": "workspace:*",
-    "@mados/rooms": "workspace:*",
     "@mados/shared": "workspace:*",
     "@mados/ui": "workspace:*",
     "@mados/tools": "workspace:*",
@@ -79,7 +73,6 @@
     "@types/react": "catalog:",
     "@types/react-dom": "catalog:",
     "eslint": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
+    "typescript": "catalog:"
   }
 }

@@ -59,9 +59,9 @@ export function liveKitMeetingRooms(options: LiveKitMeetingOptions): LiveRooms {
       if (recordings === undefined) return null;
       let done: EgressInfo[] = [];
       const tries = Math.max(1, Math.ceil((options.finishWithinMs ?? 60_000) / POLL_MS));
-      for (let i = 0; i < tries; i++) {
+      for (let attempt = 1; attempt <= tries; attempt++) {
         const all = await egress.listEgress({ roomName: room });
-        if (!all.some((e) => WRITING.has(e.status))) {
+        if (attempt === tries || !all.some((e) => WRITING.has(e.status))) {
           done = all.filter((e) => e.status === EgressStatus.EGRESS_COMPLETE);
           break;
         }

@@ -33,7 +33,7 @@ export function TriggerLinks() {
           {t('marketing.links.new')}
         </Button>
       </div>
-      <ReadState query={list} empty={(d) => d.links.filter((l) => l.status !== 'deleted').length === 0} icon={Link2} emptyTitle={t('marketing.links.empty')} emptyDescription={t('marketing.links.emptyDescription')} testId="trigger-links">
+      <ReadState query={list} empty={(d) => d.links.filter((l) => l.status !== 'deleted').length === 0} icon={Link2} emptyTitle={t('marketing.links.empty')} testId="trigger-links">
         {(d) => (
           <Table data-testid="trigger-links-table">
             <TableHeader>
@@ -130,7 +130,7 @@ function LinkDialog({ link, onClose }: { link: Link | 'new' | null; onClose: () 
   };
   return (
     <Dialog open={link !== null} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={link === 'new' ? t('marketing.links.new') : t('marketing.links.edit')} description={t('marketing.links.description')} closeLabel={t('shell.close')} data-testid="trigger-link-dialog">
+      <DialogContent title={link === 'new' ? t('marketing.links.new') : t('marketing.links.edit')} closeLabel={t('shell.close')} data-testid="trigger-link-dialog">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {
@@ -155,7 +155,6 @@ function LinkDialog({ link, onClose }: { link: Link | 'new' | null; onClose: () 
           </div>
           {made ? (
             <>
-              <p className="text-body text-text-muted">{t('marketing.links.madeNote')}</p>
               <CopyLine value={made} testId="trigger-link-short" />
               <CreateFooter onCancel={onClose} action={t('create.done')} onAction={onClose} testId="trigger-link-done" />
             </>
@@ -202,9 +201,7 @@ function StatsDialog({ link, onClose }: { link: Link | null; onClose: () => void
                     </li>
                   ))}
                 </ul>
-              ) : (
-                <p className="text-body text-text-muted">{t('marketing.links.noOpens')}</p>
-              )}
+              ) : null}
             </div>
           )}
         </ReadState>

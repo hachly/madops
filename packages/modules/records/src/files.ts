@@ -2,20 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import type { ClientBase, Pool } from 'pg';
 import type { Place } from '@mados/record-core';
 import { readClaims, signClaims } from '@mados/tools';
 import type { FileLinks, FileStore } from './types.ts';
-
-export const FILE_SIZE_LIMIT_BYTES = 25 * 1024 * 1024;
 export const FILE_LINK_MAX_SECONDS = 15 * 60;
-
-export function base64Size(content: string): number {
-  const clean = content.replace(/\s/g, '');
-  const padding = clean.endsWith('==') ? 2 : clean.endsWith('=') ? 1 : 0;
-  return Math.floor((clean.length * 3) / 4) - padding;
-}
 
 export const FILE_LINK_SECONDS = 11 * 60;
 const FILE_LINK_STEP_SECONDS = 5 * 60;
@@ -232,8 +224,4 @@ function inParts(store: FileStore, place: Place, key: string, from: number, to: 
     },
     { highWaterMark: 1 },
   );
-}
-
-export function randomSecret(): Buffer {
-  return randomBytes(32);
 }

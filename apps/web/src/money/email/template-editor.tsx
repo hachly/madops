@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, cn, Dialog, DialogContent, FieldRow, FieldRowsStacked, Icon, Input, Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger, Notice, Skeleton, Tabs, TabsList, TabsTrigger, Tooltip } from '@mados/ui';
+import { Button, cn, Dialog, DialogContent, FieldRow, FieldRowsStacked, Icon, Input, Menu, MenuContent, MenuItem, MenuLabel, MenuTrigger, Notice, Skeleton, Tabs, TabsList, TabsTrigger, Tooltip } from '@mados/ui';
 import { sameValue } from '@mados/shared';
-import { Link, useParams } from '@tanstack/react-router';
+import { Link, useLocation, useParams } from '@tanstack/react-router';
 import { ArrowLeft, BookmarkPlus, CircleAlert, CircleCheck, Cloud, CloudCheck, HardDrive, History, LoaderCircle, Monitor, MonitorSmartphone, Moon, PencilRuler, Plus, Redo2, Save, Send, SlidersHorizontal, Smartphone, Undo2, X } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
@@ -57,6 +57,7 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
   const { t, format } = useApp();
   const act = useAct();
   const api = useApi();
+  const backTo = useLocation({ select: (location) => location.state.backTo });
   const list = useToolQuery('email-templates.list', { limit: 200 });
   const components = useToolQuery('builder.components.list', { kind: 'email' });
   const look = useToolQuery('builder.format.get', {});
@@ -390,16 +391,32 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
     <><Icon icon={CloudCheck} size="sm" className="text-success" />{t('money.email.state.saved', { version: saved.version })}</>
   );
 
+  const sendTest = (
+    <span className="inline-flex">
+      <Button onClick={() => setTesting(true)} disabled={dirty} data-testid="send-test">
+        <Icon icon={Send} size="sm" />
+        <span className="max-md:sr-only">{t('money.email.sendTest')}</span>
+      </Button>
+    </span>
+  );
+
   return (
     <div className="flex h-dvh flex-col bg-bg" data-testid="template-editor">
       {mayProbe}
       <header className="z-20 flex h-top-bar shrink-0 items-center gap-2 bg-surface px-3 shadow-top-bar">
-        <Tooltip label={t('money.email.title')}>
+        <Tooltip label={backTo?.label ?? t('money.email.title')}>
           <Button variant="ghost" size="sm" asChild>
-            <Link to="/s/$subAccountId/email-templates" params={{ subAccountId }} data-testid="editor-back">
-              <Icon icon={ArrowLeft} size="sm" className="rtl:-scale-x-100" />
-              <span className="max-xl:sr-only">{t('money.email.title')}</span>
-            </Link>
+            {backTo ? (
+              <Link to={backTo.href} data-testid="editor-back">
+                <Icon icon={ArrowLeft} size="sm" className="rtl:-scale-x-100" />
+                <span className="max-xl:sr-only">{backTo.label}</span>
+              </Link>
+            ) : (
+              <Link to="/s/$subAccountId/email-templates" params={{ subAccountId }} data-testid="editor-back">
+                <Icon icon={ArrowLeft} size="sm" className="rtl:-scale-x-100" />
+                <span className="max-xl:sr-only">{t('money.email.title')}</span>
+              </Link>
+            )}
           </Button>
         </Tooltip>
         <Input aria-label={t('money.email.name')} className="w-48 max-md:w-32" value={now.name} onChange={(e) => change({ name: e.target.value }, 'name')} data-testid="editor-name" />
@@ -423,14 +440,7 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
         <span className="flex shrink-0 items-center gap-1.5 text-small text-text-muted max-lg:sr-only" role="status" aria-live="polite" data-testid="save-state" data-state={busy ? 'saving' : dirty ? 'unsaved' : 'saved'} data-draft={draftState}>
           {state}
         </span>
-        <Tooltip label={dirty ? t('money.email.state.testSaveFirst') : t('money.email.sendTestDescription')}>
-          <span className="inline-flex">
-            <Button onClick={() => setTesting(true)} disabled={dirty} data-testid="send-test">
-              <Icon icon={Send} size="sm" />
-              <span className="max-md:sr-only">{t('money.email.sendTest')}</span>
-            </Button>
-          </span>
-        </Tooltip>
+        {dirty ? <Tooltip label={t('money.email.state.testSaveFirst')}>{sendTest}</Tooltip> : sendTest}
         <Button variant="primary" onClick={() => void save()} disabled={busy || !dirty || !now.name.trim()} data-testid="template-save">
           <Icon icon={Save} size="sm" />
           {t('money.email.save')}
@@ -549,7 +559,7 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
             <Notice
               tone="info"
               title={t('money.email.kept.title', { when: format.dateTime(new Date(offer.at)) })}
-              description={offer.version === saved.version ? t('money.email.kept.description') : t('money.email.kept.older', { version: offer.version, now: saved.version })}
+              {...(offer.version === saved.version ? {} : { description: t('money.email.kept.older', { version: offer.version, now: saved.version }) })}
               data-testid="kept-offer"
               action={
                 <div className="flex gap-2">
@@ -717,7 +727,6 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
                           );
                         })}
                       </div>
-                      <p className="text-caption text-text-muted">{t('money.email.show.help')}</p>
                     </section>
                   ) : null}
                 </>
@@ -727,14 +736,9 @@ function TemplateEditor({ subAccountId, templateId }: { subAccountId: string; te
             </div>
             </FieldRowsStacked.Provider>
           ) : (
-            <div className="flex flex-col gap-4 p-4" data-testid="email-panel">
-              <h2 className="text-body-medium">{t('money.email.canvas.email')}</h2>
-              <p className="text-small text-text-muted">{t('money.email.pickBlock')}</p>
-              <div className="flex flex-col gap-2">
-                <h3 className="text-caption-medium text-text-muted">{t('money.email.checks')}</h3>
-                {checks}
-                <Badge tone="neutral" className="self-start">{t('money.email.version', { version: saved.version })}</Badge>
-              </div>
+            <div className="flex flex-col gap-2 p-4" data-testid="email-panel">
+              <h2 className="text-caption-medium text-text-muted">{t('money.email.checks')}</h2>
+              {checks}
             </div>
           )}
         </aside>
@@ -784,7 +788,7 @@ function TestDialog({ open, template, onClose }: { open: boolean; template: Temp
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('money.email.sendTest')} description={t('money.email.sendTestDescription')} closeLabel={t('shell.close')} data-testid="test-dialog">
+      <DialogContent title={t('money.email.sendTest')} closeLabel={t('shell.close')} data-testid="test-dialog">
         <div className="flex flex-col gap-3">
           {error?.beyond('to') ? <Notice tone="danger" title={t('money.email.testRefused')} description={error.beyond('to')} /> : null}
           <FieldRow label={t('money.email.to')} htmlFor="test-to" error={error?.fieldMessage('to') ?? null}>

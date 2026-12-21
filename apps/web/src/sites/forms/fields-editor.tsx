@@ -69,14 +69,11 @@ export function FieldsEditor({ form, onPending }: { form: Form; onPending?: (fie
           return { key: freshKey(type, all), label: t(`shared.questions.type.${type}` as MessageKey), type, ...(mapTo ? { mapTo } : {}), ...(type === 'choice' ? { options: [] } : {}) };
         }}
         extras={(field, index, patch) => (form.kind === 'quiz' && field.type === 'choice' && (field.options ?? []).length > 0 ? <QuizScores field={field} index={index} onChange={patch} /> : null)}
-        words={{ add: t('sites.form.addField'), empty: t('sites.form.noFields') }}
+        words={{ add: t('sites.form.addField') }}
         lead={
-          <div className="flex flex-col gap-0.5">
-            <h2 id="form-fields-title" className="text-title-sm text-text">
-              {t('sites.form.fields')}
-            </h2>
-            <p className="text-body text-text-muted">{t('sites.form.fieldsDescription')}</p>
-          </div>
+          <h2 id="form-fields-title" className="text-title-sm text-text">
+            {t('sites.form.fields')}
+          </h2>
         }
         notices={
           <>
@@ -86,7 +83,6 @@ export function FieldsEditor({ form, onPending }: { form: Form; onPending?: (fie
         }
       />
       <div className="flex items-center justify-end gap-2">
-        {dirty ? <span className="text-small text-text-muted">{t('sites.form.unsaved')}</span> : null}
         <Button variant="ghost" disabled={!dirty || busy} onClick={() => setFields(form.fields)}>
           {t('sites.form.discard')}
         </Button>

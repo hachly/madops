@@ -262,17 +262,19 @@ export class Wallet {
   async openAccount(o: { accountId: string; agencyCurrency?: string }): Promise<void> {
     const a = o.accountId;
     const P = this.pool;
-    const ours = async (c: string, ledger: string, type: string, holder = 'ours') =>
-      this.accounts.ensure(P, { code: c, ledger, type, liabilityHolder: holder });
-    await ours(code.promoExpense, USD, 'promo_expense');
-    await ours(code.refundsDue, USD, 'refunds_due');
-    await ours(code.disputeFees, USD, 'dispute_fees');
-    await ours(code.unattributed, USD, 'unattributed');
-    await ours(code.stripeOurs, USD, 'payment_account');
-    await ours(code.promoIssued, PROMO, 'promo_issued');
-    await ours(code.promoUsed, PROMO, 'promo_used');
-    const w = await this.accounts.ensure(P, { code: code.wallet(a), ledger: USD, type: 'account_wallet', accountId: a, liabilityHolder: 'ours' });
-    await this.accounts.ensure(P, { code: code.promo(a), ledger: PROMO, type: 'promo_unspent', accountId: a, liabilityHolder: 'ours' });
+    const ours = (code: string, ledger: string, type: string, accountId: string | null = null) => ({ code, ledger, type, accountId, liabilityHolder: 'ours' });
+    await this.accounts.ensureMany(P, [
+      ours(code.promoExpense, USD, 'promo_expense'),
+      ours(code.refundsDue, USD, 'refunds_due'),
+      ours(code.disputeFees, USD, 'dispute_fees'),
+      ours(code.unattributed, USD, 'unattributed'),
+      ours(code.stripeOurs, USD, 'payment_account'),
+      ours(code.promoIssued, PROMO, 'promo_issued'),
+      ours(code.promoUsed, PROMO, 'promo_used'),
+      ours(code.wallet(a), USD, 'account_wallet', a),
+      ours(code.promo(a), PROMO, 'promo_unspent', a),
+    ]);
+    const w = await this.accounts.id(P, code.wallet(a));
     await P.query(
       `insert into wallet.balance_row (id, kind, account_id, ledger, available_account_id, cause)
        values ($1, 'account', $2, $3, $4, 'open') on conflict do nothing`,
@@ -304,12 +306,14 @@ export class Wallet {
   }): Promise<void> {
     const { accountId: a, subAccountId: sub } = o;
     const P = this.pool;
-    const mine = (c: string, ledger: string, type: string, holder: string) =>
-      this.accounts.ensure(P, { code: c, ledger, type, accountId: a, subAccountId: sub, liabilityHolder: holder });
+    const mine = (code: string, ledger: string, type: string, liabilityHolder: string) => ({ code, ledger, type, accountId: a, subAccountId: sub, liabilityHolder });
     const rebillLedger = o.rebillCurrency ? await this.rebillingLedger(a, o.rebillCurrency) : null;
     const sliceFloor = o.sliceFloor ?? this.cfg.sliceFloor;
-    const sl = await mine(code.slice(a, sub), USD, 'budget_slice', 'ours');
-    const hd = await mine(code.held(a, sub), USD, 'reserved', 'ours');
+    const accounts = [mine(code.slice(a, sub), USD, 'budget_slice', 'ours'), mine(code.held(a, sub), USD, 'reserved', 'ours')];
+    if (rebillLedger) accounts.push(mine(code.cw(a, sub), rebillLedger, 'sub_account_wallet', 'agency'), mine(code.cwHeld(a, sub), rebillLedger, 'reserved', 'agency'));
+    await this.accounts.ensureMany(P, accounts);
+    const sl = await this.accounts.id(P, code.slice(a, sub));
+    const hd = await this.accounts.id(P, code.held(a, sub));
     await P.query(
       `insert into wallet.balance_row (id, kind, account_id, sub_account_id, ledger, available_account_id, reserved_account_id, floor, inbound_limit, refill_chunk, cause)
        values ($1, 'slice', $2, $3, $4, $5, $6, $7, $8, $9, 'open') on conflict do nothing`,
@@ -317,8 +321,8 @@ export class Wallet {
     );
     if (rebillLedger) {
       const ledger = rebillLedger;
-      const cw = await mine(code.cw(a, sub), ledger, 'sub_account_wallet', 'agency');
-      const ch = await mine(code.cwHeld(a, sub), ledger, 'reserved', 'agency');
+      const cw = await this.accounts.id(P, code.cw(a, sub));
+      const ch = await this.accounts.id(P, code.cwHeld(a, sub));
       const subFloor = o.subFloor ?? this.cfg.subFloor;
       await P.query(
         `insert into wallet.balance_row (id, kind, account_id, sub_account_id, ledger, available_account_id, reserved_account_id, floor, inbound_limit, cause)
@@ -331,14 +335,28 @@ export class Wallet {
   }
 
   async publishPrices(version: number, validFrom: Date, items: Record<string, PriceLine>): Promise<void> {
-    for (const [item, p] of Object.entries(items)) {
+    const lines = Object.entries(items);
+    if (lines.length > 0) {
+      await this.accounts.ensureMany(this.pool, lines.flatMap(([item, p]) => [
+        { code: code.usage(item), ledger: USD, type: 'usage', liabilityHolder: 'ours' },
+        { code: code.cost(p.provider), ledger: USD, type: 'cost', liabilityHolder: 'ours' },
+        { code: code.owed(p.provider), ledger: USD, type: 'provider_liability', liabilityHolder: `provider:${p.provider}` },
+      ]));
       await this.pool.query(
-        `insert into wallet.price_book (version, item, per_units, price, cost, provider, valid_from) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing`,
-        [version, item, p.per ?? 1, s(p.price), s(p.cost), p.provider, validFrom],
+        `insert into wallet.price_book (version, item, per_units, price, cost, provider, valid_from)
+         select $1, item, per_units, price, cost, provider, $2
+         from unnest($3::text[], $4::int[], $5::bigint[], $6::bigint[], $7::text[]) as p(item, per_units, price, cost, provider)
+         order by item on conflict do nothing`,
+        [
+          version,
+          validFrom,
+          lines.map(([item]) => item),
+          lines.map(([, p]) => p.per ?? 1),
+          lines.map(([, p]) => s(p.price)),
+          lines.map(([, p]) => s(p.cost)),
+          lines.map(([, p]) => p.provider),
+        ],
       );
-      await this.accounts.ensure(this.pool, { code: code.usage(item), ledger: USD, type: 'usage', liabilityHolder: 'ours' });
-      await this.accounts.ensure(this.pool, { code: code.cost(p.provider), ledger: USD, type: 'cost', liabilityHolder: 'ours' });
-      await this.accounts.ensure(this.pool, { code: code.owed(p.provider), ledger: USD, type: 'provider_liability', liabilityHolder: `provider:${p.provider}` });
     }
     await this.prices.load(this.pool);
   }
@@ -619,13 +637,20 @@ export class Wallet {
     const ids: string[] = [];
     const debits: string[] = [];
     const credits: string[] = [];
+    const accounts = await this.accounts.ensureMany(
+      tx,
+      lines.flatMap((l) => l.credit === code.rebill(accountId, l.item ?? '')
+        ? [{ code: l.credit, ledger: l.ledger, type: 'rebill', accountId, liabilityHolder: 'agency' }]
+        : []),
+      lines.flatMap((l) => [l.debit, l.credit]),
+    );
     for (const l of lines) {
       ids.push(uuidv7());
-      if (l.credit === code.rebill(accountId, l.item ?? '')) {
-        await this.accounts.ensure(tx, { code: l.credit, ledger: l.ledger, type: 'rebill', accountId, liabilityHolder: 'agency' });
-      }
-      debits.push(await this.accounts.id(tx, l.debit));
-      credits.push(await this.accounts.id(tx, l.credit));
+      const debit = accounts.get(l.debit);
+      const credit = accounts.get(l.credit);
+      if (!debit || !credit) throw new Error('Could not load all ledger accounts');
+      debits.push(debit.id);
+      credits.push(credit.id);
     }
     await tx.q(
       `insert into wallet.line (id, ledger, account_id, sub_account_id, kind, item, debit_account_id, credit_account_id, amount, op_id, applied_at)

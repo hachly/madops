@@ -12,6 +12,7 @@ import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { AiBox } from './ai-box.tsx';
 import type { WriteAdapter, WriteContext, WritePlace } from './write-with-ai-adapters.ts';
+import { DraftGaps, DraftSources, type DraftGap, type DraftSkipped, type DraftSource } from './write-with-ai-sources.tsx';
 
 export { editorAdapter, paragraphsOf, textareaAdapter, type WriteAdapter, type WriteContext, type WritePlace } from './write-with-ai-adapters.ts';
 
@@ -56,6 +57,9 @@ export function WriteWithAi({
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<string | null>(null);
   const [limit, setLimit] = useState<number | null>(null);
+  const [sources, setSources] = useState<readonly DraftSource[]>([]);
+  const [gaps, setGaps] = useState<readonly DraftGap[]>([]);
+  const [skipped, setSkipped] = useState<readonly DraftSkipped[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const [existing, setExisting] = useState('');
   const asked = useRef(0);
@@ -85,6 +89,9 @@ export function WriteWithAi({
       });
       if (mine !== asked.current) return;
       setLimit(answer.data.maxCharacters);
+      setSources(answer.data.sources);
+      setGaps(answer.data.gaps);
+      setSkipped(answer.data.skipped);
       if (answer.data.suggestion.trim() === '') setProblem(t('shared.writeAi.empty'));
       else setResult(answer.data.suggestion);
     } catch (error) {
@@ -155,7 +162,7 @@ export function WriteWithAi({
         align="start"
         side="top"
         {...(pane ? { collisionBoundary: pane } : {})}
-        className="flex w-104 max-w-(--radix-popover-content-available-width) min-w-72 flex-col gap-3 pointer-coarse:[&_button]:min-h-control pointer-coarse:[&_button]:min-w-control"
+        className="flex max-h-(--radix-popover-content-available-height) w-104 max-w-(--radix-popover-content-available-width) min-w-72 flex-col gap-3 overflow-y-auto pointer-coarse:[&_button]:min-h-control pointer-coarse:[&_button]:min-w-control"
         aria-label={label}
         onCloseAutoFocus={(e) => {
           if (placed.current) e.preventDefault();
@@ -226,7 +233,6 @@ export function WriteWithAi({
         ) : null}
         {existing.trim() !== '' ? (
           <div className="flex flex-col gap-1.5" data-testid={`${testId}-rewrites`}>
-            <span className="text-small text-text-muted">{t('shared.writeAi.rewriteHint')}</span>
             <div className="flex flex-wrap gap-1">
               {REWRITES.map((action) => (
                 <Button key={action} size="sm" variant="secondary" disabled={busy || (action === 'tone' && !toneWords)} title={action === 'tone' && !toneWords ? t('shared.writeAi.pickTone') : undefined} onClick={() => rewrite(action)} data-testid={`${testId}-${action}`}>
@@ -259,18 +265,17 @@ export function WriteWithAi({
         ) : null}
         {result !== null ? (
           <div className="flex flex-col gap-2" data-testid={`${testId}-result`}>
-            <div className="flex items-center justify-between gap-2">
-              <span className="text-small text-text-muted">{t('shared.writeAi.preview')}</span>
-              {limit !== null ? (
-                <span className={cn('font-mono text-mono-small', result.length > limit ? 'text-danger' : 'text-text-muted')} aria-label={t('shared.writeAi.count', { count: format.number(result.length), max: format.number(limit) })} data-testid={`${testId}-count`}>
-                  {format.number(result.length)}/{format.number(limit)}
-                </span>
-              ) : null}
-            </div>
+            {limit !== null ? (
+              <span className={cn('self-end font-mono text-mono-small', result.length > limit ? 'text-danger' : 'text-text-muted')} aria-label={t('shared.writeAi.count', { count: format.number(result.length), max: format.number(limit) })} data-testid={`${testId}-count`}>
+                {format.number(result.length)}/{format.number(limit)}
+              </span>
+            ) : null}
             {limit !== null && result.length > limit ? <Notice tone="warning" title={t('shared.writeAi.overLimit', { count: format.number(result.length), max: format.number(limit) })} data-testid={`${testId}-over`} /> : null}
             <p className="max-h-60 overflow-y-auto rounded-md border border-border bg-surface-subtle px-3 py-2 text-body whitespace-pre-wrap text-text" data-testid={`${testId}-suggestion`}>
               {result}
             </p>
+            <DraftSources sources={sources} skipped={skipped} testId={testId} />
+            <DraftGaps key={result} gaps={gaps} onWriteAgain={write} testId={testId} />
             <div className="flex flex-wrap items-center gap-2">
               <Button size="sm" variant="primary" onClick={() => done(adapter.insert)} data-testid={`${testId}-insert`}>
                 {t('shared.writeAi.insert')}

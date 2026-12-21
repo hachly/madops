@@ -4,37 +4,54 @@
 
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { draftsBelongTo } from '../shared/drafts.ts';
+import { cacheFor, clearCaches, FRESH_MS, ReadCache } from './read-cache.ts';
 import { endSession, renewSession } from './oidc.ts';
-import { readSession, SESSION_KEY, writeSession, type Session } from './session.ts';
+import { readSession, sameSessionUser, SESSION_KEY, writeSession, type Session } from './session.ts';
 import type { ToolInput, ToolName, ToolOutput } from './tools.generated.ts';
 import { createToolClient, ToolCallError, type CallOptions, type ChangeResult, type ToolClient } from './tools.ts';
+
+export { ReadCache, forgetUnobservedEverywhere, type LiveChangeScope } from './read-cache.ts';
 
 interface SessionValue {
   session: Session | null;
   setSession: (session: Session | null) => void;
+  isCurrent: () => boolean;
 }
 
 const SessionContext = createContext<SessionValue | null>(null);
 
 export function SessionProvider({ children }: { children: ReactNode }) {
   const [session, setState] = useState<Session | null>(() => readSession());
+  const active = useRef(session);
+  const generation = useRef(0);
+  const update = useCallback((next: Session | null) => {
+    if (active.current && !sameSessionUser(next, active.current)) {
+      generation.current++;
+      clearCaches();
+    }
+    active.current = next;
+    setState(next);
+  }, []);
   const setSession = useCallback((next: Session | null) => {
     if (next === null) {
       const ending = readSession();
       if (ending !== null) endSession(ending);
     }
-    setState(writeSession(next));
-  }, []);
+    update(writeSession(next));
+  }, [update]);
   useEffect(() => {
     const follow = (event: StorageEvent) => {
-      if (event.key === SESSION_KEY || event.key === null) setState(readSession());
+      if (event.key === SESSION_KEY || event.key === null) update(readSession());
     };
     window.addEventListener('storage', follow);
     return () => window.removeEventListener('storage', follow);
-  }, []);
+  }, [update]);
   const userId = session?.userId ?? null;
   useEffect(() => draftsBelongTo(userId), [userId]);
-  const value = useMemo(() => ({ session, setSession }), [session, setSession]);
+  const value = useMemo(() => {
+    const id = generation.current;
+    return { session, setSession, isCurrent: () => generation.current === id };
+  }, [session, setSession]);
   return <SessionContext.Provider value={value}>{children}</SessionContext.Provider>;
 }
 
@@ -42,140 +59,6 @@ export function useSession(): SessionValue {
   const value = useContext(SessionContext);
   if (!value) throw new Error('useSession needs a SessionProvider above it');
   return value;
-}
-
-type Listener = () => void;
-
-const isPlain = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && Object.getPrototypeOf(x) === Object.prototype;
-
-function keepEqual(prev: unknown, next: unknown): unknown {
-  if (prev === next) return prev;
-  if (Array.isArray(prev) && Array.isArray(next)) {
-    const out = next.map((item, i) => keepEqual(prev[i], item));
-    return out.length === prev.length && out.every((item, i) => item === prev[i]) ? prev : out;
-  }
-  if (isPlain(prev) && isPlain(next)) {
-    const keys = Object.keys(next);
-    let same = keys.length === Object.keys(prev).length;
-    const out: Record<string, unknown> = {};
-    for (const k of keys) {
-      out[k] = keepEqual(prev[k], next[k]);
-      if (!Object.hasOwn(prev, k) || out[k] !== prev[k]) same = false;
-    }
-    return same ? prev : out;
-  }
-  return next;
-}
-
-const HELD_BY: Readonly<Record<string, readonly string[]>> = {
-  'metrics.query': ['metrics.query-many'],
-  'clients.list': ['session.boot', 'clients.trash.names'],
-  'session.get': ['session.boot'],
-  'brands.theme.get': ['session.boot'],
-  'brands.menu.get': ['session.boot'],
-};
-
-export type LiveChangeScope = 'all' | 'workflow' | 'email-and-message';
-
-export class ReadCache {
-  readonly #entries = new Map<string, { data: unknown; at: number }>();
-  readonly #listeners = new Map<string, Map<Listener, boolean>>();
-  readonly #live = new Set<Listener>();
-  readonly #inflight = new Map<string, Promise<unknown>>();
-  readonly #stale = new Map<string, number>();
-
-  generation(key: string): number {
-    return this.#stale.get(key) ?? 0;
-  }
-
-  #bump(key: string): void {
-    this.#stale.set(key, this.generation(key) + 1);
-  }
-
-  static key(name: string, input: object): string {
-    return `${name} ${JSON.stringify(input)}`;
-  }
-
-  get<T>(key: string): { data: T; at: number } | undefined {
-    return this.#entries.get(key) as { data: T; at: number } | undefined;
-  }
-
-  set(key: string, data: unknown): void {
-    this.#entries.set(key, { data: keepEqual(this.#entries.get(key)?.data, data), at: Date.now() });
-    this.#listeners.get(key)?.forEach((_, listener) => listener());
-  }
-
-  update<T>(name: string, change: (data: T, input: Readonly<Record<string, unknown>>) => T): void {
-    for (const [key, entry] of this.#entries) {
-      if (!key.startsWith(`${name} `)) continue;
-      const input: unknown = JSON.parse(key.slice(name.length + 1));
-      this.set(key, change(entry.data as T, typeof input === 'object' && input !== null ? (input as Record<string, unknown>) : {}));
-    }
-  }
-
-  share<T>(key: string, start: () => Promise<T>): Promise<T> {
-    const running = this.#inflight.get(key);
-    if (running) return running as Promise<T>;
-    const read = start().finally(() => {
-      if (this.#inflight.get(key) === read) this.#inflight.delete(key);
-    });
-    this.#inflight.set(key, read);
-    return read;
-  }
-
-  invalidate(...asked: string[]): void {
-    const names = [...new Set(asked.flatMap((name) => [name, ...(HELD_BY[name] ?? [])]))];
-    for (const key of this.#inflight.keys()) {
-      if (names.some((name) => key.startsWith(`${name} `))) {
-        this.#bump(key);
-        this.#inflight.delete(key);
-      }
-    }
-    for (const [key, entry] of this.#entries) {
-      if (names.some((name) => key.startsWith(`${name} `))) {
-        this.#bump(key);
-        entry.at = 0;
-        this.#listeners.get(key)?.forEach((_, listener) => listener());
-      }
-    }
-  }
-
-  changedLive(scope: LiveChangeScope = 'all'): void {
-    const unaffected = (key: string): boolean => {
-      if (scope === 'workflow' && key.startsWith('calendars.list ')) return true;
-      const readers = this.#listeners.get(key);
-      return Boolean(scope === 'email-and-message' && readers?.size && [...readers.values()].every(Boolean));
-    };
-    for (const key of this.#inflight.keys()) {
-      if (unaffected(key)) continue;
-      this.#bump(key);
-      this.#inflight.delete(key);
-    }
-    for (const [key, entry] of this.#entries) {
-      if (unaffected(key)) continue;
-      this.#bump(key);
-      entry.at = 0;
-      this.#listeners.get(key)?.forEach((_, listener) => listener());
-    }
-    this.#live.forEach((listener) => listener());
-  }
-
-  onLive(listener: Listener): () => void {
-    this.#live.add(listener);
-    return () => this.#live.delete(listener);
-  }
-
-
-  observed(key: string): boolean {
-    return (this.#listeners.get(key)?.size ?? 0) > 0;
-  }
-
-  subscribe(key: string, listener: Listener, options?: { independentOfEmailDelivery: true }): () => void {
-    let readers = this.#listeners.get(key);
-    if (!readers) this.#listeners.set(key, (readers = new Map<Listener, boolean>()));
-    readers.set(listener, options?.independentOfEmailDelivery === true);
-    return () => readers.delete(listener);
-  }
 }
 
 export interface Api {
@@ -192,21 +75,17 @@ export interface Api {
 
 const ApiContext = createContext<Api | null>(null);
 
-const caches = new Map<string, ReadCache>();
-
 export function useScopedApi(session: Session, subAccountId: string | null, onExpired?: () => void): Api {
-  const { setSession } = useSession();
+  const { setSession, isCurrent } = useSession();
   const expired = useRef(onExpired);
   expired.current = onExpired;
   const current = useRef(session);
   current.current = session;
   return useMemo<Api>(() => {
-    const cacheKey = `${session.userId} ${subAccountId ?? 'account'}`;
-    let cache = caches.get(cacheKey);
-    if (!cache) caches.set(cacheKey, (cache = new ReadCache()));
+    const cache = cacheFor(session, subAccountId);
     const tools = createToolClient({
       baseUrl: `${window.location.origin}/api`,
-      session: () => current.current,
+      session: () => onExpired || isCurrent() ? current.current : null,
       subAccountId,
       renew: async () => {
         if (expired.current) {
@@ -215,6 +94,7 @@ export function useScopedApi(session: Session, subAccountId: string | null, onEx
         }
         const previous = current.current;
         const renewed = await renewSession(previous);
+        if (!isCurrent() || !sameSessionUser(current.current, session)) return null;
         if (renewed) current.current = renewed;
         else if (readSession()?.token === previous.token) setSession(null);
         return renewed;
@@ -236,12 +116,12 @@ export function useScopedApi(session: Session, subAccountId: string | null, onEx
       callNamed: (name, input, options) => tools.callNamed(name, input, options),
       changeNamed: (name, input, options) => tools.changeNamed(name, input, options),
     };
-  }, [session.userId, subAccountId, setSession]);
+  }, [session.userId, session.host, session.via, session.operator, subAccountId, setSession]);
 }
 
 export function ApiProvider({ session, subAccountId, children, onExpired }: { session: Session; subAccountId: string | null; children: ReactNode; onExpired?: () => void }) {
   const value = useScopedApi(session, subAccountId, onExpired);
-  return <ApiContext.Provider value={value}>{children}</ApiContext.Provider>;
+  return <ApiContext.Provider key={JSON.stringify([session.userId, session.host, session.via, session.operator])} value={value}>{children}</ApiContext.Provider>;
 }
 
 export function useOptionalApi(): Api | null {
@@ -262,9 +142,7 @@ export interface Query<T> {
   refresh: () => Promise<void>;
 }
 
-const FRESH_MS = 2_000;
-
-const LINK_READS: ReadonlySet<string> = new Set(['memberships.lessons.get', 'memberships.pages.open', 'memberships.portal.home']);
+const FRESH_ON_OPEN: ReadonlySet<string> = new Set(['conversations.get', 'memberships.lessons.get', 'memberships.pages.open', 'memberships.portal.home']);
 
 export function useToolQuery<N extends ToolName>(name: N, input: ToolInput<N> | null, refreshOnJoin = true): Query<ToolOutput<N>> {
   return useNamedToolQuery<ToolOutput<N>>(name, input, refreshOnJoin);
@@ -276,7 +154,7 @@ export function useNamedToolQuery<T>(name: string, input: object | null, refresh
   return useCachedToolRead(name, input, read, refreshOnJoin);
 }
 
-export function useCachedToolRead<I extends object, T>(name: string, input: I | null, read: (asked: I) => Promise<T>, refreshOnJoin = true): Query<T> {
+export function useCachedToolRead<I extends object, T>(name: string, input: I | null, read: (asked: I) => Promise<T>, refreshOnJoin = true, options?: { independentOfEmailDelivery: true }): Query<T> {
   const { cache } = useApi();
   const key = input === null ? null : ReadCache.key(name, input);
   const [, rerender] = useState(0);
@@ -284,49 +162,55 @@ export function useCachedToolRead<I extends object, T>(name: string, input: I | 
   const [refreshing, setRefreshing] = useState(false);
   const inputRef = useRef(input);
   inputRef.current = input;
-  const keyRef = useRef(key);
-  keyRef.current = key;
-  const openedAt = useRef(Date.now());
-  const answered = useRef(false);
+  const request = useMemo(() => ({ cache, key, openedAt: Date.now(), answered: false, active: true, generation: 0 }), [cache, key]);
+  const current = useRef(request);
+  current.current = request;
+  const kept = key === null ? undefined : cache.get<T>(key);
+  const needsOpen = FRESH_ON_OPEN.has(name) && !request.answered && kept !== undefined && kept.at < request.openedAt;
+  const entry = needsOpen ? undefined : kept;
 
   const refresh = useCallback(async () => {
-    if (key === null || inputRef.current === null) return;
-    setRefreshing(true);
+    if (key === null || inputRef.current === null || !request.active || request !== current.current) return;
+    const generation = ++request.generation;
+    const latest = () => request.active && request === current.current && request.generation === generation;
+    const asked = inputRef.current;
+    if (generation > 1 || cache.get(key)) setRefreshing(true);
     try {
-      const asked = inputRef.current;
-      const before = cache.generation(key);
-      const data = await cache.share(key, () => read(asked));
-      if (cache.generation(key) !== before) {
-        void refresh();
-        return;
+      while (latest()) {
+        if (await cache.load(key, () => read(asked))) {
+          request.answered = true;
+          if (latest()) setError(null);
+          return;
+        }
       }
-      answered.current = true;
-      cache.set(key, data);
-      if (keyRef.current === key) setError(null);
     } catch (caught) {
-      if (keyRef.current === key) setError(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
+      if (latest()) setError(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
     } finally {
-      setRefreshing(false);
+      if (latest()) setRefreshing(false);
     }
-  }, [cache, key, read]);
+  }, [cache, key, read, request]);
 
   useEffect(() => {
-    if (key === null) return;
     setError(null);
+    setRefreshing(false);
+    if (key === null) return;
+    request.active = true;
     const recheck = refreshOnJoin || !cache.observed(key);
-    const unsubscribe = cache.subscribe(key, () => {
+    const unsubscribe = cache.subscribe(key, (invalidated) => {
       rerender((n) => n + 1);
-      const entry = cache.get(key);
-      if (entry && entry.at === 0) void refresh();
-    });
-    const entry = cache.get(key);
-    if (!entry || entry.at === 0 || (recheck && Date.now() - entry.at > FRESH_MS)) void refresh();
-    return unsubscribe;
-  }, [cache, key, refresh, refreshOnJoin]);
+      if (invalidated) void refresh();
+    }, options);
+    const latest = cache.get(key);
+    if (latest !== kept) rerender((n) => n + 1);
+    if (!latest || latest.at === 0 || needsOpen || (recheck && Date.now() - latest.at > FRESH_MS)) void refresh();
+    return () => {
+      request.active = false;
+      unsubscribe();
+    };
+  }, [cache, key, refresh, refreshOnJoin, options, request]);
 
-  const kept = key === null ? undefined : cache.get<T>(key);
-  const entry = kept !== undefined && LINK_READS.has(name) && !answered.current && kept.at < openedAt.current ? undefined : kept;
-  return { data: entry?.data, error, loading: entry === undefined && error === null, refreshing, refresh };
+  const loading = entry === undefined && error === null;
+  return { data: entry?.data, error, loading, refreshing: refreshing || (key !== null && loading), refresh };
 }
 
 export function useLiveChange(refresh: () => void): void {

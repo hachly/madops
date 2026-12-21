@@ -134,7 +134,7 @@ export function Prospecting({ category, city, set }: ProspectingProps) {
           </IfMay>
         </div>
       </div>
-      <ReadState query={list} empty={(d) => d.prospects.length === 0} icon={Building2} emptyTitle={t('marketing.prospects.empty')} emptyDescription={t('marketing.prospects.emptyDescription')} testId="prospects">
+      <ReadState query={list} empty={(d) => d.prospects.length === 0} icon={Building2} emptyTitle={t('marketing.prospects.empty')} testId="prospects">
         {(d) => (
           <Table data-testid="prospects-table">
             <TableHeader>
@@ -258,7 +258,7 @@ function FindDialog({ open, onClose, onOpen, defaults }: { open: boolean; onClos
   };
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('marketing.prospects.find')} description={t('marketing.prospects.findDescription')} closeLabel={t('shell.close')} className="sm:max-w-2xl" data-testid="find-dialog">
+      <DialogContent title={t('marketing.prospects.find')} closeLabel={t('shell.close')} className="sm:max-w-2xl" data-testid="find-dialog">
         <form
           className="flex flex-wrap items-end gap-2"
           onSubmit={(e) => {
@@ -350,7 +350,7 @@ function AddProspectDialog({ open, onClose, onMade }: { open: boolean; onClose: 
   );
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('marketing.prospects.addByHand')} description={t('marketing.prospects.addByHandDescription')} closeLabel={t('shell.close')} data-testid="prospect-dialog">
+      <DialogContent title={t('marketing.prospects.addByHand')} closeLabel={t('shell.close')} data-testid="prospect-dialog">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {

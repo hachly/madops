@@ -17,7 +17,7 @@ export function SelectTrigger({ className, children, ...props }: ComponentProps<
     <SelectPrimitive.Trigger
       data-slot="select-trigger"
       className={cn(
-        'inline-flex h-control w-full min-w-0 items-center justify-between gap-2 rounded-sm border border-border-strong bg-surface px-3 text-body text-text shadow-xs transition-colors focus-visible:border-accent focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 data-placeholder:text-text-placeholder',
+        'inline-flex h-control w-full min-w-0 items-center justify-between gap-2 rounded-md border border-border-strong bg-surface px-3 text-body text-text shadow-xs transition-colors focus-visible:border-accent focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50 data-placeholder:text-text-placeholder',
         className,
       )}
       {...props}
@@ -38,7 +38,7 @@ export function SelectContent({ className, children, position = 'popper', ...pro
         position={position}
         sideOffset={4}
         className={cn(
-          'z-50 max-h-(--radix-select-content-available-height) min-w-(--radix-select-trigger-width) overflow-y-auto glass rounded-md border border-border p-1 text-text',
+          'z-50 max-h-(--radix-select-content-available-height) min-w-(--radix-select-trigger-width) overflow-y-auto glass rounded-lg border border-border p-1 text-text',
           className,
         )}
         {...props}
@@ -54,7 +54,7 @@ export function SelectItem({ className, children, ...props }: ComponentProps<typ
     <SelectPrimitive.Item
       data-slot="select-item"
       className={cn(
-        'relative flex h-control cursor-default select-none items-center rounded-sm ps-7 pe-2 text-body focus-visible:-outline-offset-2 data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-hover',
+        'relative flex h-control cursor-default select-none items-center rounded-mark ps-7 pe-2 text-body focus-visible:-outline-offset-2 data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-hover',
         className,
       )}
       {...props}
@@ -90,14 +90,37 @@ export function Switch({ className, ...props }: ComponentProps<typeof SwitchPrim
   );
 }
 
+const checkboxStyle = 'peer tap-area inline-flex size-checkbox shrink-0 items-center pointer-coarse:relative justify-center rounded-sm border-width-control border-border-control bg-surface text-accent-text transition-colors disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-accent data-[state=checked]:bg-accent data-[state=indeterminate]:border-accent data-[state=indeterminate]:bg-accent';
+
+export function RowCheckbox({ checked, onCheckedChange, ...props }: {
+  checked: boolean;
+  onCheckedChange: (next: boolean) => void;
+  'aria-label': string;
+  tabIndex?: number;
+}) {
+  return (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      data-state={checked ? 'checked' : 'unchecked'}
+      value="on"
+      data-slot="checkbox"
+      className={checkboxStyle}
+      onKeyDown={(event) => { if (event.key === 'Enter') event.preventDefault(); }}
+      onClick={() => onCheckedChange(!checked)}
+      {...props}
+    >
+      {checked && <span data-state="checked" className="pointer-events-none"><Icon icon={Check} size="xs" strong /></span>}
+    </button>
+  );
+}
+
 export function Checkbox({ className, ...props }: ComponentProps<typeof CheckboxPrimitive.Root>) {
   return (
     <CheckboxPrimitive.Root
       data-slot="checkbox"
-      className={cn(
-        'peer tap-area inline-flex size-checkbox shrink-0 items-center pointer-coarse:relative justify-center rounded-sm border-width-control border-border-control bg-surface text-accent-text transition-colors disabled:cursor-not-allowed disabled:opacity-50 data-[state=checked]:border-accent data-[state=checked]:bg-accent data-[state=indeterminate]:border-accent data-[state=indeterminate]:bg-accent',
-        className,
-      )}
+      className={cn(checkboxStyle, className)}
       {...props}
     >
       <CheckboxPrimitive.Indicator>

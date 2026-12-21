@@ -226,7 +226,6 @@ export function FieldDialog({ open, kind, field, folderId, fields, folders, onCl
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent
         title={field ? t('settings.fields.edit', { field: field.name }) : t('settings.fields.new')}
-        description={t('settings.fields.dialogDescription')}
         closeLabel={t('shell.close')}
         className="max-w-180"
       >
@@ -250,10 +249,7 @@ export function FieldDialog({ open, kind, field, folderId, fields, folders, onCl
               </Button>
               {advanced ? (
                 <FieldRow label={t('settings.fields.key')}>
-                  <div className="flex flex-col gap-1">
-                    <Mono className="flex min-h-control items-center text-text-secondary">{field.key}</Mono>
-                    <span className="text-small text-text-muted">{t('settings.fields.keyHint')}</span>
-                  </div>
+                  <Mono className="flex min-h-control items-center text-text-secondary">{field.key}</Mono>
                 </FieldRow>
               ) : null}
             </div>
@@ -413,7 +409,7 @@ export function FolderDialog({ open, kind, folder, onClose }: { open: boolean; k
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={folder ? t('settings.folders.rename') : t('settings.folders.new')} description={t('settings.folders.dialogDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={folder ? t('settings.folders.rename') : t('settings.folders.new')} closeLabel={t('shell.close')}>
         <form
           className="flex flex-col gap-1"
           onSubmit={(e) => {
@@ -462,7 +458,7 @@ export function DeleteFieldsDialog({ fields, onClose }: { fields: readonly Custo
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose(false))}>
-      <DialogContent title={t('settings.fields.deleteTitle', { count: format.number(fields.length) })} description={t('settings.fields.deleteDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={t('settings.fields.deleteTitle', { count: format.number(fields.length) })} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3" data-testid="delete-fields-dialog">
           {error ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error} /> : null}
           {usage.error ? <ReadNotice title={t('settings.readError')} error={usage.error} /> : null}
@@ -490,7 +486,6 @@ export function DeleteFieldsDialog({ fields, onClose }: { fields: readonly Custo
               );
             })}
           </ul>
-          <p className="text-small text-text-muted">{t('settings.fields.deleteUndo')}</p>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => onClose(false)}>
               {t('records.cancel')}

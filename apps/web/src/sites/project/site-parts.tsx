@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, EmptyState, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Stat, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
-import { ChartColumn, Copy, Globe, Plus, Trash2 } from 'lucide-react';
+import { Badge, Button, Card, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Stat, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
+import { Copy, Plus, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
@@ -18,13 +18,8 @@ import type { Project } from '../types.ts';
 import { DesignGallery, type DesignStarter } from '../design-gallery.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
 
-function PartHeader({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <h2 className="text-title-sm text-text">{title}</h2>
-      <p className="text-body text-text-muted">{description}</p>
-    </div>
-  );
+function PartHeader({ title }: { title: string }) {
+  return <h2 className="text-title-sm text-text">{title}</h2>;
 }
 
 const onErrorInto = (set: (e: ToolCallError | null) => void) => (refused: ToolCallError) => {
@@ -52,7 +47,7 @@ export function StylesPart({ project }: { project: Project }) {
     });
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-styles-view">
-      <PartHeader title={t('sites.styles.title')} description={t('sites.styles.description')} />
+      <PartHeader title={t('sites.styles.title')} />
       <DesignGallery busy={false} testId="site-design-gallery" onPick={pick} />
       {error?.beyond('tokens') ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.beyond('tokens')} /> : null}
       <Card title={t('sites.styles.tokens')}>
@@ -124,7 +119,7 @@ function CodeEditor({ project, css: savedCss, scripts: savedScripts }: { project
     });
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-code-view">
-      <PartHeader title={t('sites.code.title')} description={t('sites.code.description')} />
+      <PartHeader title={t('sites.code.title')} />
       {error ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.message} /> : null}
       <Card title={t('sites.code.css')}>
         <div className="p-3">
@@ -141,7 +136,6 @@ function CodeEditor({ project, css: savedCss, scripts: savedScripts }: { project
         }
       >
         <div className="flex flex-col divide-y divide-border">
-          {scripts.length === 0 ? <p className="p-3 text-body text-text-muted">{t('sites.code.noScripts')}</p> : null}
           {scripts.map((s, i) => (
             <div key={i} className="flex flex-col gap-1 p-3" data-testid="script-row">
               <div className="flex items-center gap-2">
@@ -212,7 +206,7 @@ export function RedirectsPart({ project }: { project: Project }) {
   };
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-redirects-view">
-      <PartHeader title={t('sites.redirects.title')} description={t('sites.redirects.description')} />
+      <PartHeader title={t('sites.redirects.title')} />
       {error ? <Notice tone="danger" title={t('sites.list.readError')} description={error.message} /> : null}
       <form
         className="flex flex-col gap-2 rounded-md border border-border p-3 sm:flex-row sm:items-end"
@@ -238,7 +232,7 @@ export function RedirectsPart({ project }: { project: Project }) {
         </Button>
       </form>
       {problem ? <Notice tone="danger" title={t('sites.page.notSaved')} description={problem.message} data-testid="redirect-error" /> : null}
-      {!redirects ? <Skeleton className="h-row w-full" /> : redirects.length === 0 ? <p className="text-body text-text-muted">{t('sites.redirects.none')}</p> : null}
+      {!redirects ? <Skeleton className="h-row w-full" /> : null}
       {redirects && redirects.length > 0 ? (
         <ul className="flex flex-col divide-y divide-border rounded-md border border-border" data-testid="redirect-list">
           {redirects.map((r) => (
@@ -283,7 +277,7 @@ function SeoFiles({ project, robots: savedRobots, llms: savedLlms, sitemapUrl }:
     });
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-seo-view">
-      <PartHeader title={t('sites.seo.title')} description={t('sites.seo.description')} />
+      <PartHeader title={t('sites.seo.title')} />
       {sitemapUrl ? (
         <p className="text-body text-text-secondary">
           {t('sites.seo.sitemap')}{' '}
@@ -291,9 +285,7 @@ function SeoFiles({ project, robots: savedRobots, llms: savedLlms, sitemapUrl }:
             <Mono className="text-mono-meta">{sitemapUrl}</Mono>
           </a>
         </p>
-      ) : (
-        <p className="text-body text-text-muted">{t('sites.seo.noSitemap')}</p>
-      )}
+      ) : null}
       {error && !error.fieldMessage('robots') && !error.fieldMessage('llms') ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.message} /> : null}
       <Card title={t('sites.seo.robots')}>
         <div className="flex flex-col gap-1 p-3">
@@ -336,7 +328,7 @@ export function DomainPart({ project }: { project: Project }) {
   const tone = (status: Domain['status']) => (status === 'verified' ? 'success' : status === 'pending' ? 'warning' : 'danger');
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-domain-view">
-      <PartHeader title={t('sites.domain.title')} description={t('sites.domain.description')} />
+      <PartHeader title={t('sites.domain.title')} />
       <form
         className="flex flex-col gap-2 rounded-md border border-border p-3 sm:flex-row sm:items-end"
         onSubmit={(e) => {
@@ -344,10 +336,7 @@ export function DomainPart({ project }: { project: Project }) {
           if (host.trim()) void add();
         }}
       >
-        <label className="flex flex-1 flex-col gap-1 text-small text-text-muted">
-          {t('sites.domain.host')}
-          <Input className="font-mono" value={host} onChange={(e) => setHost(e.target.value)} placeholder={t('sites.domain.hostHint')} data-testid="domain-host" />
-        </label>
+        <Input className="font-mono sm:flex-1" aria-label={t('sites.domain.host')} value={host} onChange={(e) => setHost(e.target.value)} placeholder={t('sites.domain.hostHint')} data-testid="domain-host" />
         <label className="flex items-center gap-2 pb-2 text-small text-text-secondary">
           <Switch checked={flatten} onCheckedChange={setFlatten} />
           {t('sites.domain.flatten')}
@@ -358,7 +347,6 @@ export function DomainPart({ project }: { project: Project }) {
       </form>
       {error ? <Notice tone="danger" title={t('sites.domain.notConnected')} description={error.message} data-testid="domain-error" /> : null}
       {list.error ? <ReadNotice title={t('sites.list.readError')} error={list.error} /> : null}
-      {list.data && list.data.domains.length === 0 ? <EmptyState icon={Globe} title={t('sites.domain.none')} description={t('sites.domain.noneDescription')} /> : null}
       {(list.data?.domains ?? []).map((d) => (
         <Card
           key={d.id}
@@ -459,7 +447,7 @@ export function AnalyticsPart({ project }: { project: Project }) {
   return (
     <section className="flex flex-col gap-4" data-testid="part-analytics-view">
       <div className="flex flex-wrap items-end justify-between gap-2">
-        <PartHeader title={t('sites.analytics.title')} description={t('sites.analytics.description')} />
+        <PartHeader title={t('sites.analytics.title')} />
         <div className="flex gap-2">
           <Select value={String(days)} onValueChange={(value) => setDays(Number(value) as (typeof PERIODS)[number])}>
             <SelectTrigger className="w-36" aria-label={t('sites.analytics.period')} data-testid="analytics-period">
@@ -495,7 +483,6 @@ export function AnalyticsPart({ project }: { project: Project }) {
         {stat('conversions', 'sites.analytics.conversions')}
         {stat('avgSecondsOnPage', 'sites.analytics.time', (n) => t('sites.analytics.seconds', { seconds: format.number(Math.round(n)) }))}
       </div>
-      {figures.data && figures.data.rows.length === 0 ? <EmptyState icon={ChartColumn} title={t('sites.analytics.none')} /> : null}
       {figures.data && figures.data.rows.length > 0 ? (
         <div className="overflow-x-auto">
           <Table aria-label={t('sites.analytics.title')}>

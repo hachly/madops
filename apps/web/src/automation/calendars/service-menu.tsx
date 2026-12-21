@@ -112,7 +112,6 @@ function MenuEditor({ menu, business, calendars, header }: { menu: Menu | null; 
           <EmptyState
             icon={Store}
             title={t('calendars.menu.empty')}
-            description={t('calendars.menu.emptyDescription')}
             action={
               <Button onClick={addCategory} data-testid="menu-add-category">
                 <Icon icon={Plus} size="sm" />

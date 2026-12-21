@@ -35,7 +35,7 @@ function toValue(question: Question, raw: string | boolean): unknown {
   return typeof raw === 'string' ? raw.trim() : raw;
 }
 
-function LookAlikes({ kind, subAccountId, values, onOpen }: { kind: RecordKindConfig; subAccountId: string; values: Record<string, string | boolean>; onOpen: () => void }) {
+function LookAlikes({ kind, subAccountId, values, onOpen, onPick }: { kind: RecordKindConfig; subAccountId: string; values: Record<string, string | boolean>; onOpen: () => void; onPick: AddRecordDialogProps['onPick'] }) {
   const { t } = useApp();
   const text = (key: string) => (typeof values[key] === 'string' ? values[key].trim() : '');
   const conditions = [
@@ -59,7 +59,11 @@ function LookAlikes({ kind, subAccountId, values, onOpen }: { kind: RecordKindCo
       title={t('crm.add.lookAlikes', { records: kindWord(t, kind, 'many') })}
       description={
         <span className="flex flex-wrap gap-x-3 gap-y-1" data-testid="add-look-alikes">
-          {rows.map((row) => (
+          {rows.map((row) => onPick ? (
+            <button key={row.id} type="button" className="text-text-accent hover:underline" onClick={() => { onOpen(); onPick(row); }}>
+              {kind.name(row) || t('records.unnamed')}
+            </button>
+          ) : (
             <Link key={row.id} to={kind.route} params={{ subAccountId, recordId: row.id }} className="text-text-accent hover:underline" onClick={onOpen}>
               {kind.name(row) || t('records.unnamed')}
             </Link>
@@ -75,10 +79,12 @@ export interface AddRecordDialogProps {
   subAccountId: string;
   open: boolean;
   onClose: () => void;
+  onPick?: (row: RecordRow) => void;
+  onUndo?: (id: string) => void;
   allCustom?: boolean;
 }
 
-export function AddRecordDialog({ kind, subAccountId, open, onClose, allCustom = false }: AddRecordDialogProps) {
+export function AddRecordDialog({ kind, subAccountId, open, onClose, onPick, onUndo, allCustom = false }: AddRecordDialogProps) {
   const { t } = useApp();
   const api = useApi();
   const change = useNamedChange();
@@ -140,12 +146,15 @@ export function AddRecordDialog({ kind, subAccountId, open, onClose, allCustom =
     setErrors({});
     setGeneral(null);
     let made: string | null = null;
-    const added = await change<{ id: string }>({
+    const added = await change<RecordRow>({
       tool: kind.tools.create,
       input,
       done: t('crm.add.added', { record: kindWord(t, kind, 'one') }),
       after: (result) => {
-        if (result === null && made !== null && router.state.location.pathname.endsWith(`/${made}`)) router.history.back();
+        if (result === null && made !== null) {
+          onUndo?.(made);
+          if (!onPick && router.state.location.pathname.endsWith(`/${made}`)) router.history.back();
+        }
         api.cache.invalidate(kind.tools.list);
       },
       onError: (error: ToolCallError) => {
@@ -166,24 +175,25 @@ export function AddRecordDialog({ kind, subAccountId, open, onClose, allCustom =
         return;
       }
       onClose();
-      void navigate({ to: kind.route, params: { subAccountId, recordId: added.id } });
+      if (onPick) onPick(added);
+      else void navigate({ to: kind.route, params: { subAccountId, recordId: added.id } });
     }
   };
 
   const one = kindWord(t, kind, 'one');
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={t('crm.add.title', { record: one })} description={t('crm.add.description')} closeLabel={t('shell.close')} data-testid="add-record-dialog">
+      <DialogContent title={t('crm.add.title', { record: one })} closeLabel={t('shell.close')} data-testid="add-record-dialog">
         <form
           className="flex flex-col gap-4"
           data-testid="add-record"
           onSubmit={(e) => {
             e.preventDefault();
-            if (!missing) void save();
+            if (!missing && !busy) void save();
           }}
         >
           {general ? <Notice tone="danger" title={t('crm.add.refused')} description={general} /> : null}
-          {kind.tools.duplicates ? <LookAlikes kind={kind} subAccountId={subAccountId} values={values} onOpen={onClose} /> : null}
+          {kind.tools.duplicates ? <LookAlikes kind={kind} subAccountId={subAccountId} values={values} onOpen={onClose} onPick={onPick} /> : null}
           {questions.map((q, index) => {
             const id = `add-${q.key}`;
             const value = values[q.path];
@@ -238,11 +248,11 @@ export function AddRecordDialog({ kind, subAccountId, open, onClose, allCustom =
             disabled={missing}
             busy={busy}
             testId="add-record-save"
-            secondary={
+            secondary={onPick ? null : (
               <Button type="button" variant="secondary" disabled={busy || missing} onClick={() => void save(true)} data-testid="add-record-save-another">
                 {t('crm.add.saveAnother')}
               </Button>
-            }
+            )}
           />
         </form>
       </DialogContent>

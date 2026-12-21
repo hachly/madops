@@ -81,7 +81,6 @@ export function SlackSection() {
     <SettingsSection width="form" data-testid="slack-settings">
       <SectionHeader
         title={t('settings.section.slack')}
-        description={t('settings.section.slack.description')}
         actions={
           open ? null : (
             <Button variant="primary" onClick={() => setOpen(true)} data-testid="slack-connect">
@@ -94,7 +93,6 @@ export function SlackSection() {
       {open ? (
         <SettingsCard
           title={t('slack.connectTitle')}
-          description={t('slack.connectDescription')}
           footer={
             <>
               <Button variant="ghost" onClick={() => { signIn.current?.cancel(); setConnecting(null); setOpen(false); }}>
@@ -136,17 +134,24 @@ export function SlackSection() {
       {!connections.data && !connections.error ? <Skeleton className="h-24 w-full" /> : null}
       {connections.data && live.length === 0 && !open ? (
         <SettingsCard>
-          <EmptyState icon={Hash} title={t('slack.empty')} description={t('slack.emptyDescription')} data-testid="slack-empty" />
+          <EmptyState icon={Hash} title={t('slack.empty')} data-testid="slack-empty" />
         </SettingsCard>
       ) : null}
       {live.map((c) => (
-        <ConnectionCard key={c.id} connection={c} />
+        <ConnectionCard
+          key={c.id}
+          connection={c}
+          onReconnect={() => {
+            setChannels(c.channels.join(', '));
+            setOpen(true);
+          }}
+        />
       ))}
     </SettingsSection>
   );
 }
 
-function ConnectionCard({ connection }: { connection: Connection }) {
+function ConnectionCard({ connection, onReconnect }: { connection: Connection; onReconnect: () => void }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const [problem, setProblem] = useState<string | null>(null);
@@ -170,8 +175,13 @@ function ConnectionCard({ connection }: { connection: Connection }) {
       aside={
         <>
           <Badge tone={connection.status === 'connected' ? 'success' : 'danger'}>{t(`slack.status.${connection.status}` as MessageKey)}</Badge>
+          {connection.status === 'revoked' ? (
+            <Button size="sm" variant="primary" onClick={onReconnect} data-testid="slack-reconnect">
+              {t('connections.reconnect')}
+            </Button>
+          ) : null}
           <Button size="sm" variant="ghost" onClick={disconnect} data-testid="slack-disconnect">
-            {t('slack.disconnect')}
+            {connection.status === 'revoked' ? t('connections.remove') : t('slack.disconnect')}
           </Button>
         </>
       }

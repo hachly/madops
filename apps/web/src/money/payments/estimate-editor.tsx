@@ -23,6 +23,7 @@ import { draftOf, draftOfGiven, LinesEditor, linesInput, newLine, useLinePricing
 import { SaveAsTemplateDialog } from '../../shared/templates/save-as-template.tsx';
 import { TemplatePickerButton } from '../../shared/templates/template-picker.tsx';
 import { PAYMENT_READS, TONE } from './types.ts';
+import { SendTo, type Address, type SendChannel } from './send-to.tsx';
 
 type Estimate = ToolOutput<'payments.estimates.get'>;
 type SendResult = ToolOutput<'payments.estimates.send'>['results'][number];
@@ -59,13 +60,10 @@ function Field({ label, htmlFor, error, children }: { label: string; htmlFor: st
   );
 }
 
-function FormSection({ title, description, children }: { title: string; description: string; children: ReactNode }) {
+function FormSection({ title, children }: { title: string; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-4">
-      <div className="flex min-w-0 flex-col">
-        <h2 className="text-title-sm text-text">{title}</h2>
-        <p className="text-body text-text-muted">{description}</p>
-      </div>
+      <h2 className="min-w-0 text-title-sm text-text">{title}</h2>
       {children}
     </section>
   );
@@ -196,7 +194,7 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
   if (estimateId !== null && read.missing)
     return (
       <div className="p-6">
-        <Notice tone="warning" title={t('money.estimate.notFound')} description={t('money.estimate.notFoundDescription')} />
+        <Notice tone="warning" title={t('money.estimate.notFound')} />
       </div>
     );
   if (estimateId !== null && !estimate)
@@ -280,7 +278,7 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
           {estimate?.status === 'declined' ? (
             <Notice tone="warning" title={t('money.estimate.declinedTitle')} description={estimate.declineReason ? t('money.estimate.declinedWhy', { reason: estimate.declineReason }) : t('money.estimate.declinedNoReason')} data-testid="estimate-declined" />
           ) : null}
-          <FormSection title={t('money.invoice.whoTitle')} description={t('money.estimate.whoAbout')}>
+          <FormSection title={t('money.invoice.whoTitle')}>
             <div className="grid gap-6 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <span className="text-body-medium text-text">{t('money.invoice.business')}</span>
@@ -306,7 +304,7 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
               </Field>
             </div>
           </FormSection>
-          <FormSection title={t('money.estimate.detailsTitle')} description={t('money.estimate.detailsAbout')}>
+          <FormSection title={t('money.estimate.detailsTitle')}>
             <div className="grid gap-4 sm:grid-cols-2">
               <Field label={t('money.estimate.number')} htmlFor="estimate-number">
                 <Input id="estimate-number" readOnly value={estimate?.number ?? ''} placeholder={t('money.invoice.previewDraft')} />
@@ -320,7 +318,7 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
               <Label htmlFor="estimate-convert">{t('money.estimate.convert')}</Label>
             </div>
           </FormSection>
-          <FormSection title={t('money.invoice.itemsTitle')} description={t('money.estimate.itemsAbout')}>
+          <FormSection title={t('money.invoice.itemsTitle')}>
             <LinesEditor lines={lines} onChange={edit(setLines)} currency={currency} disabled={!editable} subtotal={false} optionalLines />
             {error?.fieldMessage('lines') ? <p className="text-small text-danger">{error.fieldMessage('lines')}</p> : null}
             <dl className="ms-auto grid w-full max-w-80 grid-cols-2 gap-y-2 text-body" data-testid="estimate-totals">
@@ -356,7 +354,6 @@ function EstimateEditor({ subAccountId, estimateId, forContact }: { subAccountId
         <SaveAsTemplateDialog
           open
           onClose={() => setSavingTemplate(false)}
-          type="estimate"
           defaultName={estimate.number}
           tool="payments.invoice-templates.save"
           input={(templateName) => ({ name: templateName, estimateId: estimate.id })}
@@ -386,18 +383,41 @@ function SendEstimateDialog({ estimate, onClose }: { estimate: Estimate; onClose
   const { t } = useApp();
   const act = useAct();
   const localDate = useLocalDate();
+  const ids = estimate.recipients.map((r) => r.contactId);
+  const several = ids.length > 1;
+  const people = useToolQuery('contacts.list', { ids, limit: ids.length, count: false });
+  const known = people.data !== undefined;
+  const rows = new Map((people.data?.contacts ?? []).map((c) => [c.id, c]));
+  const addressesOf = (contactId: string, channel: SendChannel): readonly Address[] | undefined => {
+    const row = rows.get(contactId);
+    return channel === 'email' ? row?.emails : row?.phones;
+  };
+  const reaches = (channel: SendChannel) => ids.some((contactId) => addressesOf(contactId, channel)?.length !== 0);
+  const byEmail = reaches('email');
+  const byText = reaches('sms');
   const [email, setEmail] = useState(true);
   const [sms, setSms] = useState(false);
+  useEffect(() => {
+    if (!known) return;
+    setEmail(byEmail);
+    setSms(!byEmail && byText);
+  }, [known, byEmail, byText]);
+  const [picked, setPicked] = useState<Readonly<Record<string, string>>>({});
   const [results, setResults] = useState<SendResult[] | null>(null);
   const [busy, setBusy] = useState(false);
   const send = async () => {
     setBusy(true);
-    const channels: ('email' | 'sms')[] = [];
+    const channels: SendChannel[] = [];
     if (email) channels.push('email');
     if (sms) channels.push('sms');
+    const to = ids.flatMap((contactId) => {
+      const toEmail = email ? picked[`email:${contactId}`] : undefined;
+      const toPhone = sms ? picked[`sms:${contactId}`] : undefined;
+      return toEmail || toPhone ? [{ contactId, ...(toEmail ? { email: toEmail } : {}), ...(toPhone ? { phone: toPhone } : {}) }] : [];
+    });
     const out = await act({
       tool: 'payments.estimates.send',
-      input: { id: estimate.id, channels },
+      input: { id: estimate.id, channels, ...(to.length > 0 ? { to } : {}) },
       done: (data) => (data.results.some((r) => r.sent) ? t('money.estimate.sent', { number: estimate.number }) : t('money.estimate.notSent', { number: estimate.number })),
       refresh: ESTIMATE_READS,
       undoable: false,
@@ -411,14 +431,36 @@ function SendEstimateDialog({ estimate, onClose }: { estimate: Estimate; onClose
     <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent title={t('money.estimate.sendTitle', { number: estimate.number })} description={t('money.estimate.sendDescription', { date: localDate(estimate.expiresOn) })} closeLabel={t('shell.close')} data-testid="estimate-send-dialog">
         <div className="flex flex-col gap-3">
-          <div className="flex items-center gap-2">
-            <Checkbox id="estimate-send-email" checked={email} onCheckedChange={(v) => setEmail(v === true)} />
-            <Label htmlFor="estimate-send-email">{t('money.channel.email')}</Label>
-          </div>
-          <div className="flex items-center gap-2">
-            <Checkbox id="estimate-send-sms" checked={sms} onCheckedChange={(v) => setSms(v === true)} />
-            <Label htmlFor="estimate-send-sms">{t('money.channel.sms')}</Label>
-          </div>
+          {(['email', 'sms'] as const).map((channel) => (
+            <div key={channel} className="flex items-start gap-2">
+              <Checkbox
+                id={`estimate-send-${channel}`}
+                className="mt-0.5"
+                checked={channel === 'email' ? email : sms}
+                disabled={known && !(channel === 'email' ? byEmail : byText)}
+                onCheckedChange={(v) => (channel === 'email' ? setEmail(v === true) : setSms(v === true))}
+              />
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <Label htmlFor={`estimate-send-${channel}`}>{t(channel === 'email' ? 'money.invoice.sendByEmail' : 'money.invoice.sendByText')}</Label>
+                {known
+                  ? ids.map((contactId) => {
+                      const row = rows.get(contactId);
+                      return (
+                        <SendTo
+                          key={contactId}
+                          contactId={contactId}
+                          channel={channel}
+                          name={several ? (row ? contactName(row) || t('shared.record.unnamed') : t('money.contactHidden')) : null}
+                          addresses={addressesOf(contactId, channel)}
+                          value={picked[`${channel}:${contactId}`] ?? null}
+                          onPick={(value) => setPicked((now) => ({ ...now, [`${channel}:${contactId}`]: value }))}
+                        />
+                      );
+                    })
+                  : null}
+              </div>
+            </div>
+          ))}
           {results
             ? results
                 .filter((r) => !r.sent)

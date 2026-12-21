@@ -4,8 +4,8 @@
 
 import { callerFor, obj, str, Trouble } from '@mados/networks';
 import type { Network } from '@mados/code-runtime';
-import { api, copyAnswer, bearer, claimsOf, json, linkOn, list, orGone, tokensOf, troubleOf } from './http.ts';
-import type { Access, BookedMeeting, Driver, Granted, OurEvent, OutsideEvent, Read, Watch } from './types.ts';
+import { api, copyAnswer, bearer, claimsOf, json, list, tokensOf, troubleOf } from './http.ts';
+import type { Access, Driver, Granted, OurEvent, OutsideEvent, Read, Watch } from './types.ts';
 
 export interface MicrosoftApp {
   clientId: string;
@@ -16,7 +16,6 @@ export interface MicrosoftApp {
 export const MICROSOFT_HOSTS = ['login.microsoftonline.com', 'graph.microsoft.com'] as const;
 const GRAPH = 'https://graph.microsoft.com/v1.0';
 export const OUTLOOK_SCOPES = ['offline_access', 'openid', 'User.Read', 'Calendars.ReadWrite'] as const;
-export const TEAMS_SCOPES = ['offline_access', 'openid', 'User.Read', 'OnlineMeetings.ReadWrite'] as const;
 const CONSUMER_TENANT = '9188040d-6c67-4c5b-b112-36a304b66dad';
 const SUBSCRIPTION_MS = 4_200 * 60_000;
 const MAX_PAGES = 40;
@@ -223,50 +222,6 @@ export function outlookCalendar(options: MicrosoftOptions): Driver {
     },
     async unwatch(auth, watch) {
       await api(caller, { method: 'DELETE', url: `${GRAPH}/subscriptions/${encodeURIComponent(watch.id)}`, headers: { authorization: auth } }, 'Microsoft subscription delete', (s) => (s >= 200 && s < 300) || s === 404);
-    },
-  };
-}
-
-export function teamsMeetings(options: MicrosoftOptions): Driver {
-  const { caller, approvalUrl, grant, access } = signIn(options, TEAMS_SCOPES, 'video');
-  async function meetingOf(auth: string, meeting: BookedMeeting): Promise<string | undefined> {
-    if (linkOn(meeting.url, 'teams.microsoft.com') === null) return undefined;
-    const filter = encodeURIComponent(`JoinWebUrl eq '${meeting.url.replaceAll("'", "''")}'`);
-    const found = await json(caller, { method: 'GET', url: `${GRAPH}/me/onlineMeetings?$filter=${filter}`, headers: { authorization: auth } }, 'Microsoft Teams meeting lookup');
-    return str(obj(list(found['value'])[0])['id']);
-  }
-  return {
-    name: 'teams',
-    kind: 'video',
-    approvalUrl,
-    grant,
-    access,
-    async meeting(auth, booking) {
-      const made = await json(
-        caller,
-        {
-          method: 'POST',
-          url: `${GRAPH}/me/onlineMeetings/createOrGet`,
-          headers: { authorization: auth },
-          json: { externalId: booking.bookingId, startDateTime: booking.start, endDateTime: booking.end, subject: booking.title },
-        },
-        'Microsoft Teams meeting',
-      );
-      const id = str(made['id']);
-      const url = str(made['joinWebUrl']) ?? str(made['joinUrl']);
-      if (id === undefined || url === undefined) throw new Trouble('refused', 'Microsoft answered no meeting link');
-      return { id, url };
-    },
-    async moveMeeting(auth, meeting) {
-      const id = await meetingOf(auth, meeting);
-      if (id === undefined) return;
-      const json = { startDateTime: meeting.start, endDateTime: meeting.end, subject: meeting.title };
-      await api(caller, { method: 'PATCH', url: `${GRAPH}/me/onlineMeetings/${encodeURIComponent(id)}`, headers: { authorization: auth }, json }, 'Microsoft Teams meeting move', orGone);
-    },
-    async endMeeting(auth, meeting) {
-      const id = await meetingOf(auth, meeting);
-      if (id === undefined) return;
-      await api(caller, { method: 'DELETE', url: `${GRAPH}/me/onlineMeetings/${encodeURIComponent(id)}`, headers: { authorization: auth } }, 'Microsoft Teams meeting cancel', orGone);
     },
   };
 }

@@ -624,11 +624,11 @@ const checks: AttackChecks = {
     console.log(`EMAIL-CAMPAIGN-DELETE screen ${JSON.stringify(tally)}`);
     expect.equal(
       {
-        draft: { says: /Delete campaign/.test(tally.draft.words) && /trash/.test(tally.draft.words) && /Undo brings it back/.test(tally.draft.words), layout: tally.draft.layout },
+        draft: { says: /Delete campaign/.test(tally.draft.words) && /trash/.test(tally.draft.words), layout: tally.draft.layout },
         afterConfirm: tally.afterConfirm,
         afterUndo: tally.afterUndo,
         scheduled: { says: /can't be deleted/.test(tally.scheduled.words) && /Cancel it first/.test(tally.scheduled.words), layout: tally.scheduled.layout, closed: tally.scheduled.closed, unchanged: tally.scheduled.unchanged },
-        sent: { says: /can't be deleted/.test(tally.sent.words) && /emails went out/.test(tally.sent.words) && /folder/.test(tally.sent.words), layout: tally.sent.layout, closed: tally.sent.closed, unchanged: tally.sent.unchanged },
+        sent: { says: /can't be deleted/.test(tally.sent.words) && /Sent campaigns are kept/.test(tally.sent.words) && /folder/.test(tally.sent.words), layout: tally.sent.layout, closed: tally.sent.closed, unchanged: tally.sent.unchanged },
         partway: tally.partway,
         paused: { saysPaused: /paused/i.test(tally.paused.words) && !/scheduled or sending/.test(tally.paused.words) },
         phone: tally.phone,

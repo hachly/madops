@@ -429,7 +429,7 @@ const checks: AttackChecks = {
       await openLead(page, 0);
       await page.getByTestId('ads-editor-form-question-label-0').fill('Your full name, please', { timeout: WAIT });
       const edited = ((await page.getByTestId('ads-editor-form-question-answer-0').textContent()) ?? '').trim();
-      expect.ok(/your own/i.test(edited), `the card says the words make it a question of your own ("${edited}")`);
+      expect.ok(/they type their answer/i.test(edited), `the card says people now type their answer ("${edited}")`);
       await page.getByTestId('ads-editor-form-question-usual-0').click({ timeout: WAIT });
       expect.equal(await page.getByTestId('ads-editor-form-question-label-0').inputValue({ timeout: WAIT }), 'Full name', 'Use the usual words puts back "Full name"');
       expect.equal(await page.getByTestId('ads-editor-form-question-usual-0').count(), 0, 'and is offered no more');
@@ -794,7 +794,7 @@ const checks: AttackChecks = {
     const c = await done(expect, rest(h, SAM), CollectorMake, { name: `Garden stories ${++collectors}` }, 'creating a Video collector');
     const page = await collectorBuilder(h, c.id, { who: BIRCH_ADMIN, subAccount: 'Birch' });
     try {
-      const notice = page.getByText('This Video collector does not exist here.');
+      const notice = page.getByText('This Video collector does not exist here');
       expect.ok(await shows(notice), `Birch's Admin opening Acme's Video collector is told it does not exist there (${await words(page)})`);
       expect.equal(await page.getByTestId('vc-questions').count() + (await page.getByTestId('collector-save').count()), 0, 'with no prompts and no Save');
     } finally {

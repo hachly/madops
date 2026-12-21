@@ -2,12 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { randomBytes, randomUUID } from 'node:crypto';
-import { brandLinkHost } from '@mados/brands';
-import { CONFIRM_PATH, createConsent } from '@mados/consent';
-import { postgresFileStore } from '@mados/records';
-import { NEUTRAL_DOMAIN } from './brands.ts';
+import { randomUUID } from 'node:crypto';
 import { defineHarnessModule } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 type Call = (tool: string, input: unknown) => Promise<Record<string, unknown>>;
 
@@ -24,23 +21,9 @@ async function setUpHere(call: Call): Promise<string> {
 export default defineHarnessModule({
   name: 'consent',
   after: ['contacts'],
-  compose({ pools, now, onError, runtime, harness }) {
-    const consent = createConsent({
-      pools,
-      files: postgresFileStore(pools.migrator),
-      hashKey: 'harness-consent-destination-key',
-      now,
-      erasurePollMs: 50,
-      onError: (error) => onError('consent.erasures (follower)', error),
-      links: { key: randomBytes(32), host: brandLinkHost({ migrator: pools.migrator, neutralDomain: NEUTRAL_DOMAIN }), origin: 'https://links.mail.example.net' },
-      runtime,
-    });
-    const confirm = consent.confirm;
+  compose({ pools, harness }) {
     return {
-      tools: consent.tools,
-      undoTargets: consent.undoTargets,
-      close: () => consent.erasures.stop(),
-      routes: confirm ? (['GET', 'POST'] as const).map((method) => ({ path: CONFIRM_PATH, method, fetch: (request: Request) => confirm.fetch(request) })) : [],
+      tools: moduleTools('consent'),
       makers: {
         'consent.text-opt-outs:subAccount': () => Promise.resolve(harness().world.subAccount('Acme').id),
         'sending-businesses:setup': async ({ subAccountId }) => {

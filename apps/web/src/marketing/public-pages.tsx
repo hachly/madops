@@ -119,9 +119,7 @@ function CampaignReview({ token }: { token: string }) {
           <header className="flex flex-col gap-1">
             <p className="text-small text-text-muted">{t('public.review.title')}</p>
             <h1 className="break-words text-title-md text-text">{r.campaign.name}</h1>
-            <p className="text-body text-text-muted">
-              {r.campaign.scheduledAt ? t('public.review.planned', { when: format.dateTime(new Date(r.campaign.scheduledAt)) }) : t('public.review.notPlanned')} · {t('public.review.until', { when: format.date(new Date(r.expiresAt)) })}
-            </p>
+            {r.campaign.scheduledAt ? <p className="text-body text-text-muted">{t('public.review.planned', { when: format.dateTime(new Date(r.campaign.scheduledAt)) })}</p> : null}
           </header>
           {r.campaign.email ? <ReviewEmail {...r.campaign.email} /> : null}
           {r.campaign.email?.variantB ? <ReviewEmail {...r.campaign.email.variantB} second /> : null}
@@ -365,7 +363,6 @@ export function TestimonialScreen() {
             ) : null}
             {v.status === 'open' && v.accepted ? (
               <div className="flex flex-col gap-4">
-                <p className="text-body text-(--vc-muted)">{t('public.testimonial.howLong', { seconds: v.maxSeconds })}</p>
                 {recorder.clip && !recording ? (
                   <video src={recorder.clip.url} controls playsInline className="aspect-video w-full rounded-lg bg-text">
                     <track kind="captions" />

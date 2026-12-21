@@ -162,6 +162,16 @@ Or just tell any agent that can install tools:
 Add the madOps MCP server at https://mcp.madops.ai and sign me in.
 ```
 
+### Skills for your AI
+
+The madOps skills teach your AI to set up and grow a business in madOps, and to answer any question about how madOps works. In Claude Code, Codex and other coding agents, add them all with one line:
+
+```sh
+npx skills add hachly/madops-plugin -g
+```
+
+The first time, the skills offer to connect your AI to madOps. More ways to add them, for Claude, ChatGPT and Gemini, are at [github.com/hachly/madops-plugin](https://github.com/hachly/madops-plugin).
+
 ## madOps Cloud or your own server
 
 This repository holds all of madOps, including the multi-agency layer, white-labelling and billing. Choose who runs it.
@@ -182,14 +192,14 @@ This repository holds all of madOps, including the multi-agency layer, white-lab
 ## Built to run in production
 
 - **Every client's data kept apart.** Each query runs inside one client account or agency, and Postgres's forced row-level security limits every read and write to it. Outside that, the app's database role sees no rows at all.
-- **Tested on every change.** About 24,000 tests in 1,320 files, 5,300 acceptance steps across 781 written feature specs, and 756 attack tests that try to break it with bad input, races and the wrong permissions.
+- **Tested on every change.** 5,400 acceptance steps across 781 written feature specs, and 8,500 attack tests that try to break it with bad input, races and the wrong permissions.
 - **Model-checked where it counts.** The workflow engine, the event outbox and the wallet are specified in TLA+ and model-checked, so a crash or a retry doesn't lose work or do it twice.
 - **Backups you can restore.** Back up the database with your settings and restore it on a new machine, or bring a single client account back from a backup without touching the others.
 - **Email that lands.** Each Brand sends from its own domain, new domains are warmed up, and bounces and complaints are handled for you.
 
 ## Run it yourself
 
-One machine with Docker runs everything over HTTPS: Postgres, search, live updates, sign-in and the app, with Caddy in front.
+You need one machine with Docker (Compose and BuildKit), OpenSSL and a POSIX shell. Docker builds the server and the web app, so you install neither Rust nor Node.
 
 ```sh
 git clone https://github.com/hachly/madops && cd madops
@@ -198,20 +208,47 @@ docker compose -f selfhost/compose.yaml --env-file selfhost/.env up --build -d
 curl -k https://localhost/health
 ```
 
-Open https://localhost and sign in with the Owner email you set and the generated `MADOS_FIRST_RUN_OWNER_PASSWORD` in `selfhost/.env`. `selfhost/compose.yaml` and `selfhost/.env.example` explain every setting, backups and restoring. A self-hosted install has every feature in this repository, and nobody bills you for it.
+Open https://localhost and sign in with the Owner email you set and the generated `MADOS_FIRST_RUN_OWNER_PASSWORD` in `selfhost/.env`. `selfhost/.env.example` explains every setting. A self-hosted install has every feature in this repository, and nobody bills you for it.
+
+For AI agents on phone calls, add LiveKit and the voice worker: append `selfhost/livekit.env.example` to `selfhost/.env`, fill it in, set `VERTEX_PROJECT` and `MADOS_GOOGLE_CREDENTIALS_FILE` for the voice models, and start with the overlays.
+
+```sh
+docker compose --env-file selfhost/.env -f selfhost/compose.yaml \
+  -f selfhost/compose.livekit.yaml -f selfhost/compose.voice.yaml -f selfhost/compose.voice-google.yaml up --build -d
+```
+
+To back up, keep a copy of `selfhost/.env` and run:
+
+```sh
+docker compose -f selfhost/compose.yaml --env-file selfhost/.env exec -T postgres pg_dumpall -U postgres > madops.sql
+docker compose -f selfhost/compose.yaml --env-file selfhost/.env exec -T app tar -czf - -C /var/lib/madops/media . > media.tgz
+```
+
+To restore on a machine where madOps has not started yet, put `selfhost/.env` back, then run:
+
+```sh
+docker compose -f selfhost/compose.yaml --env-file selfhost/.env up -d --wait postgres
+docker compose -f selfhost/compose.yaml --env-file selfhost/.env exec -T postgres psql -q -U postgres < madops.sql
+docker compose -f selfhost/compose.yaml --env-file selfhost/.env run --rm --no-deps -T --entrypoint tar app -xzf - -C /var/lib/madops/media < media.tgz
+docker compose -f selfhost/compose.yaml --env-file selfhost/.env up --build -d
+```
+
+To upgrade, back up first, pull, then run the same `up --build -d` command with `--force-recreate --remove-orphans` added.
 
 ## Develop
 
-Use Node 24, then:
+You need Docker, Node 24.12 or later in the 24.x series (see `.nvmrc`), Rust 1.100.1 and, for the TLA+ checks in the full suite, Java 11 or later.
 
 ```sh
 corepack enable
 pnpm install
-pnpm db:up        # one Postgres and one Meilisearch for local work
-pnpm check        # types, lint, tests and the repository's own checks
+pnpm db:up               # the database for local work
+pnpm db:worktree create  # new checkout only: replaces this checkout's database
+pnpm check               # types, lint, tests and the repository's own checks
+pnpm demo:fast           # the app on this machine with sample data and fake providers
 ```
 
-`tools/feature-lists/terms.json` holds the words we use on screen. Every pull request runs `pnpm check --all --no-e2e`; the full end-to-end suite runs with `pnpm check --all`.
+Later, `pnpm db:migrate` brings that database up to date and keeps its data. Every pull request runs `pnpm check --all --no-e2e`; the full end-to-end suite runs with `pnpm check --all`. `tools/feature-lists/terms.json` holds the words we use on screen.
 
 ## Licence
 

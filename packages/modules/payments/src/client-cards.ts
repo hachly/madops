@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import type { Pool } from 'pg';
-import { ProviderRefusal, type FoundCharge, type PaymentProvider } from './providers.ts';
+import { ProviderRefusal, type FoundCharge, type PaymentMatch, type PaymentProvider } from './providers.ts';
 
 interface CardRef {
   provider: string;
@@ -102,10 +102,10 @@ export function clientCards(options: ClientCardsOptions) {
       if (charged.status === 'action_required') throw new ProviderRefusal('authentication_required', CHECK_NEEDED_WORDS);
       return { paymentAccountId: account.id, providerPaymentId: charged.id, status: charged.status };
     },
-    async find(o: { accountId: string; target: ClientCardTarget; opKey: string; paymentId?: string }): Promise<FoundCharge | null | undefined> {
+    async find(o: PaymentMatch & { accountId: string; target: ClientCardTarget; opKey: string; paymentId?: string }): Promise<FoundCharge | null | undefined> {
       const account = await fixed(o.accountId, o.target);
       if (account === null || !account.provider.findCharge) return undefined;
-      const found = await account.provider.findCharge({ providerAccountId: account.providerAccountId, idempotencyKey: o.opKey, ...(o.paymentId === undefined ? {} : { paymentId: o.paymentId }) });
+      const found = await account.provider.findCharge({ providerAccountId: account.providerAccountId, customer: o.customer, amountMicros: o.amountMicros, currency: o.currency, idempotencyKey: o.opKey, ...(o.paymentId === undefined ? {} : { paymentId: o.paymentId }) });
       return found?.status === 'action_required' ? { id: found.id, status: 'failed', reason: CHECK_NEEDED_WORDS } : found;
     },
   };

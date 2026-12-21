@@ -6,7 +6,7 @@ import { Button, Combobox, Icon, Input, Notice, Select, SelectContent, SelectIte
 import { Plus, Trash2 } from 'lucide-react';
 import { useId } from 'react';
 import { useBootSession } from '../../../api/boot.ts';
-import { useToolQuery } from '../../../api/api-context.tsx';
+import { useApi, useToolQuery } from '../../../api/api-context.tsx';
 import { useApp } from '../../../app-context.tsx';
 import type { MessageKey } from '../../../i18n/translator.ts';
 import { contactKind } from '../../../records/kinds.ts';
@@ -35,7 +35,7 @@ export function NoteForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
   return (
     <>
-      <TextField label={t('automation.panel.noteBody')} value={str(step['body'])} multiline hint={t('automation.panel.mergeHint')} write="note-write-ai" place={{ kind: 'note' }} readOnly={readOnly} onChange={(body, soon) => set({ body }, soon)} />
+      <TextField label={t('automation.panel.noteBody')} value={str(step['body'])} multiline write="note-write-ai" place={{ kind: 'note' }} readOnly={readOnly} onChange={(body, soon) => set({ body }, soon)} />
       <TargetPicker value={step['target']} readOnly={readOnly} onChange={(target) => set({ target }, false)} />
     </>
   );
@@ -44,10 +44,12 @@ export function NoteForm({ step, set, readOnly }: FormProps) {
 const WHO = ['owner', 'user', 'turns'] as const;
 type Who = (typeof WHO)[number];
 
-function Assignee({ value, onChange, readOnly }: { value: unknown; onChange: (v: unknown) => void; readOnly: boolean }) {
+function Assignee({ step, set, readOnly }: Pick<FormProps, 'step' | 'set' | 'readOnly'>) {
   const { t } = useApp();
-  const v = obj(value);
+  const { session } = useApi();
+  const v = obj(step['assignee']);
   const who: Who = typeof v['userId'] === 'string' ? 'user' : Array.isArray(v['turns']) ? 'turns' : 'owner';
+  const otherwise = str(step['otherwise']) || null;
   return (
     <>
       <Choice
@@ -56,12 +58,28 @@ function Assignee({ value, onChange, readOnly }: { value: unknown; onChange: (v:
         options={WHO}
         disabled={readOnly}
         words={(w) => t(`automation.panel.assignee.${w}` as MessageKey)}
-        onChange={(w) => onChange(w === 'owner' ? 'owner' : w === 'user' ? { userId: '' } : { turns: [] })}
+        onChange={(w) => set(w === 'owner' ? { assignee: 'owner', otherwise: session.userId } : { assignee: w === 'user' ? { userId: '' } : { turns: [] }, otherwise: undefined }, false)}
       />
       {who === 'user' ? (
-        <PersonPicker label={t('automation.panel.assignee.user')} value={str(v['userId']) || null} disabled={readOnly} onChange={(userId) => onChange(userId ? { userId } : { userId: '' })} />
+        <PersonPicker label={t('automation.panel.assignee.user')} value={str(v['userId']) || null} disabled={readOnly} onChange={(userId) => set({ assignee: userId ? { userId } : { userId: '' } }, false)} />
       ) : null}
-      {who === 'turns' ? <PeoplePicker label={t('automation.panel.assignee.turnsLabel')} value={ids(v['turns'])} disabled={readOnly} onChange={(turns) => onChange({ turns })} /> : null}
+      {who === 'turns' ? <PeoplePicker label={t('automation.panel.assignee.turnsLabel')} value={ids(v['turns'])} disabled={readOnly} onChange={(turns) => set({ assignee: { turns } }, false)} /> : null}
+      {who === 'owner' ? (
+        <Field label={t('automation.panel.assignee.otherwise')}>
+          {(id) => (
+            <PersonPicker
+              id={id}
+              label={t('automation.panel.assignee.otherwise')}
+              value={otherwise}
+              placeholder={t('automation.panel.assignee.otherwiseNone')}
+              clearable
+              disabled={readOnly}
+              onChange={(userId) => set({ otherwise: userId ?? undefined }, false)}
+            />
+          )}
+        </Field>
+      ) : null}
+      {who === 'owner' && !otherwise ? <Notice tone="warning" title={t('automation.panel.assignee.noOwnerWarning')} data-testid="task-no-owner-warning" /> : null}
     </>
   );
 }
@@ -77,7 +95,7 @@ export function TaskForm({ step, set, readOnly }: FormProps) {
     <>
       <TextField label={t('automation.panel.taskTitle')} value={str(step['title'])} readOnly={readOnly} onChange={(title, soon) => set({ title }, soon)} />
       <TextField label={t('automation.panel.description')} value={str(step['description'])} multiline readOnly={readOnly} onChange={(description, soon) => set({ description }, soon)} />
-      <Assignee value={step['assignee']} readOnly={readOnly} onChange={(assignee) => set({ assignee }, false)} />
+      <Assignee step={step} set={set} readOnly={readOnly} />
       <div className="grid grid-cols-2 gap-2">
         <Field label={t('automation.panel.dueIn', { unit: t(`automation.unit.${unit}` as MessageKey) })}>
           {(id) => <Input id={id} type="number" min={0} value={amount ?? ''} readOnly={readOnly} onChange={(e) => set(e.target.value === '' ? { dueIn: undefined } : { dueIn: { amount: Math.max(0, Math.trunc(Number(e.target.value))), unit } })} />}
@@ -92,8 +110,7 @@ export function ManualActionForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
   return (
     <>
-      <p className="text-small text-text-secondary">{step['action'] === 'call' ? t('automation.panel.manualCallHint') : t('automation.panel.manualSmsHint')}</p>
-      {step['action'] === 'sms' ? <TextField label={t('automation.panel.message')} value={str(step['message'])} multiline hint={t('automation.panel.mergeHint')} write="manual-write-ai" place={{ kind: 'sms' }} readOnly={readOnly} onChange={(message, soon) => set({ message }, soon)} /> : null}
+      {step['action'] === 'sms' ? <TextField label={t('automation.panel.message')} value={str(step['message'])} multiline write="manual-write-ai" place={{ kind: 'sms' }} readOnly={readOnly} onChange={(message, soon) => set({ message }, soon)} /> : null}
       <Field label={t('automation.panel.manualAssignee')}>
         {(id) => (
           <PersonPicker
@@ -135,7 +152,7 @@ export function NotifyForm({ step, set, readOnly }: FormProps) {
       </fieldset>
       <TextField label={t('automation.panel.notifyTitle')} value={str(step['title'])} readOnly={readOnly} onChange={(title, soon) => set({ title }, soon)} />
       <TextField label={t('automation.panel.message')} value={str(step['body'])} multiline readOnly={readOnly} onChange={(body, soon) => set({ body: body === '' ? undefined : body }, soon)} />
-      <SwitchRow label={t('automation.panel.notify.sms')} hint={t('automation.panel.notify.smsHint')} checked={step['sms'] === true} disabled={readOnly} onChange={(on) => set({ sms: on ? true : undefined }, false)} />
+      <SwitchRow label={t('automation.panel.notify.sms')} checked={step['sms'] === true} disabled={readOnly} onChange={(on) => set({ sms: on ? true : undefined }, false)} />
     </>
   );
 }
@@ -230,6 +247,12 @@ export function UpdateForm({ step, set, readOnly }: FormProps) {
 }
 
 const ASSIGN = ['owner', 'clear-owner', 'add-followers', 'remove-followers'] as const;
+const ASSIGN_WORDS = {
+  owner: 'automation.panel.assign.owner',
+  'clear-owner': 'automation.panel.assign.clear-owner',
+  'add-followers': 'automation.panel.assign.add-followers',
+  'remove-followers': 'automation.panel.assign.remove-followers',
+} as const satisfies Record<(typeof ASSIGN)[number], MessageKey>;
 
 export function AssignForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
@@ -242,17 +265,22 @@ export function AssignForm({ step, set, readOnly }: FormProps) {
         value={action}
         options={ASSIGN}
         disabled={readOnly}
-        words={(a) => t(`automation.panel.assign.${a}` as MessageKey)}
+        words={(a) => t(ASSIGN_WORDS[a])}
         onChange={(a) => set({ action: a, ...(a === 'clear-owner' ? { userIds: undefined, turns: undefined, keepExisting: undefined } : {}), ...(a === 'owner' ? {} : { turns: undefined }) }, false)}
       />
       {action !== 'clear-owner' ? <PeoplePicker label={t('automation.panel.assignTo')} value={users} disabled={readOnly} onChange={(next) => set({ userIds: next }, false)} /> : null}
-      {action === 'owner' && users.length > 1 ? <SwitchRow label={t('automation.panel.assign.turns')} hint={t('automation.panel.assign.turnsHint')} checked={step['turns'] === true} disabled={readOnly} onChange={(on) => set({ turns: on }, false)} /> : null}
+      {action === 'owner' && users.length > 1 ? <SwitchRow label={t('automation.panel.assign.turns')} checked={step['turns'] === true} disabled={readOnly} onChange={(on) => set({ turns: on }, false)} /> : null}
       {action === 'owner' ? <SwitchRow label={t('automation.panel.assign.keep')} checked={step['keepExisting'] === true} disabled={readOnly} onChange={(on) => set({ keepExisting: on }, false)} /> : null}
     </>
   );
 }
 
 const WORKFLOW_ACTIONS = ['add', 'remove', 'remove-from-all-others'] as const;
+const WORKFLOW_ACTION_WORDS = {
+  add: 'automation.panel.workflowActions.add',
+  remove: 'automation.panel.workflowActions.remove',
+  'remove-from-all-others': 'automation.panel.workflowActions.remove-from-all-others',
+} as const satisfies Record<(typeof WORKFLOW_ACTIONS)[number], MessageKey>;
 
 export function WorkflowForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
@@ -267,7 +295,7 @@ export function WorkflowForm({ step, set, readOnly }: FormProps) {
         value={action}
         options={WORKFLOW_ACTIONS}
         disabled={readOnly}
-        words={(a) => t(`automation.panel.workflowActions.${a}` as MessageKey)}
+        words={(a) => t(WORKFLOW_ACTION_WORDS[a])}
         onChange={(a) => set({ action: a, ...(a === 'remove-from-all-others' ? { workflowIds: undefined } : {}) }, false)}
       />
       {action !== 'remove-from-all-others' ? (
@@ -295,9 +323,7 @@ export function WorkflowForm({ step, set, readOnly }: FormProps) {
             </div>
           )}
         </Field>
-      ) : (
-        <p className="text-small text-text-secondary">{t('automation.panel.workflowActions.allSays')}</p>
-      )}
+      ) : null}
       <TargetPicker value={step['target']} readOnly={readOnly} onChange={(target) => set({ target }, false)} />
     </>
   );

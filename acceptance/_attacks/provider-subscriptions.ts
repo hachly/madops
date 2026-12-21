@@ -104,10 +104,10 @@ const checks: AttackChecks = {
   },
 
   'a resold product stays on the Payment account that took it once its Brand sells through another': async ({ h, expect }) => {
-    await priced(h, expect, 'branded-app', 49);
+    await priced(h, expect, 'reputation-ai', 49);
     const first = await harborPay(h, expect);
     const cedar = rest(h, CEDAR_ADMIN, 'Cedar');
-    const sub = await bought(h, expect, cedar, 'branded-app', 49);
+    const sub = await bought(h, expect, cedar, 'reputation-ai', 49);
     const second = (await connectAccountPayments(h, expect)).id;
     await done(expect, owner(h), B.PaymentAccountSet, { brandId: brandId(h), paymentAccountId: second }, "'Harbor Digital' sells through a second Payment account");
     try {
@@ -115,12 +115,12 @@ const checks: AttackChecks = {
         type: 'payment.failed',
         data: { paymentId: `pay_${randomUUID()}`, subscriptionId: sub.id, amountMicros: 49_000_000, currency: 'USD', reason: 'card_declined' },
       });
-      const afterSecond = (await resold(expect, cedar, 'branded-app'))?.status;
-      await done(expect, owner(h), A.ResalePriceSet, { productKey: 'branded-app', brandId: brandId(h), price: usd(59), interval: 'month' }, 'a new price, 59');
+      const afterSecond = (await resold(expect, cedar, 'reputation-ai'))?.status;
+      await done(expect, owner(h), A.ResalePriceSet, { productKey: 'reputation-ai', brandId: brandId(h), price: usd(59), interval: 'month' }, 'a new price, 59');
       const repriced = running(h, sub.checkoutId);
       const priceAtProvider = [repriced?.price.amountMicros, repriced?.changed];
       const renewed = await deliver(h, first, { type: 'payment.succeeded', data: { paymentId: `pay_${randomUUID()}`, subscriptionId: sub.id, amountMicros: 59_000_000, currency: 'USD' } });
-      const afterRenewal = await resold(expect, cedar, 'branded-app');
+      const afterRenewal = await resold(expect, cedar, 'reputation-ai');
       const cancelled = await done(expect, cedar, A.ResaleCancel, { id: sub.id }, 'Cedar cancels it');
       return {
         fromSecond: [said(fromSecond), afterSecond],

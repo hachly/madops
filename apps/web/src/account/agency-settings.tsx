@@ -45,8 +45,7 @@ import { ActivitySection, KeysSection, RolesSection, StaffSection } from './team
 import { PaymentAccountsSection } from '../money/payments/accounts-section.tsx';
 
 function AgencyPaymentsSection() {
-  const { t } = useApp();
-  return <PaymentAccountsSection description={t('agency.payments.description')} emptyDescription={t('agency.payments.empty')} />;
+  return <PaymentAccountsSection />;
 }
 
 export const AGENCY_SETTINGS_GROUPS = ['you', 'account', 'team', 'messaging', 'integrations', 'data'] as const;
@@ -97,7 +96,7 @@ export const AGENCY_SECTIONS: readonly { id: string; icon: LucideIcon; group: Ag
   { id: 'activity', icon: History, group: 'data', component: ActivitySection },
 ];
 
-function sectionTools(section: (typeof AGENCY_SECTIONS)[number]): readonly ToolName[] {
+export function sectionTools(section: (typeof AGENCY_SECTIONS)[number]): readonly ToolName[] {
   if (section.id === 'privacy') return AGENCY_PRIVACY_TOOLS;
   const tool = section.tool ?? settingsSection(section.id)?.tool;
   return tool ? [tool] : [];
@@ -115,7 +114,7 @@ export function AgencySettingsPage() {
   const { section } = useParams({ strict: false });
   const relay = useRelaySection();
   const { allowed, failed } = useAllowed(SETTINGS_TOOLS);
-  const available = AGENCY_SECTIONS.filter((s) => s.id !== 'relay' || relay);
+  const available = AGENCY_SECTIONS.filter((s) => s.id !== 'relay' || (relay && allowed?.has('relay-connection.get') === true));
   const sections = available.filter((s) => {
     if (s.id === 'activity' && !allowed?.has('keys.list')) return false;
     return sectionTools(s).some((tool) => allowed?.has(tool));
@@ -137,6 +136,7 @@ export function AgencySettingsPage() {
       inMenu={inMenu}
       picked={picked}
       startOpen
+      loading={!allowed && !failed}
       testId="agency-settings"
       link={(s, body) => (
         <Link to="/agency/settings/$section" params={{ section: s.id }} data-testid={`agency-settings-nav-${s.id}`}>
@@ -150,7 +150,7 @@ export function AgencySettingsPage() {
       {inMenu ? (
         <h2 className="sr-only">{t(settingsSectionText(open.id).name)}</h2>
       ) : (
-        <PageHeader className={cn(picked && 'max-md:sr-only')} title={t(moduleText('settings').name)} description={t(moduleText('settings').description)} />
+        <PageHeader className={cn(picked && 'max-md:sr-only')} title={t(moduleText('settings').name)} />
       )}
       <div className="flex min-h-0 flex-1">
         {inMenu ? createPortal(nav, slot) : nav}

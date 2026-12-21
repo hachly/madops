@@ -3,22 +3,13 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { useParams } from '@tanstack/react-router';
-import { useState } from 'react';
-import { useApi, useOptionalApi } from '../api/api-context.tsx';
+import { useOptionalApi } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { contactKind } from '../records/kinds.ts';
 import { RecordList } from '../records/list/record-list.tsx';
-import { RecordPage } from '../records/page/record-page.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
 import { RecordAvatar } from '../shared/contact-avatar.tsx';
-import { DndCard, EraseDialog, PrivacyMenuItems } from './contact-privacy.tsx';
-import { DuplicatesScreen } from './duplicates.tsx';
-import { EmailStatus } from './email-status.tsx';
-import { EngagementScore } from './engagement-score.tsx';
 import { ListActions, ListBulkActions } from './list-actions.tsx';
-import { MessageButton, OpportunitiesCard, RecordTasksCard } from './record-cards.tsx';
-import { ContactConversation } from '../conversations/contact-conversation.tsx';
-import { DocumentsCard } from '../money/payments/documents-card.tsx';
 
 const CONTACT_COLUMNS = ['firstName', 'lastName', 'email', 'phone', 'type', 'city', 'companyName', 'dateOfBirth', 'source', 'timeZone'] as const;
 const EXPORTABLE = new Set<string>([...CONTACT_COLUMNS, 'tags', 'ownerId', 'createdAt', 'engagementScore']);
@@ -98,56 +89,4 @@ export function ContactsScreen() {
       bulkActions={(bulk) => <ListBulkActions kind={contactKind} subAccountId={subAccountId} bulk={bulk} lead={['firstName', 'lastName']} allowed={(key) => EXPORTABLE.has(key) || !contactKind.standardFields.some((f) => f.key === key)} />}
     />
   );
-}
-
-export function ContactScreen() {
-  const { subAccountId, recordId } = useParams({ from: '/s/$subAccountId/contacts/$recordId' });
-  const api = useOptionalApi();
-  if (!api) return <ModulePage module="contacts" />;
-  return <ContactPage key={recordId} subAccountId={subAccountId} recordId={recordId} />;
-}
-
-function ContactPage({ subAccountId, recordId }: { subAccountId: string; recordId: string }) {
-  const { t } = useApp();
-  const api = useApi();
-  const [erasing, setErasing] = useState<{ id: string; name: string } | null>(null);
-  const nameOf = (row: Parameters<typeof contactKind.name>[0]) => contactKind.name(row) || t('records.unnamed');
-  return (
-    <>
-      <RecordPage
-        kind={contactKind}
-        subAccountId={subAccountId}
-        recordId={recordId}
-        headerExtra={(row) => (
-          <>
-            <EmailStatus row={row} onChanged={() => api.cache.invalidate('contacts.get', 'contacts.list')} />
-            <EngagementScore row={row} onChanged={() => api.cache.invalidate('contacts.get', 'contacts.list')} />
-          </>
-        )}
-        headerActions={(row) => <MessageButton contactId={row.id} subAccountId={subAccountId} />}
-        menuItems={(row) => <PrivacyMenuItems row={row} onErase={() => setErasing({ id: row.id, name: nameOf(row) })} />}
-        main={(row) => (
-          <>
-            <ContactConversation contactId={row.id} subAccountId={subAccountId} />
-            <RecordTasksCard recordId={row.id} subAccountId={subAccountId} />
-          </>
-        )}
-        side={(row) => (
-          <>
-            <OpportunitiesCard filter={{ field: 'contactId', op: 'is', value: row.id }} subAccountId={subAccountId} contact={{ id: row.id, name: contactKind.name(row) }} />
-            <DndCard row={row} name={nameOf(row)} onChanged={() => api.cache.invalidate('contacts.get', 'contacts.list')} />
-            <DocumentsCard contactId={row.id} />
-          </>
-        )}
-      />
-      <EraseDialog contact={erasing} subAccountId={subAccountId} onClose={() => setErasing(null)} />
-    </>
-  );
-}
-
-export function ContactDuplicatesScreen() {
-  const { subAccountId } = useParams({ from: '/s/$subAccountId/contacts/duplicates' });
-  const api = useOptionalApi();
-  if (!api) return <ModulePage module="contacts" />;
-  return <DuplicatesScreen key={subAccountId} kind={contactKind} subAccountId={subAccountId} />;
 }

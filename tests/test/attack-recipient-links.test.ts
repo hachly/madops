@@ -83,11 +83,13 @@ describe("a marketing email's preferences link, and subscribing again", () => {
     const mail = await mailed();
     const page = await open(mail.preferences);
     const asked = form(await page.text());
-    expect({ status: page.status, choices: asked.choices.sort() }).toEqual({ status: 200, choices: ['all', 'none'] });
-    const target = new URL(asked.action, mail.preferences).toString();
-    const none = await post(target, 'choice=none');
+    expect({ status: page.status, choices: asked.choices }, 'a reader who gets its marketing email is offered to unsubscribe').toEqual({ status: 200, choices: ['none'] });
+    const none = await post(new URL(asked.action, mail.preferences).toString(), 'choice=none');
     expect({ status: none.status, held: await held(mail.to) }).toEqual({ status: 200, held: true });
-    const again = await post(target, 'choice=all');
+    const unsubscribed = await open(mail.preferences);
+    const offered = form(await unsubscribed.text());
+    expect({ status: unsubscribed.status, choices: offered.choices }, 'an unsubscribed reader is offered to get it again').toEqual({ status: 200, choices: ['all'] });
+    const again = await post(new URL(offered.action, mail.preferences).toString(), 'choice=all');
     const said = await again.text();
     expect({ status: again.status, asksToConfirm: /confirm/i.test(said), held: await held(mail.to) }, said.slice(0, 300)).toEqual({ status: 200, asksToConfirm: true, held: true });
     const { rows } = await h.pools.admin.query<{ text: string | null; html: string | null }>(

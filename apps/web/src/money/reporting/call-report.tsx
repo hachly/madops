@@ -7,6 +7,7 @@ import { useParams } from '@tanstack/react-router';
 import { PhoneCall } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useToolQuery, type Query } from '../../api/api-context.tsx';
+import { useMetric } from '../../api/metric-reads.ts';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { AppLink } from '../../account/parts.tsx';
@@ -76,10 +77,10 @@ export function CallReport({ search, go }: { search: ReportingSearch; go: (next:
   const { direction, number } = search;
   const tiles = TILES.map((tile) => {
     const filter = filterOf(tile.metric, direction, number, tile.status);
-    return useToolQuery('metrics.query', base ? { ...base, metric: tile.metric, compare: 'previous-period', interval: 'day', ...(filter ? { filter } : {}) } : null);
+    return useMetric(base ? { ...base, metric: tile.metric, compare: 'previous-period', interval: 'day', ...(filter ? { filter } : {}) } : null, { immediate: tile === TILES[0] });
   });
   const statusFilter = filterOf('calls.count', direction, number, null);
-  const byStatus = useToolQuery('metrics.query', base ? { ...base, metric: 'calls.count', breakdowns: ['status'], ...(statusFilter ? { filter: statusFilter } : {}) } : null);
+  const byStatus = useMetric(base ? { ...base, metric: 'calls.count', breakdowns: ['status'], ...(statusFilter ? { filter: statusFilter } : {}) } : null);
   const reads: Query<unknown>[] = [...tiles, byStatus];
   const failed = reads.find((q) => q.error && q.data === undefined);
   const calls = tiles[0]?.data as MetricResult | undefined;
@@ -148,7 +149,7 @@ export function CallReport({ search, go }: { search: ReportingSearch; go: (next:
               label={t(`money.calls.tile.${tile.id}` as MessageKey)}
               result={(tiles[i]?.data as MetricResult | undefined) ?? null}
               riseIsGood={tile.riseIsGood}
-              {...(tile.inboundOnly ? { note: t('money.calls.inboundOnly') } : {})}
+              {...(tile.inboundOnly && direction !== 'inbound' ? { note: t('money.calls.inboundOnly') } : {})}
               testId={`call-report-${tile.id}`}
             />
           ))}
@@ -159,7 +160,7 @@ export function CallReport({ search, go }: { search: ReportingSearch; go: (next:
               {calls === undefined ? (
                 tiles[0]?.error ? null : <Skeleton className="h-40 w-full" />
               ) : calls.series.every((p) => !p.value) && !calls.total.value ? (
-                <EmptyFigure metric="calls.count" />
+                <EmptyFigure />
               ) : (
                 <SeriesChart result={calls} caption={t('money.calls.chart.byDay')} />
               )}
@@ -179,7 +180,7 @@ function ChartCard({ title, query, testId }: { title: string; query: Query<unkno
   const result = query.data as MetricResult | undefined;
   let body: ReactNode;
   if (result === undefined) body = query.error ? null : <Skeleton className="h-40 w-full" />;
-  else if (result.rows.every((r) => !r.value)) body = <EmptyFigure metric="calls.count" />;
+  else if (result.rows.every((r) => !r.value)) body = <EmptyFigure />;
   else body = <BreakdownChart result={result} caption={title} kind="pie" />;
   return (
     <Card title={title} className="min-h-64" data-testid={testId}>
@@ -196,7 +197,7 @@ function BreakdownTable({ id, breakdown, columns, base, direction, number }: { i
   const reads = COLUMNS.map((column) => {
     const shown = columns.includes(column.id) && !(direction === 'outbound' && INBOUND_ONLY.has(column.id));
     const filter = filterOf(column.metric, direction, number, column.status);
-    return useToolQuery('metrics.query', base && shown ? { ...base, metric: column.metric, breakdowns: [breakdown], ...(filter ? { filter } : {}) } : null);
+    return useMetric(base && shown ? { ...base, metric: column.metric, breakdowns: [breakdown], ...(filter ? { filter } : {}) } : null);
   });
   const results = reads.map((q) => q.data as MetricResult | undefined);
   const calls = results[0];
@@ -210,7 +211,7 @@ function BreakdownTable({ id, breakdown, columns, base, direction, number }: { i
         reads[0]?.error ? null : <Skeleton className="m-4 h-24" />
       ) : rows.length === 0 ? (
         <div className="p-4">
-          <EmptyFigure metric="calls.count" />
+          <EmptyFigure />
         </div>
       ) : (
         <div className="overflow-x-auto">

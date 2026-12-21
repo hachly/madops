@@ -40,7 +40,7 @@ export function MenuLinkPage() {
 
   if (menu === undefined) return null;
   if (!item || url === undefined)
-    return <EmptyState size="page" icon={Link2} title={t('shell.link.notFound')} description={t('shell.link.notFoundDescription')} data-testid="menu-link-missing" />;
+    return <EmptyState size="page" icon={Link2} title={t('shell.link.notFound')} data-testid="menu-link-missing" />;
 
   const openNewTab = (
     <Button asChild size="sm">
@@ -53,13 +53,12 @@ export function MenuLinkPage() {
 
   return (
     <div className="flex h-full min-h-0 flex-col" data-testid="menu-link-page" data-menu-custom={item.key}>
-      <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border px-4 py-2">
-        <p className="min-w-0 flex-1 truncate text-small text-text-muted">{t('shell.link.hint')}</p>
+      <div className="flex shrink-0 flex-wrap items-center justify-end gap-3 border-b border-border px-4 py-2">
         {openNewTab}
       </div>
       {late && !loaded ? (
         <div className="p-4">
-          <Notice tone="warning" title={t('shell.link.blockedTitle')} description={t('shell.link.blockedDescription')} action={openNewTab} data-testid="menu-link-fallback" />
+          <Notice tone="warning" title={t('shell.link.blockedTitle')} action={openNewTab} data-testid="menu-link-fallback" />
         </div>
       ) : null}
       <iframe

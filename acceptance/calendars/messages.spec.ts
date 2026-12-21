@@ -284,7 +284,7 @@ export default {
       expect.equal(textsTo(h, mark, phone).length, 0, 'nothing goes before 10:30 EDT');
       await until(h, '2027-08-10T14:31:00Z');
       const texts = await poll(async () => (textsTo(h, mark, phone).length ? textsTo(h, mark, phone) : null), 'the 24-hour reminder to go at 10:30 EDT (nothing sends a queued reminder when it comes due)', 10_000);
-      expect.ok(texts.some((t) => t.body.includes('Wednesday 11 August, 7:30 AM PDT')), `it still reads 'Wednesday 11 August, 7:30 AM PDT', got ${JSON.stringify(texts.map((t) => t.body))}`);
+      expect.ok(texts.some((t) => t.body.includes('Wednesday 11 August, 10:30 AM EDT')), `staff booked it, so it reads in Ada's own zone: 'Wednesday 11 August, 10:30 AM EDT', got ${JSON.stringify(texts.map((t) => t.body))}`);
     } finally {
       await release(h);
     }

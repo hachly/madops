@@ -238,7 +238,7 @@ function ProgramTable({ onOpen }: { onOpen: (id: string) => void }) {
   const commission = useCommissionWords();
   const duration = useDurationWords();
   return (
-    <ReadState query={programs} empty={(d) => d.programs.length === 0} icon={Users} emptyTitle={t('marketing.aff.noPrograms')} emptyDescription={t('marketing.aff.noProgramsDescription')} testId="affiliate-programs">
+    <ReadState query={programs} empty={(d) => d.programs.length === 0} icon={Users} emptyTitle={t('marketing.aff.noPrograms')} testId="affiliate-programs">
       {(d) => (
         <Table data-testid="affiliate-programs-table">
           <TableHeader>
@@ -290,7 +290,7 @@ export function AffiliateTable({ programId, status, onOpen }: { programId: strin
   const contacts = useContactPage((list.data?.affiliates ?? []).map(a => a.contactId));
   const nameOf = (id: string) => programs.data?.programs.find((p) => p.id === id)?.name ?? '';
   return (
-    <ReadState query={list} empty={(d) => d.affiliates.length === 0} icon={Users} emptyTitle={t('marketing.aff.noAffiliates')} emptyDescription={t('marketing.aff.noAffiliatesDescription')} testId="affiliates">
+    <ReadState query={list} empty={(d) => d.affiliates.length === 0} icon={Users} emptyTitle={t('marketing.aff.noAffiliates')} testId="affiliates">
       {(d) => (
         <Table data-testid="affiliates-table">
           <TableHeader>
@@ -436,7 +436,7 @@ function PayoutTable({ affiliateId }: { affiliateId?: string }) {
   const contactLabel = useAffiliateContactLabels(affiliateId ? [] : (list.data?.payouts ?? []));
   const how = (p: Payout) => (p.method === 'outside' ? t('marketing.aff.paidElsewhere') : t('marketing.aff.paidThroughAccount'));
   return (
-    <ReadState query={list} empty={(d) => d.payouts.length === 0} icon={Banknote} emptyTitle={t('marketing.aff.noPayouts')} emptyDescription={affiliateId ? '' : t('marketing.aff.noPayoutsDescription')} testId="payouts">
+    <ReadState query={list} empty={(d) => d.payouts.length === 0} icon={Banknote} emptyTitle={t('marketing.aff.noPayouts')} testId="payouts">
       {(d) => (
         <Table data-testid="payouts-table">
           <TableHeader>
@@ -469,7 +469,6 @@ function PayoutTable({ affiliateId }: { affiliateId?: string }) {
                     <AffiliateStatus status={p.status} />
                     {affiliateId ? <span className="text-small text-text-muted">{how(p)}</span> : null}
                     {p.reason ? <span className="text-small text-danger">{p.reason}</span> : null}
-                    {p.status === 'pending' ? <span className="text-small text-text-muted">{t('marketing.aff.payoutPending')}</span> : null}
                   </span>
                 </TableCell>
               </TableRow>
@@ -697,7 +696,7 @@ export function AddAffiliateDialog({ open, onClose, programId }: { open: boolean
   };
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('marketing.aff.add')} description={t('marketing.aff.addDescription')} closeLabel={t('shell.close')} data-testid="affiliate-dialog">
+      <DialogContent title={t('marketing.aff.add')} closeLabel={t('shell.close')} data-testid="affiliate-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -809,7 +808,7 @@ function AddSaleDialog({ open, onClose, affiliateId }: { open: boolean; onClose:
   };
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('marketing.aff.addSale')} description={t('marketing.aff.addSaleDescription')} closeLabel={t('shell.close')} data-testid="sale-dialog">
+      <DialogContent title={t('marketing.aff.addSale')} closeLabel={t('shell.close')} data-testid="sale-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -902,7 +901,7 @@ function PayDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
   };
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('marketing.aff.pay')} description={t('marketing.aff.payDescription')} closeLabel={t('shell.close')} data-testid="pay-dialog">
+      <DialogContent title={t('marketing.aff.pay')} closeLabel={t('shell.close')} data-testid="pay-dialog">
         <div className="flex flex-col gap-3">
           <ReadState query={payable} empty={(d) => d.commissions.length === 0} icon={Banknote} emptyTitle={t('marketing.aff.nothingPayable')} testId="pay">
             {() => (

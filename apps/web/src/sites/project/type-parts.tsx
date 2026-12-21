@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Card, EmptyState, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
-import { Database, Trash2, Users } from 'lucide-react';
+import { Database, Trash2 } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
@@ -16,13 +16,8 @@ import { PROJECT_READS } from '../common.tsx';
 import type { Project } from '../types.ts';
 import { ReadNotice } from '../../settings/access.tsx';
 
-function PartHeader({ title, description }: { title: string; description: string }) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <h2 className="text-title-sm text-text">{title}</h2>
-      <p className="text-body text-text-muted">{description}</p>
-    </div>
-  );
+function PartHeader({ title }: { title: string }) {
+  return <h2 className="text-title-sm text-text">{title}</h2>;
 }
 
 interface Session {
@@ -65,11 +60,10 @@ export function WebinarPart({ project }: { project: Project }) {
   const describe = (s: Session) => (s.startsAt ? format.dateTime(new Date(s.startsAt)) : s.recurrence ? t('sites.webinar.repeats', { rule: s.recurrence.rule, at: s.recurrence.startsAt, zone: s.recurrence.timeZone ?? '' }) : '—');
   return (
     <section className="flex flex-col gap-4" data-testid="part-webinar-view">
-      <PartHeader title={t('sites.webinar.title')} description={t('sites.webinar.description')} />
+      <PartHeader title={t('sites.webinar.title')} />
       {webinar.error ? <ReadNotice title={t('sites.list.readError')} error={webinar.error} /> : null}
       <Card title={t('sites.webinar.sessions')}>
         <div className="flex flex-col divide-y divide-border">
-          {sessions.length === 0 ? <p className="p-3 text-body text-text-muted">{t('sites.webinar.noSessions')}</p> : null}
           {sessions.map((s) => (
             <div key={s.id} className="flex items-center gap-3 px-3 py-2" data-testid="session-row">
               <Mono className="min-w-0 flex-1 truncate text-mono-meta">{describe(s)}</Mono>
@@ -117,7 +111,6 @@ export function WebinarPart({ project }: { project: Project }) {
       <div className="flex flex-col gap-2">
         <h3 className="text-heading text-text">{t('sites.webinar.registrants', { count: format.number(webinar.data?.registrants ?? 0) })}</h3>
         {registrants.error ? <ReadNotice title={t('sites.list.readError')} error={registrants.error} /> : null}
-        {registrants.data && registrants.data.registrants.length === 0 ? <EmptyState icon={Users} title={t('sites.webinar.noRegistrants')} /> : null}
         {registrants.data && registrants.data.registrants.length > 0 ? (
           <div className="overflow-x-auto">
             <Table aria-label={t('sites.webinar.registrantsTable')}>
@@ -141,7 +134,7 @@ export function WebinarPart({ project }: { project: Project }) {
                     <TableCell>
                       <Mono className="text-mono-meta">{format.dateTime(new Date(r.startsAt))}</Mono>
                     </TableCell>
-                    <TableCell className="hidden md:table-cell">{r.openedAt ? <Badge tone="success">{t('sites.webinar.opened')}</Badge> : <Badge>{t('sites.webinar.notOpened')}</Badge>}</TableCell>
+                    <TableCell className="hidden md:table-cell">{r.openedAt ? <Badge tone="success">{t('sites.webinar.opened')}</Badge> : null}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -166,8 +159,8 @@ export function BackendPart({ project }: { project: Project }) {
   const shown = b.tables.find((x) => x.name === table);
   return (
     <section className="flex flex-col gap-4" data-testid="part-backend-view">
-      <PartHeader title={t('sites.backend.title')} description={t('sites.backend.description')} />
-      {b.tables.length === 0 && b.functions.length === 0 ? <EmptyState icon={Database} title={t('sites.backend.none')} description={t('sites.backend.noneDescription')} /> : null}
+      <PartHeader title={t('sites.backend.title')} />
+      {b.tables.length === 0 && b.functions.length === 0 ? <EmptyState icon={Database} title={t('sites.backend.none')} /> : null}
       {b.tables.length > 0 ? (
         <Card title={t('sites.backend.tables')}>
           <ul className="flex flex-col divide-y divide-border">
@@ -189,7 +182,7 @@ export function BackendPart({ project }: { project: Project }) {
             {b.functions.map((f) => (
               <li key={f.name} className="flex items-center gap-3 px-3 py-2">
                 <Mono className="min-w-0 flex-1 truncate text-mono-meta text-text">{f.name}</Mono>
-                {f.live ? <Badge tone="success">{t('sites.backend.liveVersion', { version: f.live.version })}</Badge> : <Badge>{t('sites.backend.notLive')}</Badge>}
+                {f.live ? <Badge tone="success">{t('sites.backend.liveVersion', { version: f.live.version })}</Badge> : null}
                 {f.live ? <Mono className="hidden text-mono-meta text-text-muted sm:inline">{format.dateTime(new Date(f.live.deployedAt))}</Mono> : null}
               </li>
             ))}
@@ -203,7 +196,7 @@ export function BackendPart({ project }: { project: Project }) {
           {(users.data?.users ?? []).map((u) => (
             <li key={u.id} className="flex items-center gap-3 px-3 py-2" data-testid="backend-user">
               <Mono className="min-w-0 flex-1 truncate text-mono-meta">{u.email}</Mono>
-              {u.confirmed ? <Badge tone="success">{t('sites.backend.confirmed')}</Badge> : <Badge>{t('sites.backend.unconfirmed')}</Badge>}
+              {u.confirmed ? <Badge tone="success">{t('sites.backend.confirmed')}</Badge> : null}
               <Button size="icon-sm" variant="ghost" aria-label={t('sites.backend.removeUser', { email: u.email })} onClick={() => void act({ tool: 'sites.backend.users.remove', input: { projectId: project.id, userId: u.id }, done: () => t('sites.backend.userRemoved', { email: u.email }), refresh: ['sites.backend.users.list'] })}>
                 <Icon icon={Trash2} size="sm" />
               </Button>
@@ -214,7 +207,6 @@ export function BackendPart({ project }: { project: Project }) {
       <Sheet open={table !== null} onOpenChange={(next) => (next ? null : setTable(null))}>
         <SheetContent title={table ?? ''} description={shown ? t('sites.backend.rows', { count: format.number(shown.rows) }) : ''} closeLabel={t('shell.close')} className="w-full overflow-y-auto sm:w-120" data-testid="backend-rows">
           {rows.error ? <ReadNotice title={t('sites.list.readError')} error={rows.error} /> : null}
-          {rows.data && rows.data.rows.length === 0 ? <p className="text-body text-text-muted">{t('sites.backend.noRows')}</p> : null}
           <ul className="flex flex-col gap-2">
             {(rows.data?.rows ?? []).map((r) => (
               <li key={r.id} className="rounded-md border border-border p-2">

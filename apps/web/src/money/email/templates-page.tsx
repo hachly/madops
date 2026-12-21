@@ -39,7 +39,6 @@ function TemplatesList({ subAccountId }: { subAccountId: string }) {
     <div className="flex min-h-full flex-col" data-testid="email-templates">
       <PageHeader
         title={t('money.email.title')}
-        description={t('money.email.description')}
         actions={
           list.data && list.data.templates.length === 0 ? undefined : (
             <Button variant="primary" onClick={() => setCreating(true)} data-testid="new-template">
@@ -55,7 +54,6 @@ function TemplatesList({ subAccountId }: { subAccountId: string }) {
           empty={(d) => d.templates.length === 0}
           icon={Mail}
           emptyTitle={t('money.email.empty')}
-          emptyDescription={t('money.email.emptyDescription')}
           emptyAction={<Button variant="primary" onClick={() => setCreating(true)} data-testid="new-template">{t('money.email.new')}</Button>}
           testId="templates"
         >
@@ -102,17 +100,17 @@ function TemplatesList({ subAccountId }: { subAccountId: string }) {
   );
 }
 
-function CreateDialog({ open, onClose, onMade }: { open: boolean; onClose: () => void; onMade: (id: string) => void }) {
+export function CreateDialog({ open, onClose, onMade, startName = '' }: { open: boolean; onClose: () => void; onMade: (id: string, subject: string) => void; startName?: string }) {
   const { t } = useApp();
   const api = useApi();
-  const [name, setName] = useState('');
+  const [name, setName] = useState(startName);
   const [subject, setSubject] = useState('');
   const [start, setStart] = useState<TemplateCard | null>(null);
   const [way, setWay] = useState<'design' | SourceMode>('design');
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
   const startingPoint = async (): Promise<{ document: Block[]; subject: string }> => {
-    if (way !== 'design') return { document: sourceStart(way, t('money.email.source.startHeading'), t('money.email.source.startWords')), subject: '' };
+    if (way !== 'design') return { document: sourceStart(way, t('money.email.source.startHeading')), subject: '' };
     if (start?.type === 'page-starter') {
       const { starters } = await api.call('builder.starters.list', { kind: 'email' });
       const starter = starters.find((s) => s.id === start.id);
@@ -136,7 +134,7 @@ function CreateDialog({ open, onClose, onMade }: { open: boolean; onClose: () =>
       setStart(null);
       setWay('design');
       onClose();
-      onMade(data.id);
+      onMade(data.id, data.subject);
     } catch (caught) {
       setError(errorOf(caught));
     } finally {

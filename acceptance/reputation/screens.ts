@@ -431,7 +431,7 @@ export const askDialogNoPhoneNeverReady: StepBinding = async ({ h, expect }) => 
     if ((await tab.count()) > 0) await tab.first().click();
     await shows(dialog.getByText(/no phone number/i), SHORT);
     const said = await saidBy(dialog);
-    expect.ok(/this contact has no phone number/i.test(said), `the dialog says ${elena.name} has no phone number; it says: ${said}`);
+    expect.ok(/no phone number/i.test(said), `the dialog says ${elena.name} has no phone number; it says: ${said}`);
     expect.ok(!/text requests are ready/i.test(said), `and never that text requests are ready; it says: ${said}`);
     const state = await saidBy(dialog.getByTestId('ask-channel-state-sms'));
     expect.ok(/no phone number/i.test(state) && !/ready/i.test(state), `the text channel's own line says so, with the word "ready" nowhere (ask-channel-state-sms: ${JSON.stringify(state)})`);

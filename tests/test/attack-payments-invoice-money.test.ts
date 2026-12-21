@@ -200,9 +200,10 @@ describe('an invoice copied, reminded and sent with no channels', () => {
     const made = ok<Inv>(await draft([line('Gutter guard fitting', 95)]), 'drafting');
     const mark = h.fakes.email.sent.length;
     const quiet = ok<{ invoices: { invoice: Inv }[] }>(await owner().call('payments.invoices.send', { ids: [made.id] }), 'sending with no channels').invoices[0]?.invoice as Inv;
-    const afterSend = emailsTo(h, who.email, mark).length;
+    const notAboutAnother = (m: { subject: string }) => !/INV-\d+/.test(m.subject) || m.subject.includes(made.number);
+    const afterSend = emailsTo(h, who.email, mark).filter(notAboutAnother).length;
     const reminded = await owner().call('payments.invoices.remind', { id: made.id });
-    const afterRemind = emailsTo(h, who.email, mark).length;
+    const afterRemind = emailsTo(h, who.email, mark).filter(notAboutAnother).length;
     const stillDraft = ok<Inv>(await draft([line('Gutter brush', 12)]), 'drafting another');
     ok(await pay(quiet), 'paying it');
     const mark2 = h.fakes.email.sent.length;

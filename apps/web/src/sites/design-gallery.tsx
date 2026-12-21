@@ -16,7 +16,6 @@ export function DesignGallery({ onPick, busy, testId }: { onPick: (starter: Desi
   return (
     <Card title={t('sites.gallery.title')}>
       <div className="flex flex-col gap-2 p-3">
-        <p className="text-body text-text-secondary">{t('sites.gallery.description')}</p>
         {!read.data ? (
           <Skeleton className="h-24 w-full" />
         ) : (
@@ -50,7 +49,6 @@ export function DesignGallery({ onPick, busy, testId }: { onPick: (starter: Desi
                     <span className="h-3 w-1/2 rounded-(--sw-radius) bg-(--sw-primary)" />
                   </span>
                 </span>
-                <span className="truncate px-0.5 text-small text-text">{starter.name}</span>
               </button>
             ))}
           </div>

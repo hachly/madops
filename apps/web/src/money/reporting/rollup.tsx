@@ -13,7 +13,7 @@ import { errorOf, saveBlob, todayIn, useMoney, type Money } from '../common.tsx'
 import { SeriesChart, useMetricValue } from './charts.tsx';
 import type { Compare, MetricResult, Preset } from './types.ts';
 import { MetricStat } from './widgets.tsx';
-import { ReportsView } from './reports.tsx';
+import { ReportsView } from './report-list.tsx';
 
 const ROLLUP_METRICS = [
   { key: 'contacts.new', label: 'money.report.rollup.contacts', riseIsGood: true },
@@ -112,8 +112,7 @@ export function RollupView({ period, compare = 'previous-period', showRevenue }:
   const contacts = data.totals['contacts.new'];
   return (
     <div className="flex flex-col gap-4" data-testid="rollup">
-      <div className="flex items-center justify-between gap-2">
-        <p className="text-body text-text-muted">{t('money.report.rollupDescription', { count: clients.length })}</p>
+      <div className="flex justify-end">
         <Button size="sm" onClick={exportCsv} data-testid="rollup-export">
           <Icon icon={Download} size="sm" />
           {t('money.report.exportCsv')}
@@ -121,7 +120,7 @@ export function RollupView({ period, compare = 'previous-period', showRevenue }:
       </div>
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-5">
         {ROLLUP_METRICS.map((m) => (
-          <MetricStat key={m.key} label={data.names[m.key] ?? t(m.label)} result={data.totals[m.key] ?? null} riseIsGood={m.riseIsGood} hint={t(`money.report.preset.${period}`)} testId={`rollup-${m.key}`} />
+          <MetricStat key={m.key} label={data.names[m.key] ?? t(m.label)} result={data.totals[m.key] ?? null} riseIsGood={m.riseIsGood} testId={`rollup-${m.key}`} />
         ))}
         {data.mrr !== null ? <MrrStat label={t('money.report.mrr')} values={data.mrr} hint={t('money.report.thisMonth')} /> : null}
       </div>

@@ -107,7 +107,6 @@ export function CoursesPart({ subAccountId }: { subAccountId: string }) {
         empty={(d) => d.courses.length === 0}
         icon={BookOpen}
         emptyTitle={t('portal.courses.empty')}
-        emptyDescription={t('portal.courses.emptyDescription')}
         emptyAction={
           <Button variant="primary" onClick={() => setMaking(true)}>
             {t('portal.course.new')}
@@ -253,7 +252,7 @@ function DraftWithAi({ open, onClose, onMade }: { open: boolean; onClose: () => 
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('portal.course.ai')} description={t('portal.course.aiDescription')} closeLabel={t('shell.close')} data-testid="course-ai-dialog">
+      <DialogContent title={t('portal.course.ai')} closeLabel={t('shell.close')} data-testid="course-ai-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -322,12 +321,7 @@ function DraftWithAi({ open, onClose, onMade }: { open: boolean; onClose: () => 
             <Label htmlFor="course-ai-quizzes">{t('portal.course.aiQuizzes')}</Label>
           </div>
           {preview ? (
-            <Notice
-              tone="info"
-              title={t('portal.course.aiCost', { cost: money(preview.cost) })}
-              description={t('portal.course.aiWillDraft', { lessons: preview.lessons, level: t(`portal.course.level.${preview.level}` as MessageKey) })}
-              data-testid="course-ai-preview"
-            />
+            <Notice tone="info" title={t('portal.course.aiCost', { cost: money(preview.cost) })} data-testid="course-ai-preview" />
           ) : null}
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" onClick={onClose}>

@@ -2,16 +2,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createRootRoute, createRoute, notFound, Outlet, redirect, useNavigate, useRouterState } from '@tanstack/react-router';
+import { createRootRoute, createRoute, lazyRouteComponent, notFound, Outlet, redirect, useNavigate, useRouterState } from '@tanstack/react-router';
 import { useEffect, useRef } from 'react';
 import { useSession } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
+import { loadShell } from './screens.ts';
+import { preparePage } from '../api/route-reads.ts';
 import { readSession } from '../api/session.ts';
 import { PREVIEW_SUB_ACCOUNT } from '../menu.ts';
 import { NotFound } from '../pages/not-found.tsx';
-import { AppShell } from '../shell/app-shell.tsx';
 import { HostBrandLook } from '../shell/brand-look.tsx';
-import { MemberShell } from '../shell/member-shell.tsx';
 
 function FollowSessionEnd() {
   const { session } = useSession();
@@ -52,21 +52,22 @@ export const rootRoute = createRootRoute({ component: Root, notFoundComponent: N
 export const subAccountRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/s/$subAccountId',
-  beforeLoad: ({ params, location }) => {
+  beforeLoad: ({ params, location, preload }) => {
     if (params.subAccountId === PREVIEW_SUB_ACCOUNT) return;
     const session = readSession();
     // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router redirects by throwing
     if (!session) throw redirect({ to: '/sign-in', search: { next: location.href } });
     // eslint-disable-next-line @typescript-eslint/only-throw-error -- TanStack Router signals not found by throwing
     if (!session.subAccounts.some((sub) => sub.id === params.subAccountId)) throw notFound();
+    if (!preload) preparePage(session, location.pathname, location.searchStr);
   },
-  component: AppShell,
+  component: lazyRouteComponent(loadShell, 'AppShell'),
 });
 
 export const memberRoute = createRoute({
   getParentRoute: () => rootRoute,
   path: '/portal/$slug',
-  component: MemberShell,
+  component: lazyRouteComponent(() => import('../shell/member-shell.tsx'), 'MemberShell'),
 });
 
 declare module '@tanstack/react-router' {

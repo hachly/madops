@@ -195,7 +195,7 @@ export function ExportButton<N extends ExportTool>({ tool, input, testId }: { to
 export function ConfirmDialog({ open, title, description, confirm, keep, onConfirm, onClose, busy, tone = 'danger', children, testId }: {
   open: boolean;
   title: string;
-  description: string;
+  description?: string;
   confirm: string;
   keep: string;
   onConfirm: () => void;
@@ -208,7 +208,7 @@ export function ConfirmDialog({ open, title, description, confirm, keep, onConfi
   const { t } = useApp();
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={title} description={description} closeLabel={t('shell.close')} data-testid={testId}>
+      <DialogContent title={title} {...(description ? { description } : {})} closeLabel={t('shell.close')} data-testid={testId}>
         <div className="flex flex-col gap-3">
           {children}
           <div className="flex justify-end gap-2 pt-2">

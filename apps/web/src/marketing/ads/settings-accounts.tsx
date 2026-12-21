@@ -5,7 +5,7 @@
 import { approvalOf, openSignInWindow, signInFromAddress, type SignInWindow } from '../../shared/sign-in-window.ts';
 import { googleFeatureOf, useGoogleDisclosure } from '../../shared/google-disclosure.tsx';
 import { Button, Dialog, DialogContent, EmptyState, Icon, Input, Label, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
-import { CircleUserRound, ExternalLink, Info, Plus, RefreshCw, Unplug } from 'lucide-react';
+import { CircleUserRound, ExternalLink, Plus, RefreshCw, Unplug } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
@@ -25,7 +25,6 @@ export function AccountsPart({ network, label, accounts }: { network: string; la
     <PartCard
       icon={CircleUserRound}
       title={t('ads.settings.accounts.title')}
-      description={t('ads.settings.accounts.description', { network: label })}
       testId="ads-settings-accounts"
       actions={
         <AdIf tool="ad-accounts.connect">
@@ -37,7 +36,7 @@ export function AccountsPart({ network, label, accounts }: { network: string; la
       }
     >
       {accounts.length === 0 ? (
-        <EmptyState icon={CircleUserRound} title={t('ads.settings.accounts.empty', { network: label })} description={t('ads.settings.accounts.emptyLine')} className="py-12" data-testid="ads-settings-accounts-empty" />
+        <EmptyState icon={CircleUserRound} title={t('ads.settings.accounts.empty', { network: label })} className="py-12" data-testid="ads-settings-accounts-empty" />
       ) : (
         <>
           <TableBox>
@@ -77,17 +76,15 @@ export function AccountsPart({ network, label, accounts }: { network: string; la
                       <Mono>{a.currency}</Mono>
                     </TableCell>
                     <TableCell>
-                      <label className="flex items-center gap-2 text-body text-text-secondary">
                         <Switch
                           checked={a.syncCampaigns}
                           disabled={a.status === 'disconnected' || !can('ad-accounts.update')}
                           onCheckedChange={(on) =>
                             void change({ tool: 'ad-accounts.update', input: { id: a.id, syncCampaigns: on }, manage: true, done: () => t(on ? 'ads.settings.accounts.syncOn' : 'ads.settings.accounts.syncOff', { name: a.name }), refresh })
                           }
+                          aria-label={t('ads.settings.col.sync')}
                           data-testid={`ads-settings-sync-${a.name}`}
                         />
-                        {a.syncCampaigns ? t('ads.settings.accounts.on') : t('ads.settings.accounts.off')}
-                      </label>
                     </TableCell>
                     <TableCell className="text-end">
                       <div className="flex items-center justify-end gap-1">
@@ -122,10 +119,6 @@ export function AccountsPart({ network, label, accounts }: { network: string; la
               </TableBody>
             </Table>
           </TableBox>
-          <p className="flex items-start gap-1.5 text-small text-text-muted">
-            <Icon icon={Info} size="sm" className="mt-0.5 shrink-0" />
-            {t('ads.settings.accounts.syncNote')}
-          </p>
         </>
       )}
       {leadAccount && <LeadSources account={leadAccount} onClose={() => setLeadAccount(null)} />}
@@ -278,7 +271,7 @@ export function ConnectDialog({ network: start, onClose }: { network: string | n
   };
   return (
     <Dialog open={start !== null} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('ads.settings.connect')} description={t('ads.settings.connectLine')} closeLabel={t('shell.close')} data-testid="ads-connect-dialog">
+      <DialogContent title={t('ads.settings.connect')} closeLabel={t('shell.close')} data-testid="ads-connect-dialog">
         {networks.data !== undefined && networks.data.networks.length === 0 ? (
           <EmptyState icon={CircleUserRound} title={t('ads.noNetwork.title')} description={t('ads.noNetwork.line')} className="py-8" data-testid="ads-no-network" />
         ) : (
@@ -302,7 +295,6 @@ export function ConnectDialog({ network: start, onClose }: { network: string | n
               <span className="text-text-muted">{t('marketing.adAccounts.onlyIdHint')}</span>
             </label>
           ) : null}
-          {chosen?.closedToOutsideAgents ? <p className="text-small text-text-muted">{t('marketing.accounts.closedNote')}</p> : null}
           <Button variant="primary" disabled={!network} onClick={() => disclosure.ask(googleFeatureOf(network), () => void signIn())} data-testid="ads-connect-sign-in">
             <Icon icon={ExternalLink} size="sm" />
             {chosen ? t('ads.settings.signIn', { network: chosen.label }) : t('ads.settings.signInPlain')}

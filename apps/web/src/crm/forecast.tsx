@@ -84,21 +84,15 @@ export function ForecastView({ pipeline, pipelines, subAccountId, top }: { pipel
             />
           ) : null}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            <Stat label={t('opportunities.forecast.open')} value={totals.open ? format.micros(totals.open.total, totals.open.currency) : ''} hint={t('opportunities.forecast.openHint')} loading={!data} />
+            <Stat label={t('opportunities.forecast.open')} value={totals.open ? format.micros(totals.open.total, totals.open.currency) : ''} loading={!data} />
             <Stat
               label={t('opportunities.forecast.weighted')}
               value={data ? format.micros(data.weighted.amountMicros, data.weighted.currency) : ''}
-              hint={
-                datesHidden
-                  ? t('opportunities.forecast.monthsHiddenHint')
-                  : data
-                    ? t('opportunities.forecast.thisMonthHint', { amount: expectedNow })
-                    : t('opportunities.forecast.weightedHint')
-              }
+              hint={datesHidden ? t('opportunities.forecast.monthsHiddenHint') : data ? t('opportunities.forecast.thisMonthHint', { amount: expectedNow }) : ''}
               loading={!data}
             />
-            <Stat label={t('opportunities.forecast.won')} value={totals.won ? format.micros(totals.won.total, totals.won.currency) : ''} hint={t('opportunities.forecast.wonHint')} loading={!totals.won} />
-            <Stat label={t('opportunities.forecast.openCount')} value={totals.open ? format.number(totals.open.count) : ''} hint={t('opportunities.forecast.openCountHint')} loading={!totals.open} />
+            <Stat label={t('opportunities.forecast.won')} value={totals.won ? format.micros(totals.won.total, totals.won.currency) : ''} loading={!totals.won} />
+            <Stat label={t('opportunities.forecast.openCount')} value={totals.open ? format.number(totals.open.count) : ''} loading={!totals.open} />
           </div>
           <div className="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
             <Card title={t('opportunities.forecast.byStatus')} data-testid="forecast-status">
@@ -134,7 +128,6 @@ export function ForecastView({ pipeline, pipelines, subAccountId, top }: { pipel
               </ul>
             </Card>
             <Card title={t('opportunities.forecast.fix')} data-testid="forecast-fix">
-              <p className="px-4 pt-3 text-small text-text-muted">{t('opportunities.forecast.fixHint')}</p>
               <ul className="flex flex-col divide-y divide-border px-4 pb-1">
                 {datesHidden ? (
                   <li className="flex gap-3 py-3" data-testid="forecast-no-date">
@@ -143,21 +136,19 @@ export function ForecastView({ pipeline, pipelines, subAccountId, top }: { pipel
                     </span>
                     <div className="flex min-w-0 flex-1 flex-col gap-1">
                       <span className="text-body-medium text-text">{t('opportunities.forecast.datesHidden')}</span>
-                      <span className="text-small text-text-muted">{t('opportunities.forecast.datesHiddenHint')}</span>
                     </div>
                   </li>
                 ) : (
-                  <FixRow icon={CalendarX} title={t('opportunities.forecast.noDate')} hint={t('opportunities.forecast.noDateHint')} items={noDate} loading={!open.data} subAccountId={subAccountId} testId="forecast-no-date" />
+                  <FixRow icon={CalendarX} title={t('opportunities.forecast.noDate')} items={noDate} loading={!open.data} subAccountId={subAccountId} testId="forecast-no-date" />
                 )}
-                <FixRow icon={CircleDollarSign} title={t('opportunities.forecast.noValue')} hint={t('opportunities.forecast.noValueHint')} items={noValue} loading={!open.data} subAccountId={subAccountId} testId="forecast-no-value" />
+                <FixRow icon={CircleDollarSign} title={t('opportunities.forecast.noValue')} items={noValue} loading={!open.data} subAccountId={subAccountId} testId="forecast-no-value" />
                 {datesHidden ? null : (
-                  <FixRow icon={CalendarClock} title={t('opportunities.forecast.overdue')} hint={t('opportunities.forecast.overdueHint')} items={overdue} loading={!open.data} subAccountId={subAccountId} testId="forecast-overdue" />
+                  <FixRow icon={CalendarClock} title={t('opportunities.forecast.overdue')} items={overdue} loading={!open.data} subAccountId={subAccountId} testId="forecast-overdue" />
                 )}
               </ul>
             </Card>
           </div>
           <Card title={t('opportunities.forecast.atRisk')} data-testid="forecast-at-risk">
-            <p className="px-4 pt-3 text-small text-text-muted">{t('opportunities.forecast.atRiskHint')}</p>
             <ul className="grid grid-cols-1 divide-y divide-border px-4 pb-1 lg:grid-cols-3 lg:gap-6 lg:divide-y-0">
               {RISK_TIERS.map((tier) => {
                 const answer = data?.atRisk[tier];
@@ -266,7 +257,7 @@ function FixRow({
 }: {
   icon: LucideIcon;
   title: string;
-  hint: string;
+  hint?: string;
   items: readonly { id: string; name: string }[];
   count?: number;
   detail?: string;
@@ -287,7 +278,7 @@ function FixRow({
           <span className="text-body-medium text-text">{title}</span>
           {loading ? <Skeleton className="w-6" /> : <span className="text-body-medium text-text tabular-nums">{format.number(total)}</span>}
         </div>
-        <span className="text-small text-text-muted">{hint}</span>
+        {hint ? <span className="text-small text-text-muted">{hint}</span> : null}
         {detail ? <span className="text-small text-text tabular-nums">{detail}</span> : null}
         {shown.length ? (
           <ul className="flex flex-wrap gap-x-3 gap-y-1 pt-1 text-small">

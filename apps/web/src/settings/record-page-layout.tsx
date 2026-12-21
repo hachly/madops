@@ -73,14 +73,13 @@ export function RecordPageLayoutSection({ kind, module }: { kind: string; module
 
   return (
     <SettingsSection data-testid="settings-record-page">
-      <SectionHeader title={t('settings.section.record-page')} description={t('settings.section.record-page.description')} />
+      <SectionHeader title={t('settings.section.record-page')} />
       {fieldsQuery.error ? <ReadError error={fieldsQuery.error} onRetry={() => void fieldsQuery.refresh()} /> : null}
       {layout.error ? <ReadError error={layout.error} onRetry={() => void layout.refresh()} /> : null}
 
       <SettingsColumns>
         <SettingsCard
           title={t('settings.layout.mine')}
-          description={t('settings.layout.mineDescription')}
           data-testid="layout-mine"
           aside={
             <Button variant="ghost" size="sm" disabled={!layout.data?.saved} onClick={() => saveLayout([], t('settings.layout.reset'))} data-testid="layout-reset">
@@ -121,7 +120,7 @@ export function RecordPageLayoutSection({ kind, module }: { kind: string; module
           )}
         </SettingsCard>
 
-        <SettingsCard title={t('settings.layout.default')} description={t('settings.layout.defaultDescription')} data-testid="layout-default">
+        <SettingsCard title={t('settings.layout.default')} data-testid="layout-default">
           <div className="px-6 pt-4 empty:hidden">
             <ReadOnlyNotice />
           </div>

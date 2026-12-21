@@ -39,6 +39,7 @@ export const uses: BindingFile['uses'] = {
   'email.reply-domain.ac8': [...ONE],
   'email.reply-domain.ac9': [...ONE, 'conversations.search', 'wallet.topups.create'],
   'email.reply-domain.ac10': [...ONE, ...RUN_TOOLS, ...CAST_TOOLS, 'conversations.messages.list'],
+  'email.reply-domain.ac11': [...SENDER_TOOLS, 'conversations.messages.get'],
 };
 
 export const pending: BindingFile['pending'] = {
@@ -71,6 +72,25 @@ export default {
     }, 'the inbound email event');
     expect.equal(events.length, 1, 'one inbound email event');
     expect.ok(JSON.stringify(events[0]?.data).includes(to), 'and it names orders@reply.acme.example');
+  },
+  'email.reply-domain.ac11': async ({ h, expect }) => {
+    const made = await sender(h, expect);
+    const domain = await done(expect, rest(h, ADMIN), E.DomainGet, { domain: made.address.split('@')[1] ?? '' }, 'reading the domain and its senders');
+    const forwarding = domain.senders.find((s) => s.address === made.address)?.forwardingAddress;
+    expect.equal(forwarding, `hello@${CAST_REPLY_DOMAIN}`, 'the sender shows its forwarding address');
+    const since = new Date();
+    const subject = stamp('A new question');
+    const result = await fake(h, 'email').receive({ from: 'someone@example.net', to: [forwarding ?? ''], subject, text: 'Do you open on Sundays?' });
+    expect.ok(accepted(result.status), `the forwarded mail is accepted (${result.status})`);
+    const events = await poll(async () => {
+      const found = (await businessEvents(h, 'email.received', since)).filter((e) => JSON.stringify(e.data).includes(subject));
+      return found.length ? found : null;
+    }, 'the inbound email event');
+    expect.equal(events.length, 1, 'one inbound email event');
+    const data = events[0]?.data as { to?: string; messageId?: string } | undefined;
+    expect.equal(data?.to, made.address, 'it names hello@acme.example');
+    const message = await done(expect, rest(h, ADMIN), V.MessageGet, { id: data?.messageId ?? '' }, 'reading the message');
+    expect.equal([message.direction, message.to[0]], ['inbound', made.address], 'it opens a conversation as mail to hello@acme.example');
   },
   'email.reply-domain.ac3': async ({ h, expect }) => {
     const { a, subject, replyTo } = await emailAda(h, expect);

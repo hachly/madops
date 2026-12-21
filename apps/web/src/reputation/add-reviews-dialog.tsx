@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Dialog, DialogContent, FileDrop, Icon, Input, Label, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
-import { Camera, Download, Info, PenLine, Plus, Upload, UserPlus } from 'lucide-react';
+import { Camera, Download, PenLine, Plus, Upload, UserPlus } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
@@ -30,7 +30,7 @@ export function AddReviewsDialog({ open, onClose }: { open: boolean; onClose: ()
   }, [open]);
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('reputation.addTitle')} description={t('reputation.addDescription')} closeLabel={t('shell.close')} className="sm:max-w-175" data-testid="review-add-dialog">
+      <DialogContent title={t('reputation.addTitle')} closeLabel={t('shell.close')} className="sm:max-w-175" data-testid="review-add-dialog">
         <Segmented
           value={mode}
           onChange={setMode}
@@ -143,7 +143,6 @@ export function PhotoPicker({ value, onChange, current }: { value: Photo | null;
           </Button>
         ) : null}
       </div>
-      <p className="text-caption text-text-muted">{t('reputation.photo.hint')}</p>
       {error ? <p className="text-small text-danger">{error}</p> : null}
     </div>
   );
@@ -194,21 +193,10 @@ function CsvReviews({ open, onDone }: { open: boolean; onDone: () => void }) {
   };
   return (
     <div className="flex flex-col gap-4" data-testid="review-csv">
-      <div className="flex gap-3 rounded-lg border border-border bg-surface-subtle p-4">
-        <Icon icon={Info} size="sm" className="mt-0.5 shrink-0 text-text-muted" />
-        <div className="flex flex-col gap-2">
-          <p className="text-body-medium text-text">{t('reputation.csv.prepare')}</p>
-          <ul className="list-disc ps-4 text-small text-text-secondary">
-            <li>{t('reputation.csv.stepTemplate')}</li>
-            <li>{t('reputation.csv.stepColumns')}</li>
-            <li>{t('reputation.csv.stepSize')}</li>
-          </ul>
-          <button type="button" className="inline-flex items-center gap-1.5 self-start text-body-medium text-text-accent hover:underline" onClick={() => void template()} data-testid="review-csv-template">
-            <Icon icon={Download} size="sm" />
-            {t('reputation.csv.template')}
-          </button>
-        </div>
-      </div>
+      <button type="button" className="inline-flex items-center gap-1.5 self-start text-body-medium text-text-accent hover:underline" onClick={() => void template()} data-testid="review-csv-template">
+        <Icon icon={Download} size="sm" />
+        {t('reputation.csv.template')}
+      </button>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="csv-platform">{t('reputation.platform.label')}</Label>
         <PlatformSelect id="csv-platform" value={platform} onChange={setPlatform} />
@@ -228,7 +216,7 @@ function CsvReviews({ open, onDone }: { open: boolean; onDone: () => void }) {
               setFile(chosen ?? null);
             }
           }}
-          text={{ choose: t('reputation.csv.choose'), hint: t('reputation.csv.hint') }}
+          text={{ choose: t('reputation.csv.choose') }}
         >
           {file ? (
             <p className="text-small text-text-secondary" data-testid="review-csv-file">
@@ -320,13 +308,13 @@ function ManualReview({ open, onDone }: { open: boolean; onDone: () => void }) {
       </div>
       <div className="flex flex-col gap-1.5">
         <Label htmlFor="review-body">{t('reputation.manual.testimonial')}</Label>
-        <Textarea id="review-body" rows={4} value={body} placeholder={t('reputation.manual.testimonialHint')} onChange={(e) => setBody(e.target.value)} data-testid="review-body" />
+        <Textarea id="review-body" rows={4} value={body} onChange={(e) => setBody(e.target.value)} data-testid="review-body" />
       </div>
       <PhotoPicker value={photo} onChange={setPhoto} />
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="review-author">{t('reputation.manual.name')}</Label>
-          <Input id="review-author" value={author} placeholder={t('reputation.manual.nameHint')} onChange={(e) => setAuthor(e.target.value)} data-testid="review-author" />
+          <Input id="review-author" value={author} onChange={(e) => setAuthor(e.target.value)} data-testid="review-author" />
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="review-day">{t('reputation.manual.date')}</Label>

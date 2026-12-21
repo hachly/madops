@@ -3,9 +3,11 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { createClient } from '@mados/client';
+import { SIGNED_OUT } from '@mados/shared';
 import { READ_TOOLS, UNDOABLE_TOOLS } from './reads.generated.ts';
 import type { ToolInput, ToolName, ToolOutput } from './tools.generated.ts';
 import { sameSessionUser, type Session } from './session.ts';
+import { createTranslator, SOURCE_LOCALE } from '../i18n/translator.ts';
 import { pathWords } from '../shared/plain-key.ts';
 
 export type ErrorCode =
@@ -54,8 +56,8 @@ export function problemsSaid(fields: readonly FieldProblem[]): string {
 export class ToolCallError extends Error {
   readonly body: ErrorBody;
 
-  constructor(body: ErrorBody) {
-    super(refusalWords(body));
+  constructor(body: ErrorBody, options?: ErrorOptions) {
+    super(refusalWords(body), options);
     this.name = 'ToolCallError';
     this.body = body;
   }
@@ -77,6 +79,31 @@ export class ToolCallError extends Error {
     const rest = fields.filter((f) => !shown.some((path) => f.path === path || f.path.startsWith(`${path}.`)));
     if (rest.length === fields.length) return this.message;
     return rest.length === 0 ? null : problemsSaid(rest);
+  }
+}
+
+export function transportError(read: boolean, cause: unknown): ToolCallError {
+  const locale = typeof document === 'undefined' ? SOURCE_LOCALE : document.documentElement.lang;
+  const t = createTranslator({ locale });
+  return new ToolCallError({ code: 'network', message: t(read ? 'shared.connection.load' : 'shared.connection.save') }, { cause });
+}
+
+interface ToolResponse<T> {
+  data?: T;
+  error?: ErrorBody;
+  operation?: { entryId?: string } | null;
+}
+
+export async function readToolResponse<T>(response: Response, read: boolean): Promise<ToolResponse<T>> {
+  try {
+    const body = (await response.json()) as ToolResponse<T> | null;
+    if (body && typeof body === 'object') {
+      if (body.error && typeof body.error.code === 'string' && typeof body.error.message === 'string') return body;
+      if (!body.error && response.ok && 'data' in body) return body;
+    }
+    throw new Error('Unexpected tool response');
+  } catch (cause) {
+    throw transportError(read, new Error(`Invalid API response (HTTP ${response.status})`, { cause }));
   }
 }
 
@@ -127,6 +154,13 @@ export function newOperationId(): string {
 
 export function createToolClient(options: ToolClientOptions): ToolClient {
   const client = createClient({ baseUrl: options.baseUrl });
+  const principal = options.session();
+
+  function credentials(): Session | null {
+    const current = options.session();
+    if (principal === null ? current !== null : !sameSessionUser(current, principal)) throw new ToolCallError({ code: 'unauthenticated', message: SIGNED_OUT });
+    return current;
+  }
 
   async function send(name: string, input: object, callOptions: CallOptions, session: Session | null): Promise<Response> {
     const read = READ_TOOLS.has(name);
@@ -159,9 +193,9 @@ export function createToolClient(options: ToolClientOptions): ToolClient {
 
   async function answer<T>(name: string, input: object, callOptions: CallOptions = {}): Promise<ChangeResult<T>> {
     const stable = READ_TOOLS.has(name) ? callOptions : { ...callOptions, operationId: callOptions.operationId ?? newOperationId() };
+    const sent = credentials();
     let response: Response;
     try {
-      const sent = options.session();
       response = await sendWithSession(name, input, stable, sent);
       if (sent && response.status === 401 && credentialRefused(response)) {
         const current = options.session();
@@ -174,14 +208,11 @@ export function createToolClient(options: ToolClientOptions): ToolClient {
         }
       }
     } catch (error) {
-      throw new ToolCallError({ code: 'network', message: (error as Error).message });
+      if (error instanceof ToolCallError) throw error;
+      throw transportError(READ_TOOLS.has(name), error);
     }
-    let body: { data?: T; error?: ErrorBody; operation?: { entryId?: string } | null };
-    try {
-      body = (await response.json()) as { data?: T; error?: ErrorBody; operation?: { entryId?: string } | null };
-    } catch {
-      throw new ToolCallError({ code: 'internal', message: `The API answered ${response.status} without a body.` });
-    }
+    const body = await readToolResponse<T>(response, READ_TOOLS.has(name));
+    credentials();
     if (body.error) throw new ToolCallError(body.error);
     return { data: body.data as T, entryId: UNDOABLE_TOOLS.has(name) ? (body.operation?.entryId ?? null) : null };
   }

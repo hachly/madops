@@ -8,12 +8,11 @@ import { useState, type ReactNode } from 'react';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { DeliveryChip, type AdFigures } from './common.tsx';
-import { WithHint, downloadCsv, figureCell, useFigureText, useFigureWords, type FigureKey } from './campaigns-parts.tsx';
+import { downloadCsv, figureCell, useFigureText, useFigureWords, type FigureKey } from './campaigns-parts.tsx';
 
 export interface StatColumn<R> {
   key: string;
   label: string;
-  hint?: string;
   cell: (row: R) => ReactNode;
   csv: (row: R) => string;
   numeric?: boolean;
@@ -28,7 +27,7 @@ export function useFigureColumns<R extends { delivery: string; currency: string;
   const text = useFigureText();
   const status: StatColumn<R> = { key: 'status', label: t('ads.statistics.col.status'), cell: (r) => <DeliveryChip delivery={r.delivery} />, csv: (r) => t(`marketing.ads.delivery.${r.delivery}` as MessageKey) };
   const figures = TABLE_FIGURES.map(
-    (key): StatColumn<R> => ({ key, label: words.label(key), hint: words.hint(key), numeric: true, cell: (r) => text(r.figures, r.currency, key), csv: (r) => figureCell(r.figures, key) }),
+    (key): StatColumn<R> => ({ key, label: words.label(key), numeric: true, cell: (r) => text(r.figures, r.currency, key), csv: (r) => figureCell(r.figures, key) }),
   );
   const currency: StatColumn<R> = { key: 'currency', label: t('ads.statistics.col.currency'), csvOnly: true, cell: () => null, csv: (r) => r.currency };
   return [status, ...figures, currency];
@@ -49,7 +48,7 @@ export function StatTable<R extends { id: string }>({
   rows: readonly R[];
   name: StatColumn<R>;
   columns: readonly StatColumn<R>[];
-  lead: ReactNode;
+  lead?: ReactNode;
   search?: { value: string; onChange: (value: string) => void; placeholder: string };
   fileName: string;
   emptyText: string;
@@ -138,7 +137,7 @@ export function StatTable<R extends { id: string }>({
               <TableHead className="min-w-48">{name.label}</TableHead>
               {shown.map((c) => (
                 <TableHead key={c.key} className={cn(c.numeric && 'text-end')}>
-                  {c.hint ? <WithHint label={c.label} hint={c.hint} /> : c.label}
+                  {c.label}
                 </TableHead>
               ))}
             </TableRow>

@@ -4,7 +4,7 @@
 
 import { useWorkspaceAddress } from '../account/workspace-address.tsx';
 import { BrandMark, Button, Card, Checkbox, ChoiceCards, Input, Label, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Textarea } from '@mados/ui';
-import { useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate } from '@tanstack/react-router';
 import { CreditCard, Gift } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import { ApiProvider, useApi, useSession, useToolQuery } from '../api/api-context.tsx';
@@ -34,7 +34,7 @@ export function OperatorPage() {
   const { session, setSession } = useSession();
   const navigate = useNavigate();
   useEffect(() => {
-    if (session?.operator !== true) void navigate({ to: '/sign-in', replace: true });
+    if (session?.operator !== true) void navigate({ to: '/sign-in', search: { next: `${window.location.pathname}${window.location.search}` }, replace: true });
   }, [session, navigate]);
   if (session?.operator !== true) return null;
   return (
@@ -73,8 +73,11 @@ function OperatorHome({ name, onSignOut }: { name: string; onSignOut: () => void
           <h1 className="text-title-lg text-text">{title}</h1>
           <p className="text-body text-text-secondary">{t('operator.signedInAs', { name })}</p>
         </div>
+        <Button asChild className="self-start"><Link to="/operator/partners" data-testid="operator-partners">{t('agency.nav.partners')}</Link></Button>
+        <SiteReview />
         <CreateAccount />
         <GiveCredit />
+        <WelcomeEmail />
         <InviteOperator onInvited={() => void list.refresh()} />
         <Card title={t('operator.team')} data-testid="operator-team">
           <div className="flex flex-col gap-2 p-3">
@@ -194,7 +197,7 @@ function CreateAccount() {
             <p className="text-small text-text-muted">{t('operator.trialHelp')}</p>
           </div>
         ) : null}
-        <ProblemNotice problem={problem} seconds={0} title={t('operator.failed')} />
+        <ProblemNotice problem={problem} seconds={0} />
         {made !== null ? (
           <Notice
             tone="success"
@@ -290,7 +293,7 @@ function GiveCredit() {
           <Label htmlFor="operator-credit-reason">{t('operator.creditReason')}</Label>
           <Textarea id="operator-credit-reason" name="reason" value={reason} onChange={(e) => setReason(e.target.value)} className="min-h-16" />
         </div>
-        <ProblemNotice problem={problem} seconds={0} title={t('operator.failed')} />
+        <ProblemNotice problem={problem} seconds={0} />
         {granted !== null ? (
           <Notice
             tone="success"
@@ -337,7 +340,7 @@ function InviteOperator({ onInvited }: { onInvited: () => void }) {
           <Label htmlFor="operator-invite-email">{t('operator.inviteEmail')}</Label>
           <Input id="operator-invite-email" name="email" type="email" required value={email} onChange={(e) => setEmail(e.target.value)} aria-invalid={problem?.fields['email'] ? true : undefined} />
         </div>
-        <ProblemNotice problem={problem} seconds={0} title={t('operator.failed')} />
+        <ProblemNotice problem={problem} seconds={0} />
         {invited?.link ? (
           <div className="flex flex-col gap-1" data-testid="operator-invited">
             <span className="text-small-medium text-text-secondary">{t('operator.inviteLink', { email: invited.email })}</span>
@@ -353,4 +356,117 @@ function InviteOperator({ onInvited }: { onInvited: () => void }) {
       </form>
     </Card>
   );
+}
+
+function WelcomeEmail() {
+  const { t } = useApp();
+  const api = useApi();
+  const settings = useToolQuery('operators.settings.get', {});
+  const [link, setLink] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const [saved, setSaved] = useState<'on' | 'off' | null>(null);
+  const shown = link ?? settings.data?.communityLink ?? '';
+  const submit = async (event: FormEvent) => {
+    event.preventDefault();
+    setBusy(true);
+    setProblem(null);
+    setSaved(null);
+    try {
+      const { data } = await api.change('operators.settings.set', { communityLink: shown.trim() === '' ? null : shown.trim() });
+      setLink(null);
+      setSaved(data.communityLink === null ? 'off' : 'on');
+      await settings.refresh();
+    } catch (error) {
+      setProblem(problemOf(error, t('operator.failed')));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <Card title={t('operator.welcome.title')} data-testid="operator-welcome">
+      <form className="flex flex-col gap-3 p-3" onSubmit={(e) => void submit(e)} noValidate>
+        <p className="text-body text-text-secondary">{t('operator.welcome.help')}</p>
+        <div className="flex flex-col gap-1">
+          <Label htmlFor="operator-community-link">{t('operator.welcome.link')}</Label>
+          <Input
+            id="operator-community-link"
+            type="url"
+            inputMode="url"
+            value={shown}
+            disabled={settings.loading}
+            onChange={(e) => {
+              setLink(e.target.value);
+              setSaved(null);
+            }}
+            aria-invalid={problem?.fields['communityLink'] ? true : undefined}
+            aria-describedby="operator-community-link-hint"
+            data-testid="operator-community-link"
+          />
+          <p id="operator-community-link-hint" className="text-small text-text-muted">
+            {problem?.fields['communityLink'] ?? t('operator.welcome.linkHint')}
+          </p>
+        </div>
+        {settings.error ? <Notice tone="danger" title={t('operator.failed')} description={settings.error.message} /> : null}
+        <ProblemNotice problem={problem && !problem.fields['communityLink'] ? problem : null} seconds={0} />
+        {saved ? (
+          <p role="status" className="text-small text-text-secondary" data-testid="operator-welcome-saved">
+            {t(saved === 'on' ? 'operator.welcome.saved' : 'operator.welcome.off')}
+          </p>
+        ) : null}
+        <Button type="submit" variant="primary" className="self-start" disabled={busy || settings.loading || link === null} data-testid="operator-welcome-save">
+          {busy ? t('operator.working') : t('operator.welcome.save')}
+        </Button>
+      </form>
+    </Card>
+  );
+}
+
+function SiteReview() {
+  const { t } = useApp();
+  const api = useApi();
+  const choices = useToolQuery('notifications.preferences.get', {});
+  const email = choices.data?.choices.find((c) => c.kind === 'site.review')?.email;
+  const [id, setId] = useState(() => new URLSearchParams(window.location.search).get('site') ?? '');
+  const review = useToolQuery('sites.projects.review', /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id) ? { id } : null);
+  const [reason, setReason] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [problem, setProblem] = useState<Problem | null>(null);
+  const apply = async (next?: boolean) => {
+    setBusy(true);
+    setProblem(null);
+    try {
+      if (next !== undefined) {
+        await api.change('notifications.preferences.set', { choices: [{ kind: 'site.review', email: next }] });
+        await choices.refresh();
+      } else if (review.data) {
+        await api.change('sites.projects.suspend', { id, suspended: !review.data.suspended, reason: reason.trim() });
+        setReason('');
+        await review.refresh();
+      }
+    } catch (error) {
+      setProblem(problemOf(error, t('operator.failed')));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return <Card title={t('operator.sites.title')} data-testid="operator-sites">
+    <div className="flex flex-col gap-3 p-3">
+      <div className="flex items-center gap-2">
+        <Checkbox id="site-alerts" checked={email ?? true} disabled={busy || email === undefined} onCheckedChange={(value) => void apply(value === true)} />
+        <Label htmlFor="site-alerts">{t('operator.sites.email')}</Label>
+      </div>
+      <Label htmlFor="site-review-id">{t('operator.sites.id')}</Label>
+      <Input id="site-review-id" value={id} disabled={busy} onChange={(event) => { setId(event.target.value.trim()); setReason(''); }} />
+      {choices.error || review.error ? <Notice tone="danger" title={t('operator.failed')} description={(choices.error ?? review.error)?.message} /> : null}
+      {review.data && !review.loading && !review.error && id ? <>
+        <a href={review.data.url} target="_blank" rel="noopener noreferrer" className="break-all underline">{review.data.url}</a>
+        <p className="text-small text-text-secondary">{t(review.data.suspended ? 'operator.sites.held' : 'operator.sites.explain')}</p>
+        <Label htmlFor="site-review-reason">{t('operator.sites.reason')}</Label>
+        <Input id="site-review-reason" value={reason} maxLength={500} onChange={(event) => setReason(event.target.value)} />
+        <Button disabled={busy || !reason.trim()} onClick={() => void apply()}>{t(review.data.suspended ? 'operator.sites.restore' : 'operator.sites.suspend')}</Button>
+      </> : null}
+      <ProblemNotice problem={problem} seconds={0} />
+    </div>
+  </Card>;
 }

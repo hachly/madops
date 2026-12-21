@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, FieldRow, Icon, Input, Mono, Notice, Skeleton, Switch } from '@mados/ui';
+import { Button, Card, FieldRow, Icon, Input, Mono, Notice, Skeleton, Switch } from '@mados/ui';
 import { GitBranch } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
@@ -50,10 +50,7 @@ export function GitPart({ project }: { project: Project }) {
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-git-view">
       <div className="flex items-start justify-between gap-3">
-        <div className="flex flex-col gap-0.5">
-          <h2 className="text-title-sm text-text">{t('sites.git.title')}</h2>
-          <p className="text-body text-text-muted">{t('sites.git.description')}</p>
-        </div>
+        <h2 className="text-title-sm text-text">{t('sites.git.title')}</h2>
         <div className="flex shrink-0 gap-1">
           <Button variant="ghost" onClick={() => void download('zip')} data-testid="git-export-zip">
             {t('sites.git.exportCode')}
@@ -67,7 +64,7 @@ export function GitPart({ project }: { project: Project }) {
       {!read.data && !read.error ? <Skeleton className="h-24 w-full" /> : null}
       {read.data && !link ? <LinkCard project={project} /> : null}
       {link ? (
-        <Card title={link.repository} actions={<Badge tone="success">{t('sites.git.linked')}</Badge>} data-testid="git-link">
+        <Card title={link.repository} data-testid="git-link">
           <dl className="grid grid-cols-1 gap-x-4 gap-y-2 p-3 sm:grid-cols-2">
             <div className="flex flex-col">
               <dt className="text-caption text-text-muted">{t('sites.git.branch')}</dt>
@@ -93,12 +90,9 @@ export function GitPart({ project }: { project: Project }) {
             </div>
           </dl>
           <div className="flex items-center justify-between gap-3 border-t border-border p-3">
-            <div className="flex flex-col">
-              <label htmlFor="git-publish-on-push" className="text-body text-text">
-                {t('sites.git.publishOnPush')}
-              </label>
-              <span className="text-small text-text-muted">{t('sites.git.publishOnPushHint')}</span>
-            </div>
+            <label htmlFor="git-publish-on-push" className="text-body text-text">
+              {t('sites.git.publishOnPush')}
+            </label>
             <Switch
               id="git-publish-on-push"
               checked={link.publishOnPush}
@@ -192,7 +186,6 @@ function LinkCard({ project }: { project: Project }) {
           if (repository.trim() && branch.trim()) start();
         }}
       >
-        <p className="pb-2 text-small text-text-muted">{t('sites.git.linkDescription')}</p>
         {error && !fieldError('repository') && !fieldError('branch') ? <Notice tone="danger" title={t('sites.git.notLinked')} description={error.message} data-testid="git-error" /> : null}
         {failed ? <Notice tone="warning" title={t('sites.git.notLinked')} description={failed} /> : null}
         <FieldRow label={t('sites.git.repository')} htmlFor="git-repository" error={fieldError('repository')}>
@@ -202,12 +195,9 @@ function LinkCard({ project }: { project: Project }) {
           <Input id="git-branch" className="font-mono" value={branch} onChange={(e) => setBranch(e.target.value)} data-testid="git-branch" />
         </FieldRow>
         <div className="flex items-center justify-between gap-3 py-1">
-          <div className="flex flex-col">
-            <label htmlFor="git-create" className="text-body text-text">
-              {t('sites.git.create')}
-            </label>
-            <span className="text-small text-text-muted">{t('sites.git.createHint')}</span>
-          </div>
+          <label htmlFor="git-create" className="text-body text-text">
+            {t('sites.git.create')}
+          </label>
           <Switch id="git-create" checked={create} onCheckedChange={setCreate} data-testid="git-create" />
         </div>
         {waiting ? <p className="text-small text-text-muted" data-testid="git-waiting">{t('sites.git.waiting')}</p> : null}

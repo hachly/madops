@@ -1441,7 +1441,8 @@ export function planImpacted({ root, base, changed, packages }) {
     if (bare.length >= 6) naming(`function ${fn}`, mentions(bare), '');
   }
 
-  if (tools.size > 0 && testFiles.includes(WEB_READS_TEST)) {
+  const catalogueChanged = changed.some((file) => /^(crates|apps\/server)\//.test(file) || ['Cargo.lock', 'Cargo.toml', 'apps/web/src/api/reads.generated.ts', 'apps/web/src/api/tools.generated.ts', 'tests/src/web-reads.ts'].includes(file));
+  if ((tools.size > 0 || catalogueChanged) && testFiles.includes(WEB_READS_TEST)) {
     tests.add(WEB_READS_TEST);
     because(WEB_READS_TEST, "checks the web app's generated lists of read and undoable tools against the registry");
   }
@@ -1569,6 +1570,19 @@ function readIndex(root) {
   } catch {
     return {};
   }
+}
+
+export const BROAD_FILES = Number(process.env['MADOS_IMPACTED_BROAD_FILES'] ?? 1000);
+
+/**
+ * @param {Plan} plan
+ * @param {{ features: number, shards: number }} totals
+ */
+export function broadReason(plan, totals) {
+  if (plan.changed.length > BROAD_FILES) return `${plan.changed.length} changed files, over ${BROAD_FILES}`;
+  if (totals.features > 0 && plan.run.length * 2 >= totals.features) return `the plan runs ${plan.run.length} of ${totals.features} features`;
+  if (totals.shards > 0 && plan.shards * 2 >= totals.shards) return `the plan runs ${plan.shards} of ${totals.shards} invariant shards`;
+  return '';
 }
 
 /** @param {Plan} plan */

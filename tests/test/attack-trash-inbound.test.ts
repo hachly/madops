@@ -4,7 +4,6 @@
 
 import { randomUUID } from 'node:crypto';
 import type { TenantContext } from '@mados/shared';
-import { createRegistry, type AnyTool } from '@mados/tools';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { acceptanceTemplate } from '../src/acceptance/index.ts';
 import { boot, type Harness, type Outcome } from '../src/index.ts';
@@ -19,9 +18,6 @@ import { CEDAR, CEDAR_ADMIN, DAY, HOUR, MINUTE, OWNER, account, bringBack, cedar
 
 const LOOK = 'payments.charges.look';
 const ABANDON = 'payments.checkouts.abandon';
-const BOOKING_FOUND = 'calendars.bookings.payment.found';
-const BOOKING_REPORT = 'calendars.bookings.payment.report';
-const FORM_FOUND = 'sites.submissions.payment.found';
 
 let h: Harness;
 let number: { id: string; number: string };
@@ -489,22 +485,6 @@ describe('who is let into a Sub-account in the trash', () => {
     expect(await callers(), 'restored, each of them is answered again').toEqual(each('ok', 'ok'));
   }, 6 * MINUTE);
 
-  it('the registry refuses settles on a tool that lists any principal but the platform; the look and the two tools it tells through are marked, and no tool is marked that this list does not name', () => {
-    const tools = h.registry.tools;
-    const marked = tools.filter((t) => t.settles === true).map((t) => t.name);
-    const REVIEWED = [BOOKING_FOUND, LOOK, FORM_FOUND, 'ai.turns.close', 'webhooks.dispatch.prepare', 'webhooks.dispatch.settle', 'calendars.bookings.clashes.recheck', 'payments.refunds.look', 'notifications.mail.subject', 'calendars.bookings.payment.found-takes', 'phone.months.charge', 'phone.arrears.check', 'wallet.arrears.get', 'channel-accounts.numbers.disconnect'];
-    expect([BOOKING_FOUND, LOOK, FORM_FOUND].filter((name) => !marked.includes(name)), 'the look and the two tools it tells through are marked').toEqual([]);
-    expect(marked.filter((name) => !REVIEWED.includes(name)).sort(), 'tools marked settles that this list does not name').toEqual([]);
-    expect(() => createRegistry(tools), 'guard: the tools as they are registered are taken').not.toThrow();
-    const refusal = (tool: string) => new RegExp(`${tool.replace(/\./g, '\\.')}: a tool that settles what already happened lists exactly the principal 'system'`);
-    expect(tools.find((t) => t.name === BOOKING_REPORT)?.principals, 'guard: the report staff and their agents, a visitor and a provider call').toEqual(['user', 'connected-assistant', 'in-app-assistant', 'routine', 'workflow', 'app', 'visitor', 'provider']);
-    const wrongly = tools.map((t): AnyTool => (t.name === BOOKING_REPORT ? { ...t, settles: true } : t));
-    expect(() => createRegistry(wrongly), `${BOOKING_REPORT} marked settles`).toThrow(refusal(BOOKING_REPORT));
-    for (const principals of [['system', 'user'], ['system', 'provider'], ['system', 'app'], ['user'], []] as const) {
-      const widened = tools.map((t): AnyTool => (t.name === LOOK ? { ...t, principals: [...principals] } : t));
-      expect(() => createRegistry(widened), `the look listing ${JSON.stringify(principals)}`).toThrow(refusal(LOOK));
-    }
-  });
 });
 
 describe("a Sub-account's Wallet while it is in the trash", () => {

@@ -29,8 +29,8 @@ const daysOf = (text: string): number[] | null => {
   return parts.every((p) => /^-?\d+$/.test(p)) ? parts.map(Number) : null;
 };
 
-function SwitchRow({ id, label, description, checked, onChange, disabled }: { id: string; label: string; description: string; checked: boolean; onChange: (value: boolean) => void; disabled: boolean }) {
-  return <SettingsToggle htmlFor={id} label={label} hint={description} control={<Switch id={id} checked={checked} onCheckedChange={onChange} disabled={disabled} data-testid={id} />} />;
+function SwitchRow({ id, label, description, checked, onChange, disabled }: { id: string; label: string; description?: string; checked: boolean; onChange: (value: boolean) => void; disabled: boolean }) {
+  return <SettingsToggle htmlFor={id} label={label} {...(description ? { hint: description } : {})} control={<Switch id={id} checked={checked} onCheckedChange={onChange} disabled={disabled} data-testid={id} />} />;
 }
 
 function FormDialog({ open, title, onClose, onSubmit, error, busy, ready, submit, testId, children }: {
@@ -102,7 +102,6 @@ export function TaxesSection() {
     <SettingsSection width="form" data-testid="payment-taxes">
       <SectionHeader
         title={t('settings.section.payment-taxes')}
-        description={t('settings.section.payment-taxes.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setAdding(true)} data-testid="tax-add">
             <Icon icon={Plus} size="sm" />
@@ -119,7 +118,6 @@ export function TaxesSection() {
                 <SwitchRow
                   id="tax-prices-include"
                   label={t('money.tax.pricesInclude')}
-                  description={t('money.tax.pricesIncludeDescription')}
                   checked={d.pricesIncludeTax}
                   disabled={readOnly}
                   onChange={(v) => set({ pricesIncludeTax: v }, 'money.tax.saved')}
@@ -127,19 +125,14 @@ export function TaxesSection() {
                 <SwitchRow
                   id="tax-automatic"
                   label={t('money.tax.automatic')}
-                  description={t('money.tax.automaticDescription')}
                   checked={d.automaticTax}
                   disabled={readOnly}
                   onChange={(v) => set({ automaticTax: v }, 'money.tax.saved')}
                 />
               </SettingsCardBody>
             </SettingsCard>
-            <SettingsCard title={t('money.tax.rates')}>
-              {d.taxRates.length === 0 ? (
-                <div className="px-6 py-4">
-                  <Notice tone="info" title={t('money.tax.empty')} description={t('money.tax.emptyDescription')} />
-                </div>
-              ) : (
+            {d.taxRates.length === 0 ? null : (
+              <SettingsCard title={t('money.tax.rates')}>
                 <Table data-testid="tax-rates">
                   <TableHeader>
                     <TableRow>
@@ -170,8 +163,8 @@ export function TaxesSection() {
                     ))}
                   </TableBody>
                 </Table>
-              )}
-            </SettingsCard>
+              </SettingsCard>
+            )}
           </>
         )}
       </ReadState>
@@ -260,7 +253,6 @@ export function ShippingSection() {
     <SettingsSection data-testid="payment-shipping">
       <SectionHeader
         title={t('settings.section.payment-shipping')}
-        description={t('settings.section.payment-shipping.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setAdding(true)} data-testid="shipping-add">
             <Icon icon={Plus} size="sm" />
@@ -270,7 +262,7 @@ export function ShippingSection() {
       />
       <ReadOnlyNotice />
       <SettingsList>
-      <ReadState query={list} empty={(d) => d.shippingRates.length === 0} icon={Truck} emptyTitle={t('money.shipping.empty')} emptyDescription={t('money.shipping.emptyDescription')} testId="shipping-rates">
+      <ReadState query={list} empty={(d) => d.shippingRates.length === 0} icon={Truck} emptyTitle={t('money.shipping.empty')} testId="shipping-rates">
         {(d) => (
             <Table data-testid="shipping-rates-table">
               <TableHeader>
@@ -429,7 +421,7 @@ export function InvoiceRemindersSection() {
   const settings = useToolQuery('payments.settings.get', {});
   return (
     <SettingsSection width="form" data-testid="payment-invoices">
-      <SectionHeader title={t('settings.section.payment-invoices')} description={t('settings.section.payment-invoices.description')} />
+      <SectionHeader title={t('settings.section.payment-invoices')} />
       <ReadOnlyNotice />
       <ReadState query={settings} empty={() => false} icon={BellRing} emptyTitle={t('money.reminders.title')} testId="payment-invoices">
         {(d) => (
@@ -444,7 +436,7 @@ export function InvoiceRemindersSection() {
 }
 
 function RemindersForm({ settings }: { settings: PaymentSettings }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const { change } = useSettingsChange();
   const { refused } = useSettingsAccess();
   const readOnly = refused !== null;
@@ -505,7 +497,7 @@ function RemindersForm({ settings }: { settings: PaymentSettings }) {
             half
             label={t('money.reminders.retries')}
             htmlFor="retry-days"
-            hint={t('money.reminders.retriesHint', { count: format.number(retries?.length ?? 0) })}
+            hint={t('money.reminders.retriesHint')}
             error={field('retries') ?? (retries === null ? t('money.reminders.daysInvalid') : null)}
           >
             <Input id="retry-days" disabled={readOnly} value={retryDays} onChange={(e) => setRetryDays(e.target.value)} data-testid="retry-days" />
@@ -521,7 +513,7 @@ function RemindersForm({ settings }: { settings: PaymentSettings }) {
               </SelectContent>
             </Select>
           </SettingsField>
-          <SwitchRow id="guest-checkout" label={t('money.reminders.guest')} description={t('money.reminders.guestDescription')} checked={guest} disabled={readOnly} onChange={setGuest} />
+          <SwitchRow id="guest-checkout" label={t('money.reminders.guest')} checked={guest} disabled={readOnly} onChange={setGuest} />
         </SettingsCardBody>
       </SettingsCard>
     </form>
@@ -537,7 +529,7 @@ export function ManualMethodsSection() {
   const read = useToolQuery('payments.manual-methods.get', {});
   return (
     <SettingsSection width="form" data-testid="payment-manual-methods">
-      <SectionHeader title={t('settings.section.payment-manual-methods')} description={t('settings.section.payment-manual-methods.description')} />
+      <SectionHeader title={t('settings.section.payment-manual-methods')} />
       <ReadOnlyNotice />
       <ReadState query={read} empty={() => false} icon={Banknote} emptyTitle={t('settings.section.payment-manual-methods')} testId="manual-methods">
         {(d) => <ManualMethodsForm key={JSON.stringify([d.methods, d.releaseAfterDays])} methods={d.methods} releaseAfterDays={d.releaseAfterDays} />}
@@ -585,8 +577,6 @@ function ManualMethodsForm({ methods, releaseAfterDays }: { methods: readonly { 
       }}
     >
       <SettingsCard
-        title={t('money.manual.title')}
-        description={t('money.manual.about')}
         footer={
           <Button variant="primary" type="submit" disabled={readOnly || daysNow === null || (changed.length === 0 && !daysChanged)} data-testid="manual-methods-save">
             {t('money.product.save')}
@@ -597,16 +587,16 @@ function ManualMethodsForm({ methods, releaseAfterDays }: { methods: readonly { 
           {error ? <Notice tone="danger" className="sm:col-span-2" title={t('settings.refusedTitle')} description={error.message} /> : null}
           {MANUAL_METHODS.map((m, i) => (
             <div key={m} className={i === 0 ? 'flex flex-col gap-3 sm:col-span-2' : 'flex flex-col gap-3 border-t border-border pt-5 sm:col-span-2'} data-testid={`manual-${m}`}>
-              <SwitchRow id={`manual-${m}-on`} label={t(`money.manual.method.${m}` as MessageKey)} description={t(`money.manual.hint.${m}` as MessageKey)} checked={rows[m].on} disabled={readOnly} onChange={(on) => set(m, { on })} />
+              <SwitchRow id={`manual-${m}-on`} label={t(`money.manual.method.${m}` as MessageKey)} checked={rows[m].on} disabled={readOnly} onChange={(on) => set(m, { on })} />
               {rows[m].on ? (
-                <SettingsField label={t('money.manual.instructions')} htmlFor={`manual-${m}-text`} hint={t('money.manual.instructionsHint')} error={error?.fieldMessage(`methods.${changed.indexOf(m)}.instructions`) ?? null}>
+                <SettingsField label={t('money.manual.instructions')} htmlFor={`manual-${m}-text`} error={error?.fieldMessage(`methods.${changed.indexOf(m)}.instructions`) ?? null}>
                   <Textarea id={`manual-${m}-text`} rows={3} value={rows[m].instructions} disabled={readOnly} placeholder={t(`money.manual.placeholder.${m}` as MessageKey)} onChange={(e) => set(m, { instructions: e.target.value })} data-testid={`manual-${m}-text`} />
                 </SettingsField>
               ) : null}
             </div>
           ))}
           <div className="flex flex-col gap-3 border-t border-border pt-5 sm:col-span-2">
-            <SettingsField label={t('money.manual.releaseDays')} htmlFor="manual-release-days" hint={t('money.manual.releaseDaysHint')} error={error?.fieldMessage('releaseAfterDays') ?? (daysNow === null ? t('money.manual.releaseDaysInvalid') : null)}>
+            <SettingsField label={t('money.manual.releaseDays')} htmlFor="manual-release-days" error={error?.fieldMessage('releaseAfterDays') ?? (daysNow === null ? t('money.manual.releaseDaysInvalid') : null)}>
               <Input id="manual-release-days" inputMode="numeric" className="w-24" disabled={readOnly} value={days} onChange={(e) => setDays(e.target.value)} data-testid="manual-release-days" />
             </SettingsField>
           </div>

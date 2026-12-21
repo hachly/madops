@@ -69,7 +69,6 @@ export function BookingLinkForm({ step, set, readOnly }: FormProps) {
           />
         )}
       </Field>
-      <p className="text-caption text-text-muted">{t('automation.panel.bookingLink.hint', { field: `{{steps.${step.id}.url}}` })}</p>
     </>
   );
 }
@@ -137,7 +136,6 @@ export function FindOpportunityForm({ step, set, readOnly }: FormProps) {
         words={(v) => (v === 'any' ? t('automation.panel.findOpportunity.anyStatus') : t(`records.opportunity.status.${v}` as MessageKey))}
         onChange={(v) => set({ status: v }, false)}
       />
-      <p className="text-caption text-text-muted">{t('automation.panel.findOpportunity.hint', { field: `{{steps.${step.id}.id}}` })}</p>
     </>
   );
 }
@@ -149,17 +147,14 @@ export function ConversationForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
   const action: ConversationAction = (CONVERSATION_ACTIONS as readonly string[]).includes(str(step['action'])) ? (str(step['action']) as ConversationAction) : 'mark-read';
   return (
-    <>
-      <Choice
-        label={t('automation.panel.conversation.action')}
-        value={action}
-        options={CONVERSATION_ACTIONS}
-        disabled={readOnly}
-        words={(v) => t(`automation.conversation.${v}` as MessageKey)}
-        onChange={(v) => set({ action: v }, false)}
-      />
-      <p className="text-caption text-text-muted">{t('automation.panel.conversation.hint')}</p>
-    </>
+    <Choice
+      label={t('automation.panel.conversation.action')}
+      value={action}
+      options={CONVERSATION_ACTIONS}
+      disabled={readOnly}
+      words={(v) => t(`automation.conversation.${v}` as MessageKey)}
+      onChange={(v) => set({ action: v }, false)}
+    />
   );
 }
 
@@ -184,13 +179,12 @@ export function LogCallForm({ step, definition, set, readOnly }: FormProps) {
         words={(v) => t(`automation.logCall.${v}` as MessageKey)}
         onChange={(v) => set({ direction: v }, false)}
       />
-      <TextField label={t('automation.panel.logCall.number')} value={str(step['number'])} hint={t('automation.panel.logCall.numberHint')} readOnly={readOnly} onChange={text('number')} />
+      <TextField label={t('automation.panel.logCall.number')} value={str(step['number'])} placeholder={t('automation.panel.logCall.numberHint')} readOnly={readOnly} onChange={text('number')} />
       <WhenField label={t('automation.panel.logCall.at')} value={str(step['at'])} now={t('automation.when.now')} hint={t('automation.panel.logCall.atHint')} definition={definition} stepId={step.id} readOnly={readOnly} onChange={(at, soon) => set({ at: at === '' ? undefined : at }, soon)} />
       {seconds === null && duration !== undefined ? (
         <TextField
           label={t('automation.panel.logCall.duration')}
           value={str(duration)}
-          hint={t('automation.panel.logCall.durationHint')}
           readOnly={readOnly}
           onChange={(value, soon) => {
             const trimmed = value.trim();

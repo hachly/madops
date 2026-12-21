@@ -50,7 +50,7 @@ export const area: Area = {
     { id: 'opportunities-forecast', path: 'opportunities?view=forecast', label: 'opportunities.view.forecast', keywords: 'crm.command.forecast.keywords', icon: TrendingUp },
     { id: 'opportunities-pipelines', path: 'opportunities/pipelines', label: 'crm.command.pipelines', keywords: 'crm.command.pipelines.keywords', icon: Columns3 },
     { id: 'opportunities-bulk-actions', path: 'opportunities/bulk-actions', label: 'crm.bulkHistory.title', keywords: 'crm.bulkHistory.opportunities.keywords', icon: Layers },
-    { id: 'contacts-trash', path: 'contacts/trash', label: 'crm.trash.title', keywords: 'crm.command.contactsTrash.keywords', icon: Trash2 },
+    { id: 'contacts-trash', tool: 'contacts.restore', path: 'contacts/trash', label: 'crm.trash.title', keywords: 'crm.command.contactsTrash.keywords', icon: Trash2 },
     { id: 'opportunities-trash', path: 'opportunities/trash', label: 'crm.trash.opportunities', keywords: 'crm.command.opportunitiesTrash.keywords', icon: Trash2, under: 'opportunities' },
     { id: 'contacts-custom-fields', path: 'settings/custom-fields', label: 'crm.command.customFields', keywords: 'crm.command.customFields.keywords', icon: TextCursorInput, tabOf: 'contacts' },
   ],

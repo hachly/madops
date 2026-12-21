@@ -4,13 +4,14 @@
 
 import { Badge, Button, Card, EmptyState, FieldRow, Icon, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Textarea } from '@mados/ui';
 import { CheckCircle2, Globe, ImageUp, Mail, Palette, Plus, Trash2, XCircle } from 'lucide-react';
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link } from '@tanstack/react-router';
 import { useAllowed } from '../api/boot.ts';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { ReadOnlyNotice, SectionHeader, useSettingsChange } from '../settings/access.tsx';
 import { CopyValue } from '../settings/section.tsx';
+import { DnsRecords, FoundBadge, type DnsRecordRow } from '../settings/dns-records.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { accentHex, ColourInput } from '../shared/colour-input.tsx';
@@ -23,6 +24,7 @@ interface Domain {
   purpose: string;
   status: 'pending' | 'verified' | 'failing';
   verification: { type: 'TXT'; name: string; value: string };
+  records: { type: 'TXT' | 'CNAME'; name: string; value: string }[];
   certificate: string;
 }
 
@@ -285,7 +287,11 @@ function BrandPayments({ brand }: { brand: Brand }) {
   return (
     <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3" data-testid="brand-payment-account">
       <span className="text-body-medium text-text">{t('brands.sellsThrough')}</span>
-      {accounts.length === 0 && !current ? (
+      {list.data === undefined ? (
+        <div className="min-w-48 flex-1">
+          <Loaded query={list} rows={1}>{() => null}</Loaded>
+        </div>
+      ) : accounts.length === 0 && !current ? (
         <span className="text-body text-text-muted">
           {t('brands.noPaymentAccount')}{' '}
           <Link to="/agency/settings/$section" params={{ section: 'payment-accounts' }} className="text-accent hover:underline">
@@ -312,14 +318,12 @@ function BrandPayments({ brand }: { brand: Brand }) {
             </SelectContent>
           </Select>
           {current && !current.canTakePayments ? <Badge tone="warning">{t('brands.paymentAccountNotReady')}</Badge> : null}
-          {brand.paymentAccountId === null ? (
+          {brand.paymentAccountId === null && !accounts.some((a) => a.canTakePayments) ? (
             <span className="text-small text-text-muted">
-              {accounts.some((a) => a.canTakePayments) ? t('brands.paymentAccountWhy') : t('brands.paymentAccountWaiting')}{' '}
-              {accounts.some((a) => a.canTakePayments) ? null : (
-                <Link to="/agency/settings/$section" params={{ section: 'payment-accounts' }} className="text-accent hover:underline">
-                  {t('settings.section.payment-accounts')}
-                </Link>
-              )}
+              {t('brands.paymentAccountWaiting')}{' '}
+              <Link to="/agency/settings/$section" params={{ section: 'payment-accounts' }} className="text-accent hover:underline">
+                {t('settings.section.payment-accounts')}
+              </Link>
             </span>
           ) : null}
         </>
@@ -336,6 +340,32 @@ function DnsRecordLine({ type, name, value }: { type: string; name: string; valu
       <CopyValue wrap value={name} copyLabel={t('brands.copyName')} copiedLabel={t('brands.copied')} data-testid="dns-name" />
       {value !== null ? <CopyValue wrap value={value} copyLabel={t('brands.copyValue')} copiedLabel={t('brands.copied')} data-testid="dns-value" /> : null}
     </span>
+  );
+}
+
+const LOOK_AGAIN_MS = 20_000;
+
+function BrandDomainRecords({ brandId, domain }: { brandId: string; domain: Brand['domains'][number] }) {
+  const { t } = useApp();
+  const check = useToolQuery('brands.domains.check', { brandId, host: domain.host });
+  const { refresh } = check;
+  const ready = check.data?.ready === true;
+  useEffect(() => {
+    if (ready) return;
+    const timer = window.setInterval(() => void refresh(), LOOK_AGAIN_MS);
+    return () => window.clearInterval(timer);
+  }, [ready, refresh]);
+  const seen = (name: string, type: string) => check.data?.records.find((r) => r.name === name && r.type === type);
+  const rows: DnsRecordRow[] = domain.records.map((r) => {
+    const found = seen(r.name, r.type);
+    const other = found && !found.found && found.holds.length > 0 ? t('brands.dnsHolds', { value: found.holds.join(', ') }) : null;
+    return { type: r.type, name: r.name, value: r.value, status: <FoundBadge found={found ? found.found : null} />, note: other };
+  });
+  return (
+    <div className="flex flex-col gap-2" data-testid="brand-domain-records">
+      <p className="text-small text-text-secondary">{t(ready ? 'brands.recordsReady' : 'brands.recordsNeeded', { count: domain.records.length })}</p>
+      <DnsRecords domain={domain.host} records={rows} testId="brand-dns" />
+    </div>
   );
 }
 
@@ -364,13 +394,13 @@ function BrandEmail({ brand }: { brand: Brand }) {
     }
   };
   return (
-    <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="brand-email">
+    <div id={brand.isDefault ? 'brand-email' : undefined} tabIndex={brand.isDefault ? -1 : undefined} className="flex scroll-mt-6 flex-col gap-2 rounded-sm border-t border-border pt-3 outline-none transition-shadow data-[linked=true]:ring-2 data-[linked=true]:ring-focus" data-testid="brand-email">
       <span className="flex items-center gap-2 text-body-medium text-text">
         <Icon icon={Mail} size="sm" className="text-text-muted" />
         {t('brands.email')}
       </span>
       <p className="text-small text-text-muted">
-        {brand.email.neutral ? t('brands.emailNeutral', { domain: brand.email.domain, name: brand.email.fromName }) : t('brands.emailOwn', { domain: brand.email.domain, name: brand.email.fromName })}
+        {t('brands.emailNeutral', { domain: brand.email.domain, name: brand.email.fromName })}
       </p>
       <form
         className="flex flex-wrap items-end gap-2"
@@ -532,7 +562,6 @@ function BrandCard({ brand }: { brand: Brand }) {
           <FieldRow label={t('brands.privacy')} htmlFor={`brand-privacy-${brand.id}`} error={httpsOrEmpty(privacy) ? null : t('brands.legalHint')}>
             <Input id={`brand-privacy-${brand.id}`} type="url" placeholder={t('brands.privacyPlaceholder')} value={privacy} onChange={(e) => setPrivacy(e.target.value)} data-testid="brand-privacy" />
           </FieldRow>
-          <p className="text-small text-text-muted md:col-span-2 md:self-end">{t('brands.legalHint')}</p>
           <div className="md:col-span-2">
             <Button variant="primary" type="submit" disabled={!dirty || !name.trim() || !HEX.test(colour) || !httpsOrEmpty(terms) || !httpsOrEmpty(privacy)}>
               {t('wallet.save')}
@@ -545,7 +574,7 @@ function BrandCard({ brand }: { brand: Brand }) {
         <BrandCss key={brand.css} brand={brand} />
         <BrandWording key={JSON.stringify(brand.words[brand.defaultLocale] ?? {})} brand={brand} />
 
-        <div className="flex flex-col gap-2 border-t border-border pt-3">
+        <div id={brand.isDefault ? 'brand-domains' : undefined} tabIndex={brand.isDefault ? -1 : undefined} className="flex scroll-mt-6 flex-col gap-2 rounded-sm border-t border-border pt-3 outline-none transition-shadow data-[linked=true]:ring-2 data-[linked=true]:ring-focus" data-testid="brand-domains">
           <span className="text-body-medium text-text">{t('brands.domains')}</span>
           <p className="text-small text-text-muted">{t('brands.hosts', { app: brand.appHost, email: brand.email.domain })}</p>
           <BrandLinks brand={brand} />
@@ -556,10 +585,9 @@ function BrandCard({ brand }: { brand: Brand }) {
               <Badge>{t(`brands.purpose.${d.purpose}` as Parameters<typeof t>[0])}</Badge>
               <Badge tone={d.status === 'verified' ? 'success' : d.status === 'failing' ? 'danger' : 'warning'}>{t(`brands.status.${d.status}`)}</Badge>
               {d.status !== 'verified' ? (
-                <span className="flex basis-full flex-col gap-1 text-small text-text-muted">
-                  {t('brands.record')}
-                  <DnsRecordLine type={d.verification.type} name={d.verification.name} value={d.verification.value} />
-                </span>
+                <div className="order-last basis-full pt-1">
+                  <BrandDomainRecords brandId={brand.id} domain={d} />
+                </div>
               ) : null}
               <span className="ms-auto flex gap-1">
                 {d.status !== 'verified' ? (
@@ -583,9 +611,9 @@ function BrandCard({ brand }: { brand: Brand }) {
             <FieldRow label={t('brands.domain')} htmlFor={`brand-host-${brand.id}`} error={hostError} className="w-72">
               <Input id={`brand-host-${brand.id}`} placeholder={t('brands.domainPlaceholder')} value={host} onChange={(e) => setHost(e.target.value)} />
             </FieldRow>
-            <FieldRow label={t('brands.purpose')} htmlFor={`brand-purpose-${brand.id}`} className="w-40">
+            <FieldRow label={t('brands.purpose')} htmlFor={`brand-purpose-${brand.id}`} className="w-56">
               <Select value={purpose} onValueChange={(v) => setPurpose(PURPOSES.find((p) => p === v) ?? 'app')}>
-                <SelectTrigger id={`brand-purpose-${brand.id}`}>
+                <SelectTrigger id={`brand-purpose-${brand.id}`} className="min-w-52">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -617,11 +645,22 @@ export function BrandsSection() {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState('');
   const [colour, setColour] = useState(accentHex);
+  const loaded = brands.data !== undefined;
+  useEffect(() => {
+    const target = window.location.hash.slice(1);
+    if (!loaded || (target !== 'brand-domains' && target !== 'brand-email')) return;
+    const section = document.getElementById(target);
+    if (!section) return;
+    section.scrollIntoView({ block: 'start' });
+    section.focus({ preventScroll: true });
+    section.dataset['linked'] = 'true';
+    const done = window.setTimeout(() => delete section.dataset['linked'], 2400);
+    return () => window.clearTimeout(done);
+  }, [loaded]);
   return (
     <div className="flex max-w-240 flex-col gap-4" data-testid="settings-brands">
       <SectionHeader
         title={t('settings.section.brands')}
-        description={t('settings.section.brands.description')}
         actions={canCreate ? (
           <Button variant="primary" onClick={() => setCreating(true)} data-testid="brand-create-open">
             <Icon icon={Plus} size="sm" />

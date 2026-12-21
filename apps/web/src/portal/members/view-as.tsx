@@ -72,13 +72,13 @@ function ViewAs({ subAccountId, contactId }: { subAccountId: string; contactId: 
           {home?.member.name ?? t('portal.member')}
         </Link>
       </div>
-      <PageHeader title={home?.portal.name ?? t('portal.status.title')} description={home ? t('portal.viewAs.as', { name: home.member.name ?? '' }) : undefined} />
+      <PageHeader title={home?.portal.name ?? t('portal.status.title')} />
       <div className="flex flex-col gap-4 px-4 py-4 md:px-6 md:py-5">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
         {!home && !error ? <Skeleton className="h-40 w-full" /> : null}
         {home ? (
           <>
-            <Notice tone="warning" title={t('portal.viewAs.banner')} description={t('portal.viewAs.bannerHint')} data-testid="view-as-banner" />
+            <Notice tone="warning" title={t('portal.viewAs.banner')} data-testid="view-as-banner" />
             {home.parts.length === 0 ? <EmptyState icon={Eye} title={t('portal.viewAs.nothing')} /> : null}
             {shows('courses') ? (
               <Card title={t('portal.portalPart.courses')} data-testid="view-as-courses">
@@ -135,7 +135,6 @@ function ViewAs({ subAccountId, contactId }: { subAccountId: string; contactId: 
                 </ul>
               </Card>
             </div>
-            <p className="text-small text-text-muted">{t('portal.viewAs.parts', { parts: home.parts.map((p) => t(`portal.portalPart.${p}` as MessageKey)).join(', ') })}</p>
           </>
         ) : null}
       </div>

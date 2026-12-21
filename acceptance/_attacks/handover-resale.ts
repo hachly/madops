@@ -45,9 +45,9 @@ const checks: AttackChecks = {
   'accepting a handover uninstalls the resold Apps and ends every resold subscription in the old Account': async ({ h, expect }) => {
     const paymentAccountId = await harborPay(h, expect);
     const appId = await resoldApp(h, expect);
-    await done(expect, account(h, OWNER), A.ResalePriceSet, { productKey: 'branded-app', brandId: brandId(h), price: usd(49), interval: 'month' }, 'Harbor reselling the branded app');
+    await done(expect, account(h, OWNER), A.ResalePriceSet, { productKey: 'reputation-ai', brandId: brandId(h), price: usd(49), interval: 'month' }, 'Harbor reselling the branded app');
     const appSub = await buy(h, expect, `app:${appId}`, paymentAccountId);
-    const otherSub = await buy(h, expect, 'branded-app', paymentAccountId);
+    const otherSub = await buy(h, expect, 'reputation-ai', paymentAccountId);
     const installed = await done(expect, as(h, BIRCH_ADMIN, 'Birch'), P.AppInstall, { developerAppId: appId }, "Birch's Admin installing the app");
     if (!installed.app) throw new Error('the install made no App');
     const before = await subscriptions(h, [appSub, otherSub]);

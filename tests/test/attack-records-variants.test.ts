@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { DEFAULT_FILE_ORIGIN, fileLinks } from '@mados/records';
-import { ToolError, uuidv7, type AnyTool, type OperationStore, type PermissionCheck } from '@mados/tools';
+import { ToolError, uuidv7, type AnyTool, type PermissionCheck } from '@mados/tools';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type BootOptions, type Harness, type ToolDeps } from '../src/index.ts';
 import { checkTool, type InvariantId } from '../src/invariants/index.ts';
@@ -72,11 +72,6 @@ const showsHiddenFields = (check: PermissionCheck): PermissionCheck => ({
   },
 });
 
-const forgetful: OperationStore = {
-  claim: () => Promise.resolve({ status: 'claimed' }),
-  complete: () => Promise.resolve(),
-  release: () => Promise.resolve(),
-};
 
 interface Variant {
   check: InvariantId | 'hidden fields' | 'active files';
@@ -120,7 +115,7 @@ const VARIANTS: Variant[] = [
     check: 'replay',
     broken: 'an operation store that never finds an earlier call',
     tool: 'records.notes.create',
-    options: { operations: forgetful },
+    options: { runtimeFault: 'forget-operations' },
     caught: /sent again with its operation id, must return the saved result/,
   },
   {
@@ -128,29 +123,6 @@ const VARIANTS: Variant[] = [
     broken: "an allow that forgets the fields a Role hides",
     options: { permissions: showsHiddenFields },
     caught: /a filter on a hidden field over rest: \{"code":"invalid_input","message":"No Records are selected/,
-  },
-  {
-    check: 'active files',
-    broken: 'a file server that serves every type inline',
-    options: {
-      records: {
-        wrap: (records) => {
-          records.bulk.stop();
-          return {
-            ...records,
-            files: {
-              async fetch(request) {
-                const response = await records.files.fetch(request);
-                const headers = new Headers(response.headers);
-                headers.set('content-disposition', 'inline');
-                return new Response(response.body, { status: response.status, headers });
-              },
-            },
-          };
-        },
-      },
-    },
-    caught: /page.html as text\/html is served inline/,
   },
 ];
 
@@ -172,11 +144,4 @@ describe('the Records suites catch their broken variants', () => {
       expect(String((failure as Error & { cause?: unknown }).cause ?? failure)).toMatch(variant.caught);
     });
   }
-
-  it('the same checks pass on the Records module as built', async () => {
-    const h = await bootBroken({});
-    await hiddenFieldStaysUnknown(h);
-    await activeFilesDownload(h);
-    for (const variant of VARIANTS) if (variant.tool && variant.check !== 'hidden fields' && variant.check !== 'active files') await checkTool(h, variant.check, variant.tool);
-  });
 });

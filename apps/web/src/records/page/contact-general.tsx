@@ -38,34 +38,39 @@ function valuesOf(row: RecordRow, key: 'emails' | 'phones'): ContactValue[] {
 
 export interface ContactGeneralProps {
   row: RecordRow;
+  readOnly: boolean;
   onSave: (input: Record<string, unknown>, field: string) => Promise<boolean>;
 }
 
-export function ContactGeneral({ row, onSave }: ContactGeneralProps) {
+export function ContactGeneral({ row, onSave, readOnly }: ContactGeneralProps) {
   const { t } = useApp();
   const address = addressOf(row);
   const zone = typeof row['timeZone'] === 'string' ? row['timeZone'] : '';
-  const zones = useMemo(() => timeZoneNames(zone).map((z) => ({ id: z, label: z.replace(/_/g, ' ') })), [zone]);
+  const zones = useMemo(() => readOnly ? [] : timeZoneNames(zone).map((z) => ({ id: z, label: z.replace(/_/g, ' ') })), [zone, readOnly]);
   return (
     <div className="flex flex-col gap-3" data-testid="contact-general">
-      <AddressItem address={address} onSave={(next) => onSave({ address: next }, t('records.contact.field.address'))} />
+      <AddressItem readOnly={readOnly} address={address} onSave={(next) => onSave({ address: next }, t('records.contact.field.address'))} />
       <FieldRow label={t('records.contact.field.timeZone')} htmlFor="contact-time-zone">
-        <Combobox
-          id="contact-time-zone"
-          options={zones}
-          value={zone}
-          valueLabel={zone}
-          text={{ label: t('records.contact.field.timeZone'), placeholder: t('records.contact.timeZone.pick'), search: t('records.contact.timeZone.search'), empty: t('records.contact.timeZone.none') }}
-          onValueChange={(next) => void onSave({ timeZone: next ?? null }, t('records.contact.field.timeZone'))}
-        />
+        {!readOnly ? (
+          <Combobox
+            id="contact-time-zone"
+            options={zones}
+            value={zone}
+            valueLabel={zone}
+            text={{ label: t('records.contact.field.timeZone'), placeholder: t('records.contact.timeZone.pick'), search: t('records.contact.timeZone.search'), empty: t('records.contact.timeZone.none') }}
+            onValueChange={(next) => void onSave({ timeZone: next ?? null }, t('records.contact.field.timeZone'))}
+          />
+        ) : (
+          <span id="contact-time-zone" className="text-body text-text">{zone || '–'}</span>
+        )}
       </FieldRow>
-      <ValuesItem kind="emails" values={valuesOf(row, 'emails')} onSave={(next) => onSave({ emails: next }, t('records.contact.field.emails'))} />
-      <ValuesItem kind="phones" values={valuesOf(row, 'phones')} onSave={(next) => onSave({ phones: next }, t('records.contact.field.phones'))} />
+      <ValuesItem readOnly={readOnly} kind="emails" values={valuesOf(row, 'emails')} onSave={(next) => onSave({ emails: next }, t('records.contact.field.emails'))} />
+      <ValuesItem readOnly={readOnly} kind="phones" values={valuesOf(row, 'phones')} onSave={(next) => onSave({ phones: next }, t('records.contact.field.phones'))} />
     </div>
   );
 }
 
-function AddressItem({ address, onSave }: { address: Address | null; onSave: (next: Address | null) => Promise<boolean> }) {
+function AddressItem({ address, onSave, readOnly }: { readOnly: boolean; address: Address | null; onSave: (next: Address | null) => Promise<boolean> }) {
   const { t } = useApp();
   const [editing, setEditing] = useState(false);
   const [draft, setDraft] = useState({ street: '', city: '', region: '', postalCode: '', country: '' });
@@ -93,13 +98,16 @@ function AddressItem({ address, onSave }: { address: Address | null; onSave: (ne
 
   const shown = address ? addressLines(address, countryName) : [];
 
-  if (!editing) {
+  if (readOnly || !editing) {
+    const lines = shown.length ? shown.map((line) => <span key={line} className="block">{line}</span>) : <span className="text-text-muted">–</span>;
     return (
       <div className="flex flex-col gap-1" data-testid="field-address">
         <span className="text-small text-text-muted">{t('records.contact.field.address')}</span>
-        <button type="button" className="tap-area rounded-sm text-start text-body text-text hover:bg-hover pointer-coarse:relative" onClick={open} data-testid="address-edit">
-          {shown.length ? shown.map((line) => <span key={line} className="block">{line}</span>) : <span className="text-text-muted">–</span>}
-        </button>
+        {readOnly ? <div className="text-body wrap-anywhere text-text">{lines}</div> : (
+          <button type="button" className="tap-area rounded-sm text-start text-body text-text hover:bg-hover pointer-coarse:relative" onClick={open} data-testid="address-edit">
+            {lines}
+          </button>
+        )}
       </div>
     );
   }
@@ -133,7 +141,7 @@ function AddressItem({ address, onSave }: { address: Address | null; onSave: (ne
   );
 }
 
-function ValuesItem({ kind, values, onSave }: { kind: 'emails' | 'phones'; values: ContactValue[]; onSave: (next: { value: string; label: string | null; primary: boolean }[]) => Promise<boolean> }) {
+function ValuesItem({ kind, values, onSave, readOnly }: { readOnly: boolean; kind: 'emails' | 'phones'; values: ContactValue[]; onSave: (next: { value: string; label: string | null; primary: boolean }[]) => Promise<boolean> }) {
   const { t } = useApp();
   const [adding, setAdding] = useState('');
   const others = values.filter((v) => !v.primary);
@@ -149,31 +157,34 @@ function ValuesItem({ kind, values, onSave }: { kind: 'emails' | 'phones'; value
       <span className="text-small text-text-muted">{label}</span>
       {others.map((v) => (
         <div key={v.value} className="flex items-center gap-2">
-          <span className="min-w-0 flex-1 truncate text-body text-text">{v.value}</span>
-          <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-control" aria-label={t('records.contact.removeValue', { value: v.value })} onClick={() => void onSave(keep(values.filter((x) => x.value !== v.value)))}>
-            <Icon icon={X} size="sm" />
-          </Button>
+          <span className="min-w-0 flex-1 wrap-anywhere text-body text-text">{v.value}</span>
+          {!readOnly ? (
+            <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-control" aria-label={t('records.contact.removeValue', { value: v.value })} onClick={() => void onSave(keep(values.filter((x) => x.value !== v.value)))}>
+              <Icon icon={X} size="sm" />
+            </Button>
+          ) : null}
         </div>
       ))}
-      <form
-        className="flex items-center gap-2"
-        onSubmit={(e) => {
-          e.preventDefault();
-          void add();
-        }}
-      >
-        <Input
-          type={kind === 'emails' ? 'email' : 'tel'}
-          aria-label={kind === 'emails' ? t('records.contact.addEmail') : t('records.contact.addPhone')}
-          placeholder={kind === 'emails' ? t('records.contact.addEmail') : t('records.contact.addPhone')}
-          value={adding}
-          onChange={(e) => setAdding(e.target.value)}
-          data-testid={`add-${kind}`}
-        />
-        <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-control" type="submit" disabled={!adding.trim()} aria-label={kind === 'emails' ? t('records.contact.addEmail') : t('records.contact.addPhone')}>
-          <Icon icon={Plus} size="sm" />
-        </Button>
-      </form>
+      {!readOnly ? (
+        <form
+          className="flex items-center gap-2"
+          onSubmit={(e) => {
+            e.preventDefault();
+            void add();
+          }}
+        >
+          <Input
+            type={kind === 'emails' ? 'email' : 'tel'}
+            aria-label={kind === 'emails' ? t('records.contact.addEmail') : t('records.contact.addPhone')}
+            value={adding}
+            onChange={(e) => setAdding(e.target.value)}
+            data-testid={`add-${kind}`}
+          />
+          <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-control" type="submit" disabled={!adding.trim()} aria-label={kind === 'emails' ? t('records.contact.addEmail') : t('records.contact.addPhone')}>
+            <Icon icon={Plus} size="sm" />
+          </Button>
+        </form>
+      ) : null}
     </div>
   );
 }

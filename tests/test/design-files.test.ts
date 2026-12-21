@@ -59,12 +59,12 @@ beforeAll(() => {
   symlinkSync(path.join(ROOT, 'packages', 'ui', 'src', 'lint'), path.join(fixture, 'packages', 'ui', 'src', 'lint'), 'dir');
 
   pkg('apps/web', '@mados/web', ['@mados/client']);
-  pkg('apps/api', '@mados/api');
+  pkg('apps/voice-worker', '@mados/voice-worker');
   pkg('packages/client', '@mados/client');
   pkg('packages/shared', '@mados/shared');
-  pkg('packages/modules/contacts', '@mados/contacts', ['@mados/wallet']);
+  pkg('packages/modules/account', '@mados/account', ['@mados/wallet']);
   pkg('packages/modules/wallet', '@mados/wallet');
-  write('apps/api/src/index.ts', 'export const b = 1;\n');
+  write('apps/voice-worker/src/index.ts', 'export const b = 1;\n');
   write('packages/client/src/index.ts', 'export const a = 1;\n');
   write('packages/modules/wallet/src/index.ts', 'export const w = 1;\n');
 
@@ -72,14 +72,14 @@ beforeAll(() => {
     'apps/web/src/boundary.ts',
     [
       "import { a } from '@mados/client';",
-      "import { b } from '@mados/api';",
-      "export * from '../../api/src/index.ts';",
+      "import { b } from '@mados/voice-worker';",
+      "export * from '../../voice-worker/src/index.ts';",
       "import { c } from '@mados/client/src/index.ts';",
       'export { a, b, c };',
       '',
     ].join('\n'),
   );
-  write('packages/modules/contacts/src/index.ts', "import { w } from '@mados/wallet';\nexport { w };\n");
+  write('packages/modules/account/src/index.ts', "import { w } from '@mados/wallet';\nexport { w };\n");
   write(
     'apps/web/src/screen.tsx',
     [
@@ -126,8 +126,8 @@ describe("the web app's lint", () => {
 
   it('reports each forbidden import at its line, with how to fix it', () => {
     expect(result.lines.filter((l) => l.startsWith('LINT src/boundary.ts'))).toEqual([
-      'LINT src/boundary.ts:2 imports @mados/api, an app package. web may import only client and shared packages. The web app is only a client of the tool layer: call the API through @mados/client. (mados/boundaries)',
-      'LINT src/boundary.ts:3 imports ../../api/src/index.ts, which is outside web. Import the other package by its name, if tools/agent/boundaries.json allows it (mados/boundaries)',
+      'LINT src/boundary.ts:2 imports @mados/voice-worker, an app package. web may import only client and shared packages. The web app is only a client of the tool layer: call the API through @mados/client. (mados/boundaries)',
+      'LINT src/boundary.ts:3 imports ../../voice-worker/src/index.ts, which is outside web. Import the other package by its name, if tools/agent/boundaries.json allows it (mados/boundaries)',
       'LINT src/boundary.ts:4 imports @mados/client/src/index.ts, a file inside @mados/client. Import from @mados/client itself and export what you need from its src/index.ts (mados/boundaries)',
     ]);
   });
@@ -153,11 +153,11 @@ describe("the web app's lint", () => {
 
 describe("a module's lint", () => {
   it('stops one module importing another', () => {
-    const { status, lines } = lint('packages/modules/contacts');
+    const { status, lines } = lint('packages/modules/account');
     expect(status).toBe(1);
     expect(lines).toEqual([
       expect.stringMatching(
-        /^LINT src\/index\.ts:1 imports @mados\/wallet, a module package\. contacts is a module package and may import only platform and shared packages\. Modules never import each other.* \(mados\/boundaries\)$/,
+        /^LINT src\/index\.ts:1 imports @mados\/wallet, a module package\. account is a module package and may import only platform and shared packages\. Modules never import each other.* \(mados\/boundaries\)$/,
       ),
     ]);
   }, 120_000);

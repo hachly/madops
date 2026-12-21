@@ -13,11 +13,11 @@ export type CreateWay = 'manual' | 'ai';
 
 export const mcpAddress = (): string => `${window.location.origin}/mcp`;
 
-export function CreateWays({ value, onValueChange, manual, ai, subAccountId }: { value: CreateWay | null; onValueChange: (way: CreateWay) => void; manual: string; ai: string; subAccountId: string }) {
+export function CreateWays({ value, onValueChange, subAccountId }: { value: CreateWay | null; onValueChange: (way: CreateWay) => void; subAccountId: string }) {
   const { t } = useApp();
   const options: ChoiceCardOption[] = [
-    { value: 'manual', icon: PencilLine, title: t('create.way.manual'), description: manual },
-    { value: 'ai', icon: Sparkles, title: t('create.way.ai'), description: ai },
+    { value: 'manual', icon: PencilLine, title: t('create.way.manual') },
+    { value: 'ai', icon: Sparkles, title: t('create.way.ai') },
   ];
   return (
     <div className="flex flex-col gap-4">
@@ -28,10 +28,10 @@ export function CreateWays({ value, onValueChange, manual, ai, subAccountId }: {
 }
 
 export function OwnAssistantLine({ subAccountId }: { subAccountId: string }) {
-  const { t, brand } = useApp();
+  const { t } = useApp();
   return (
     <div className="flex flex-col gap-1 border-t border-border pt-3 text-small text-text-muted" data-testid="create-own-assistant">
-      <p>{t('create.ownAssistant', { product: brand.name })}</p>
+      <p>{t('create.ownAssistant')}</p>
       <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1">
         <CopyValue value={mcpAddress()} copyLabel={t('create.ownAssistant.copy')} copiedLabel={t('create.ownAssistant.copied')} className="min-w-0" data-testid="create-mcp-address" />
         <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: 'connected-assistants' }} className="text-small text-text-accent hover:underline" data-testid="create-own-assistant-link">

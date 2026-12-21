@@ -77,7 +77,6 @@ export function BulkChangeDialog({ clients, mayRebill, onClose, onDone }: { clie
       onClose={onClose}
       testId="clients-bulk-change"
       title={t('agency.clients.bulkChange.title', { count })}
-      {...(step === 'edit' ? { description: t('agency.clients.bulkChange.description') } : {})}
       submit={submit}
       keepOpen
       wide
@@ -157,7 +156,6 @@ export function BulkChangeDialog({ clients, mayRebill, onClose, onDone }: { clie
           </div>
         ) : step === 'preview' && preview ? (
           <div className="flex flex-col gap-2" data-testid="clients-bulk-preview">
-            <p className="text-body text-text-secondary">{t('agency.clients.bulkChange.previewNote', { count: preview.items.length })}</p>
             <ChangeWords change={preview.change} nameOf={nameOf} />
             <ul className="flex max-h-64 flex-col divide-y divide-border overflow-y-auto">
               {preview.items.map((item) => (
@@ -178,7 +176,7 @@ export function BulkChangeDialog({ clients, mayRebill, onClose, onDone }: { clie
               {job.items.map((item) => (
                 <li key={item.subAccountId} className="flex flex-wrap items-center gap-2 py-1.5 text-body" data-testid="clients-bulk-job-item">
                   <span className="min-w-0 flex-1 text-text">{item.name || item.subAccountId}</span>
-                  <Badge tone={STATUS_TONE[item.status]}>{t(`agency.clients.bulkChange.status.${item.status}`)}</Badge>
+                  {item.status === 'done' ? null : <Badge tone={STATUS_TONE[item.status]}>{t(`agency.clients.bulkChange.status.${item.status}`)}</Badge>}
                   {item.reason ? <span className="basis-full text-small text-text-muted">{item.reason}</span> : null}
                 </li>
               ))}

@@ -137,6 +137,8 @@ export type BulkAction =
   | { type: 'review-request' };
 
 export type Selection = { ids: string[] } | { filter: Filter };
+export type SelectionWithExclusions = { matching: Filter; excluded: string[] };
+export type ListSelection = Selection | SelectionWithExclusions;
 
 export type StandardFieldType =
   | 'text'
@@ -184,7 +186,7 @@ export interface RecordKindConfig {
   kind: string;
   module: RecordModule;
   route: RecordRoute;
-  words: { one: MessageKey; many: MessageKey; empty: MessageKey; emptyDescription: MessageKey; details: MessageKey };
+  words: { one: MessageKey; many: MessageKey; empty: MessageKey; details: MessageKey };
   tools: {
     list: string;
     get: string;
@@ -193,7 +195,7 @@ export interface RecordKindConfig {
     layout?: { get: string; set: string };
     create?: string;
     export?: { start: string; get: string; linked?: string };
-    duplicates?: { list: string; dismiss: string; preview: string; apply: string };
+    duplicates?: { list: string; dismiss: string; preview: string; apply: string; many?: string };
   };
   scope?: Record<string, string>;
   defaultColumns?: string[];

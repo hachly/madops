@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHelpdesk } from '@mados/helpdesk';
 import { defineHarnessModule } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 export default defineHarnessModule({
   name: 'helpdesk',
   after: ['records'],
   compose() {
-    const helpdesk = createHelpdesk();
-    return { tools: helpdesk.tools, undoTargets: helpdesk.undoTargets };
+    return { tools: moduleTools('helpdesk') };
   },
 });

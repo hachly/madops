@@ -34,7 +34,6 @@ export function NotFound() {
       <EmptyState
         icon={CircleHelp}
         title={t('notFound.title')}
-        description={t('notFound.description')}
         action={
           <Button asChild variant="primary">
             <Link {...home} data-testid="not-found-home">

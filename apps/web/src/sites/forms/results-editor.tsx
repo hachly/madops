@@ -71,9 +71,8 @@ export function ResultsEditor({ form }: { form: Form }) {
       {error ? <Notice tone="danger" title={t('sites.form.notSaved')} description={error.message} /> : null}
       {start.mode === 'category' ? <Notice tone="info" title={t('sites.results.categoryMode')} /> : null}
       {tiers.length === 0 ? (
-        <Card title={t('sites.results.none')}>
+        <Card>
           <div className="flex flex-col items-start gap-2 p-3">
-            <p className="text-body text-text-secondary">{t('sites.results.noneDescription')}</p>
             <Button
               variant="secondary"
               onClick={() =>

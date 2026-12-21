@@ -300,11 +300,7 @@ function AgentsList({ subAccountId }: { subAccountId: string }) {
           trash || search.q || search.type ? (
             <EmptyState icon={Bot} title={t(trash ? 'ai.list.trashEmpty' : 'ai.list.noMatch')} />
           ) : (
-            <EmptyState
-              icon={Bot}
-              title={t('ai.list.empty')}
-              description={t('ai.list.emptyDescription')}
-            />
+            <EmptyState icon={Bot} title={t('ai.list.empty')} />
           )
         ) : null}
         {shown.length > 0 ? (

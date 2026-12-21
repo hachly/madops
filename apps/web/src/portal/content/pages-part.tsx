@@ -35,8 +35,8 @@ export function PagesPart({ subAccountId }: { subAccountId: string }) {
           {t('portal.page.new')}
         </Button>
       </div>
-      <ReadState query={list} empty={(d) => d.pages.length === 0} icon={PanelsTopLeft} emptyTitle={t('portal.pages.empty')} emptyDescription={t('portal.pages.emptyDescription')} testId="pages">
-        {(d) => (
+      <ReadState query={list} empty={() => false} icon={PanelsTopLeft} emptyTitle="" testId="pages">
+        {(d) => d.pages.length === 0 ? null : (
           <Table data-testid="pages-table">
             <TableHeader>
               <TableRow>
@@ -119,7 +119,7 @@ function PageDialog({ page, offers, onClose }: { page: MemberPage | 'new' | null
   };
   return (
     <Dialog open={page !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={existing ? t('portal.page.publishTitle', { name: existing.name }) : t('portal.page.new')} description={t(existing ? 'portal.page.publishHint' : 'portal.page.newHint')} closeLabel={t('shell.close')} data-testid="page-dialog">
+      <DialogContent title={existing ? t('portal.page.publishTitle', { name: existing.name }) : t('portal.page.new')} closeLabel={t('shell.close')} data-testid="page-dialog">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
         {!existing ? (
           <FieldRow label={t('portal.page.name')} htmlFor="page-name">

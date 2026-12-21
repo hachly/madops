@@ -225,7 +225,6 @@ export interface Provider {
   id: string;
   title: string;
   methods: string[];
-  tapToPay: boolean;
   needsCountry: boolean;
   countries: string[] | null;
   servesCountry: boolean | null;

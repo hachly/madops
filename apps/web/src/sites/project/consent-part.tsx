@@ -25,22 +25,19 @@ interface ConsentBanner {
   scripts: { name: string; purpose: Purpose | null; tracking: boolean }[];
 }
 
-export function ConsentPart({ project, onCode }: { project: Project; onCode: () => void }) {
+export function ConsentPart({ project, onCode }: { project: Project; onCode: (() => void) | null }) {
   const { t } = useApp();
   const read = useToolQuery('sites.consent-banner.get', { projectId: project.id });
   return (
     <section className="flex flex-col gap-4" data-testid="part-consent-view">
-      <div className="flex flex-col gap-0.5">
-        <h2 className="text-title-sm text-text">{t('sites.consent.title')}</h2>
-        <p className="text-body text-text-muted">{t('sites.consent.description')}</p>
-      </div>
+      <h2 className="text-title-sm text-text">{t('sites.consent.title')}</h2>
       {read.error && !read.data ? <ReadNotice title={t('sites.list.readError')} error={read.error} /> : null}
       {read.data ? <ConsentForm key={JSON.stringify([read.data.wording, read.data.regions])} banner={read.data} onCode={onCode} /> : read.error ? null : <Skeleton className="h-40 w-full" />}
     </section>
   );
 }
 
-function ConsentForm({ banner, onCode }: { banner: ConsentBanner; onCode: () => void }) {
+function ConsentForm({ banner, onCode }: { banner: ConsentBanner; onCode: (() => void) | null }) {
   const { t } = useApp();
   const act = useAct();
   const [wording, setWording] = useState(banner.wording);
@@ -60,7 +57,6 @@ function ConsentForm({ banner, onCode }: { banner: ConsentBanner; onCode: () => 
     });
     if (done) setError(null);
   };
-  const waiting = banner.scripts.filter((s) => s.purpose !== null && s.purpose !== 'necessary');
   const unnamed = banner.scripts.filter((s) => s.purpose === null);
   return (
     <form
@@ -94,7 +90,6 @@ function ConsentForm({ banner, onCode }: { banner: ConsentBanner; onCode: () => 
                       ))}
                     </SelectContent>
                   </Select>
-                  {floor === 'ask' ? <span className="text-caption text-text-muted">{t('sites.consent.lawKeepsAsk')}</span> : null}
                 </div>
               </FieldRow>
             );
@@ -106,22 +101,19 @@ function ConsentForm({ banner, onCode }: { banner: ConsentBanner; onCode: () => 
           </div>
         </div>
       </Card>
-      <Card title={t('sites.consent.scripts')} actions={<Button size="sm" variant="ghost" onClick={onCode}>{t('sites.consent.editScripts')}</Button>}>
+      <Card title={t('sites.consent.scripts')} actions={onCode ? <Button size="sm" variant="ghost" onClick={onCode}>{t('sites.consent.editScripts')}</Button> : null}>
         <div className="flex flex-col gap-2 p-3">
           {unnamed.length > 0 ? <Notice tone="warning" title={t('sites.consent.unnamed')} description={unnamed.map((s) => s.name).join(', ')} data-testid="consent-unnamed" /> : null}
-          {banner.scripts.length === 0 ? <p className="text-body text-text-muted">{t('sites.consent.noScripts')}</p> : null}
           {banner.scripts.length > 0 ? (
             <ul className="flex flex-col divide-y divide-border" data-testid="consent-scripts">
               {banner.scripts.map((s, i) => (
                 <li key={`${s.name}-${i}`} className="flex flex-wrap items-center gap-2 py-2">
                   <Mono className="min-w-0 flex-1 basis-40 truncate text-mono-meta text-text">{s.name}</Mono>
                   <Badge tone={s.purpose === null ? 'warning' : s.purpose === 'necessary' ? 'success' : 'accent'}>{s.purpose === null ? t('sites.code.purposeUnset') : t(`sites.code.purpose.${s.purpose}` as MessageKey)}</Badge>
-                  <span className="text-caption text-text-muted">{s.purpose === 'necessary' ? t('sites.consent.loadsNow') : t('sites.consent.waits')}</span>
                 </li>
               ))}
             </ul>
           ) : null}
-          {waiting.length > 0 ? <p className="text-caption text-text-muted">{t('sites.consent.waitingNote')}</p> : null}
         </div>
       </Card>
     </form>

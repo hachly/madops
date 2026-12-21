@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { displayPhone } from '@mados/shared/phone';
 import { Mono, Tag } from '@mados/ui';
 import type { ReactNode } from 'react';
 import { useApi } from '../api/api-context.tsx';
@@ -115,8 +116,7 @@ export function OwnerName({ ownerId }: { ownerId: string | null }) {
 }
 
 export function Value({ of: ref, row, full = false }: { of: FieldRef; row: RecordRow; full?: boolean }): ReactNode {
-  const { t, format, prefs } = useApp();
-  const day = (date: Date) => new Intl.DateTimeFormat(prefs.locale, { dateStyle: 'medium', timeZone: 'UTC' }).format(date);
+  const { t, format } = useApp();
   const value = valueOf(row, ref);
   if (ref.source === 'standard') {
     const field = ref.field;
@@ -131,10 +131,10 @@ export function Value({ of: ref, row, full = false }: { of: FieldRef; row: Recor
         return typeof value === 'string' ? <Mono>{format.date(new Date(value))}</Mono> : <Empty />;
       case 'date': {
         const date = typeof value === 'string' ? calendarDate(value) : null;
-        return date ? <Mono>{day(date)}</Mono> : <Empty />;
+        return date ? <Mono>{format.calendarDate(date)}</Mono> : <Empty />;
       }
       case 'phone':
-        return typeof value === 'string' && value ? <Mono dir="ltr">{format.phone(value)}</Mono> : <Empty />;
+        return typeof value === 'string' && value ? <Mono dir="ltr">{displayPhone(value)}</Mono> : <Empty />;
       case 'choice': {
         const option = field.options?.find((o) => o.value === value);
         return option ? <span>{choiceText(t, option.label)}</span> : <Empty />;
@@ -161,7 +161,7 @@ export function Value({ of: ref, row, full = false }: { of: FieldRef; row: Recor
       return typeof value === 'number' ? <Mono>{format.number(value)}</Mono> : <span>{String(value)}</span>;
     case 'date': {
       const date = typeof value === 'string' ? calendarDate(value) : null;
-      return date ? <Mono>{day(date)}</Mono> : <span>{String(value)}</span>;
+      return date ? <Mono>{format.calendarDate(date)}</Mono> : <span>{String(value)}</span>;
     }
     case 'checkbox':
       return <span>{value === true ? t('records.value.yes') : t('records.value.no')}</span>;
@@ -187,7 +187,7 @@ export function Value({ of: ref, row, full = false }: { of: FieldRef; row: Recor
       if (typeof value !== 'string') return <span>{String(value)}</span>;
       return full ? <MarkdownText text={value} className="text-body" /> : <span className="truncate">{plainMarkdown(value)}</span>;
     case 'phone':
-      return <Mono dir="ltr">{format.phone(String(value))}</Mono>;
+      return <Mono dir="ltr">{displayPhone(String(value))}</Mono>;
     case 'link':
       return (
         <a href={String(value)} target="_blank" rel="noreferrer noopener" className="text-text-accent hover:underline">

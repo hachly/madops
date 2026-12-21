@@ -4,7 +4,7 @@ n8n nodes for madOps. **madOps** acts on Contacts, Opportunities, messages, note
 appointments, and **Any Action** runs anything else madOps can do. **madOps Trigger** starts a
 workflow when something happens in madOps.
 
-Each node calls the madOps API with an API key, as the `mados` CLI does: the same tools, rights,
+Each node calls the madOps API with an API key, as the `madops` CLI does: the same tools, rights,
 operation ids and Activity log.
 
 ## Install

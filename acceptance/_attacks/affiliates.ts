@@ -5,27 +5,13 @@
 import { randomUUID } from 'node:crypto';
 import type { AttackChecks } from '../../tests/src/acceptance/attacks.ts';
 import type { Harness } from '../../tests/src/boot.ts';
-import type { Bindings, Expect, Feature, Step } from '../../tests/src/acceptance/types.ts';
+import type { Expect } from '../../tests/src/acceptance/types.ts';
 import { payoutsFake, payoutsReady, payoutsSince } from '../_support/fakes-payouts.ts';
 import { usd } from '../_support/money.ts';
 import { P as PAY, buy, paymentAccount, providerEvent } from '../_support/payments.ts';
 import { ADMIN, call, done, poll, rest } from '../_support/steps.ts';
 import * as M from '../contracts/marketing.ts';
 import { affiliate, commissionsOf, commissionsWhen, oneTime, pays, person, program, referred, refOf, waitingPasses } from '../marketing/affiliates-support.ts';
-import affiliatesBound, { failing as affiliatesFailing } from '../marketing/affiliates.spec.ts';
-import payoutsBound, { failing as payoutsFailing } from '../marketing/affiliate-payouts.spec.ts';
-
-const affiliateSteps: Bindings = { ...affiliatesBound, ...affiliatesFailing };
-const payoutSteps: Bindings = { ...payoutsBound, ...payoutsFailing };
-
-function parked(bindings: Bindings, key: string): AttackChecks[string] {
-  return async ({ h, expect }) => {
-    const run = bindings[key];
-    if (!run) throw new Error(`the binding of ${key} is gone`);
-    const at = key.lastIndexOf('.');
-    await run({ h, expect, feature: { id: key.slice(0, at) } as Feature, step: { id: key.slice(at + 1) } as Step });
-  };
-}
 
 const SAM = 'Sam';
 const BIRCH_ADMIN = 'Birch Admin';
@@ -45,10 +31,6 @@ async function payable(h: Harness, expect: Expect, firstName: string, sales: num
 const paidSince = (h: Harness, mark: number) => payoutsSince(h, mark).reduce((s, p) => s + p.amountMicros, 0);
 
 const checks: AttackChecks = {
-  'a 12-month program pays no commission on the 13th monthly payment': parked(affiliateSteps, 'marketing.affiliate.attribution.ac7'),
-  'a payout is paid once and the ledger holds it': parked(payoutSteps, 'marketing.affiliate.payout.ac1'),
-  "an assistant's payout waits for approval naming its amount": parked(payoutSteps, 'marketing.affiliate.payout.ac7'),
-
   'concurrent payouts pay each commission once': async ({ h, expect }) => {
     const { affiliate: a } = await payable(h, expect, 'Ada', 3);
     const mark = payoutsFake(h).payouts.length;

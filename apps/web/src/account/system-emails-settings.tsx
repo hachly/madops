@@ -36,6 +36,7 @@ function Editor({ brandId, brandName, appHost, email }: { brandId: string; brand
   const subAccount = t('agency.systemEmails.sample.subAccount');
   const sample: Record<string, string> = {
     'brand.name': brandName,
+    'inviter.name': t('agency.systemEmails.sample.inviter'),
     'sub_account.name': subAccount,
     'place.name': t('agency.systemEmails.sample.place', { subAccount, brand: brandName }),
     'role.name': t('agency.systemEmails.sample.role'),
@@ -100,7 +101,6 @@ function Editor({ brandId, brandName, appHost, email }: { brandId: string; brand
       </Card>
       <Card title={t('agency.systemEmails.preview')} data-testid="system-email-preview">
         <div className="flex flex-col gap-3 p-3">
-          <p className="text-small text-text-muted">{t('agency.systemEmails.previewHint')}</p>
           <div className="flex flex-col gap-1">
             <span className="text-small text-text-muted">{t('agency.systemEmails.subject')}</span>
             <p className="text-body-medium text-text" data-testid="system-email-preview-subject">
@@ -129,7 +129,7 @@ export function SystemEmailsSection() {
   const emails = useToolQuery('brands.system-emails.get', brand ? { brandId: brand.id } : null);
   return (
     <div className="flex flex-col gap-4" data-testid="system-emails-settings">
-      <SectionHeader title={t('settings.section.system-emails')} description={t('settings.section.system-emails.description')} />
+      <SectionHeader title={t('settings.section.system-emails')} />
       <ReadOnlyNotice />
       <Loaded query={brands}>
         {() =>
@@ -171,7 +171,7 @@ export function SystemEmailsSection() {
                                 <span className="text-body-medium text-text">{t(KIND_TEXT[email.kind].name)}</span>
                                 <span className="text-small text-text-muted">{t(KIND_TEXT[email.kind].description)}</span>
                               </span>
-                              <Badge>{t(email.override === null ? 'agency.systemEmails.default' : 'agency.systemEmails.custom')}</Badge>
+                              {email.override === null ? null : <Badge>{t('agency.systemEmails.custom')}</Badge>}
                             </button>
                           </li>
                         ))}

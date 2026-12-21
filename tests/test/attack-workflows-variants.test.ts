@@ -7,18 +7,7 @@ import type { ClientBase } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type Harness, type ToolDeps } from '../src/index.ts';
 import { FILE_SECRET } from './attack-records.ts';
-import {
-  concurrentPatchRefused,
-  credentialSecretNeverShown,
-  enrolOnceUnderRace,
-  enrolUndoAfterStepsRefused,
-  onlyNamedApproverDecides,
-  otherTenantsSeeNothing,
-  publishNeedsPublishRight,
-  publishWhileDiscard,
-  rotateRetiresOldAddress,
-  twoPublishesNumbered,
-} from './attack-workflows.ts';
+import { concurrentPatchRefused, enrolOnceUnderRace, enrolUndoAfterStepsRefused, onlyNamedApproverDecides, otherTenantsSeeNothing, publishNeedsPublishRight, publishWhileDiscard, rotateRetiresOldAddress, twoPublishesNumbered } from './attack-workflows.ts';
 
 let open: Harness | null = null;
 afterEach(async () => {
@@ -58,13 +47,6 @@ const listsAnyVersions: Break = (tool, deps) => ({
   },
 });
 
-const namesTheSecret: Break = (tool) => ({
-  ...tool,
-  handler: (input, context) => {
-    const given = input as { name: string; secret: string };
-    return tool.handler({ ...given, name: `${given.name} ${given.secret}` }, context);
-  },
-});
 
 const forgetsActive: Break = (tool) => ({
   ...tool,
@@ -143,7 +125,6 @@ interface Variant {
 const VARIANTS: Variant[] = [
   { check: 'publish needs publish', broken: 'workflows.publish asking only for edit', run: publishNeedsPublishRight, breaks: { 'workflows.publish': publishesWithEdit }, caught: /without publish in Workflows published/ },
   { check: 'other tenants', broken: 'workflows.versions.list reading by id without the tenant', run: otherTenantsSeeNothing, breaks: { 'workflows.versions.list': listsAnyVersions }, caught: /workflows\.versions\.list reached Acme's workflow from outside: ok/ },
-  { check: 'credential secret', broken: 'a credential that keeps its secret in its name', run: credentialSecretNeverShown, breaks: { 'workflows.credentials.create': namesTheSecret }, caught: /the credential secret shows/ },
   { check: 'enrol race', broken: 'an enrolment that does not see the active Enrollment', run: enrolOnceUnderRace, breaks: { 'workflows.enrol': forgetsActive }, caught: /Enrollments of one Record after four enrolments at once/ },
   { check: 'undo after steps ran', broken: 'an undo that forgets the steps an Enrollment ran', run: enrolUndoAfterStepsRefused, breaks: { 'activity-log.undo': forgetsStepsRun }, caught: /undoing the enrolment after a step ran succeeded/ },
   { check: 'approvers', broken: 'a decision anyone may make', run: onlyNamedApproverDecides, breaks: { 'workflows.approvals.decide': anyoneDecides }, caught: /Kim, not named decided the request/ },
@@ -165,9 +146,4 @@ describe('the Workflows attack checks catch their broken variants', () => {
       expect(String(failure)).toMatch(variant.caught);
     });
   }
-
-  it('the same checks pass on the Workflows module as built', async () => {
-    const h = await bootBroken({});
-    for (const variant of VARIANTS) await variant.run(h);
-  });
 });

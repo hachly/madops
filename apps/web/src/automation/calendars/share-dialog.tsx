@@ -105,7 +105,6 @@ function SchedulingLink({ cal }: { cal: CalendarRow }) {
       <FieldRow label={t(readable ? 'calendars.editor.basics.permanentLink' : 'calendars.share.schedulingLink')} htmlFor="share-link">
         <AddressRow id="share-link" url={pageUrl(cal.link)} testId="share-link-url" />
       </FieldRow>
-      <p className="text-small text-text-muted">{t(readable ? 'calendars.editor.basics.permanentHint' : 'calendars.share.schedulingHint')}</p>
       <CustomLinkForm key={`${cal.id}:${cal.customSlug ?? ''}`} cal={cal} />
     </div>
   );
@@ -184,7 +183,6 @@ export function OneTimeLinkForm({ cal }: { cal: CalendarRow }) {
   if (made) {
     return (
       <div className="flex flex-col gap-3" data-testid="one-time-link-ready">
-        <p className="text-body text-text-secondary">{t('calendars.extras.linkOnce')}</p>
         <div className="flex items-center gap-2 border-y border-border py-3">
           <Mono className="min-w-0 flex-1 truncate" data-testid="one-time-link-url">
             {pageUrl(made.url)}
@@ -209,7 +207,6 @@ export function OneTimeLinkForm({ cal }: { cal: CalendarRow }) {
         void save();
       }}
     >
-      <p className="text-body text-text-secondary">{t('calendars.extras.oneTimeHint')}</p>
       {error ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error.message} /> : null}
       <FieldRow label={t('calendars.extras.forContact')} htmlFor="one-time-contact">
         <RecordPicker id="one-time-contact" kind={contactKind} value={contactId} onChange={(id) => setContactId(id)} label={t('calendars.extras.forContact')} clearable />
@@ -233,7 +230,6 @@ function Embed({ cal }: { cal: CalendarRow }) {
       <FieldRow label={t('calendars.share.embedCode')} htmlFor="share-embed">
         <Textarea id="share-embed" readOnly value={code} className="font-code text-mono-small" rows={4} data-testid="share-embed-code" />
       </FieldRow>
-      <p className="text-small text-text-muted">{t('calendars.share.embedHint')}</p>
       <Button variant="secondary" className="self-start" onClick={() => copy(code)} data-testid="share-embed-copy">
         <Icon icon={Copy} size="sm" />
         {t('calendars.share.copyCode')}
@@ -283,7 +279,6 @@ function QrCodePanel({ cal }: { cal: CalendarRow }) {
   if (id === null) {
     return (
       <div className="flex flex-col items-start gap-3">
-        <p className="text-body text-text-secondary">{t('calendars.share.qrHint')}</p>
         {error ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error.message} /> : null}
         <Button variant="primary" onClick={() => void make()} data-testid="share-qr-make">
           <Icon icon={QrCode} size="sm" />

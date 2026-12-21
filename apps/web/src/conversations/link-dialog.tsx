@@ -47,7 +47,6 @@ export function LinkToRecordDialog({ conversationId, messageId, onClose }: { con
     <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
       <DialogContent
         title={messageId ? t('conversations.link.messageTitle') : t('conversations.link.title')}
-        description={t('conversations.link.description')}
         closeLabel={t('shell.close')}
         data-testid="link-record-dialog"
       >

@@ -20,7 +20,7 @@ const check = (name: string) => attackCheck('manual-actions-screens.ts', name, {
 const T = 300_000;
 
 describe('Manual Actions', () => {
-  it("regression: with nothing queued the page reads the list and says 'Good work, nothing to do', and Let's start is off", async () => {
+  it("regression: with nothing queued the page reads the list and says 'Nothing to do', and Start is off", async () => {
     await check('with nothing queued Manual Actions says Good work, nothing to do');
   }, T);
 
@@ -36,7 +36,7 @@ describe('Manual Actions', () => {
     await check('the list names, filters, completes, skips and undoes');
   }, T);
 
-  it("regression: Let's start goes 1 of 3, 2 of 3, 3 of 3: Call asks the softphone, a text is prefilled and Send sends it by SMS, and the runner closes after the last", async () => {
+  it("regression: Start goes 1 of 3, 2 of 3, 3 of 3: Call asks the softphone, a text is prefilled and Send sends it by SMS, and the runner closes after the last", async () => {
     await check("Let's start goes through the pending ones in order");
   }, T);
 

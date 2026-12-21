@@ -103,7 +103,6 @@ export function DraftDialog({ account, onBack, onDrafted }: { account: AdAccount
         >
           <FieldRow label={t('ads.draft.offer')} htmlFor="ads-draft-offer">
             <AiBox id="ads-draft-offer" maxLength={2000} value={offer} onValueChange={setOffer} placeholder={t('ads.draft.offerPlaceholder')} inputTestId="ads-draft-offer" testId="ads-draft" />
-            <p className="pt-1 text-small text-text-muted">{t('ads.draft.offerHint')}</p>
           </FieldRow>
           <FieldRow label={t('ads.draft.link')} htmlFor="ads-draft-link" error={link.trim() !== '' && !linkOk ? t('ads.draft.linkBad') : undefined}>
             <Input id="ads-draft-link" type="url" value={link} onChange={(e) => setLink(e.target.value)} placeholder={t('ads.draft.linkPlaceholder')} data-testid="ads-draft-link" />

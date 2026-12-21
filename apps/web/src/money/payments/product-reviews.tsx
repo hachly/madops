@@ -103,13 +103,12 @@ export function ProductReviewsList() {
           empty={(d) => d.reviews.length === 0}
           icon={Star}
           emptyTitle={state.narrowed || rating !== ALL || product !== ALL || verified !== ALL ? t('money.payments.noMatch') : t(`money.reviews.empty.${status}` as MessageKey)}
-          emptyDescription={state.narrowed ? t('money.payments.noMatchDescription') : t('money.reviews.emptyDescription')}
           testId="reviews"
         >
           {(d) => (
             <ul className="flex flex-col divide-y divide-border" data-testid="reviews-list">
               {d.reviews.map((r) => (
-                <ReviewRow key={r.id} review={r} />
+                <ReviewRow key={r.id} review={r} showStatus={status === ALL} />
               ))}
             </ul>
           )}
@@ -122,7 +121,7 @@ export function ProductReviewsList() {
 
 const TONE: Record<Status, 'warning' | 'success' | 'neutral'> = { pending: 'warning', published: 'success', hidden: 'neutral' };
 
-function ReviewRow({ review: r }: { review: Review }) {
+function ReviewRow({ review: r, showStatus }: { review: Review; showStatus: boolean }) {
   const { t, format } = useApp();
   const act = useAct();
   const [replying, setReplying] = useState(false);
@@ -164,19 +163,21 @@ function ReviewRow({ review: r }: { review: Review }) {
             {r.editedAt ? ` · ${t('money.reviews.edited')}` : ''}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          {r.verified ? (
-            <Badge tone="success" data-testid="review-verified">
-              <Icon icon={BadgeCheck} size="xs" />
-              {t('money.reviews.verified')}
-            </Badge>
-          ) : (
-            <Badge tone="neutral">{t('money.reviews.notVerified')}</Badge>
-          )}
-          <Badge tone={TONE[r.status]} data-testid="review-status">
-            {t(`money.reviews.status.${r.status}` as MessageKey)}
-          </Badge>
-        </div>
+        {r.verified || showStatus ? (
+          <div className="flex flex-wrap items-center gap-2">
+            {r.verified ? (
+              <Badge tone="success" data-testid="review-verified">
+                <Icon icon={BadgeCheck} size="xs" />
+                {t('money.reviews.verified')}
+              </Badge>
+            ) : null}
+            {showStatus ? (
+              <Badge tone={TONE[r.status]} data-testid="review-status">
+                {t(`money.reviews.status.${r.status}` as MessageKey)}
+              </Badge>
+            ) : null}
+          </div>
+        ) : null}
       </div>
       {r.body ? <p className="whitespace-pre-line text-body text-text">{r.body}</p> : null}
       {r.photo ? <ReviewPhoto id={r.id} alt={t('money.reviews.photoOf', { name: r.author || t('money.reviews.noName') })} /> : null}
@@ -193,7 +194,7 @@ function ReviewRow({ review: r }: { review: Review }) {
       ) : null}
       {replying ? (
         <div className="flex flex-col gap-2">
-          <Textarea ref={box} rows={3} aria-label={t('money.reviews.reply')} value={text} onChange={(e) => setText(e.target.value)} placeholder={t('money.reviews.replyPlaceholder')} data-testid="review-reply-text" />
+          <Textarea ref={box} rows={3} aria-label={t('money.reviews.reply')} value={text} onChange={(e) => setText(e.target.value)} data-testid="review-reply-text" />
           <div className="flex flex-wrap items-center gap-2">
             <Button size="sm" onClick={() => void suggest()} disabled={busy} data-testid="review-suggest">
               <Icon icon={Sparkles} size="sm" />
@@ -232,10 +233,9 @@ function ReviewRow({ review: r }: { review: Review }) {
               {t('money.reviews.postReply')}
             </Button>
           </div>
-          <p className="text-small text-text-muted">{r.status === 'published' ? t('money.reviews.replyShown') : t('money.reviews.replyWaits')}</p>
+          {r.status === 'published' ? null : <p className="text-small text-text-muted">{t('money.reviews.replyWaits')}</p>}
         </div>
       ) : null}
-      {r.replyDraft && !replying && !r.reply ? <p className="text-small text-text-muted">{t('money.reviews.draftWaiting')}</p> : null}
       <div className="flex flex-wrap gap-2">
         {r.status !== 'published' ? (
           <Button size="sm" variant="primary" onClick={() => moderate('published')} data-testid="review-publish">
@@ -285,7 +285,7 @@ export function ProductReviewSettingsSection() {
   const read = useToolQuery('payments.product-reviews.settings.get', {});
   return (
     <SettingsSection width="form" data-testid="payment-product-reviews">
-      <SectionHeader title={t('settings.section.payment-product-reviews')} description={t('settings.section.payment-product-reviews.description')} />
+      <SectionHeader title={t('settings.section.payment-product-reviews')} />
       <ReadOnlyNotice />
       <ReadState query={read} empty={() => false} icon={Star} emptyTitle={t('settings.section.payment-product-reviews')} testId="product-review-settings">
         {(d) => <ReviewSettingsForm key={JSON.stringify(d)} settings={d} />}
@@ -336,8 +336,6 @@ function ReviewSettingsForm({ settings }: { settings: Settings }) {
       }}
     >
       <SettingsCard
-        title={t('money.reviews.settingsTitle')}
-        description={t('money.reviews.settingsAbout')}
         footer={
           <Button variant="primary" type="submit" disabled={readOnly || !changed || daysNow === null || form.ask.channels.length === 0} data-testid="product-review-settings-save">
             {t('money.product.save')}
@@ -369,14 +367,12 @@ function ReviewSettingsForm({ settings }: { settings: Settings }) {
           <SettingsToggle
             htmlFor="reviews-open"
             label={t('money.reviews.open')}
-            hint={t('money.reviews.openHint')}
             control={<Switch id="reviews-open" checked={form.openReviews} disabled={readOnly} onCheckedChange={(openReviews) => set({ openReviews })} data-testid="reviews-open" />}
           />
           <div className="flex flex-col gap-4 border-t border-border pt-5 sm:col-span-2">
             <SettingsToggle
               htmlFor="reviews-ask"
               label={t('money.reviews.ask')}
-              hint={t('money.reviews.askHint')}
               control={<Switch id="reviews-ask" checked={form.ask.on} disabled={readOnly} onCheckedChange={(on) => setAsk({ on })} data-testid="reviews-ask" />}
             />
             {form.ask.on ? (
@@ -384,7 +380,7 @@ function ReviewSettingsForm({ settings }: { settings: Settings }) {
                 <SettingsField label={t('money.reviews.askDays')} htmlFor="reviews-ask-days" hint={t('money.reviews.askDaysHint')} error={error?.fieldMessage('ask.afterDays') ?? (daysNow === null ? t('money.reviews.askDaysInvalid') : null)}>
                   <Input id="reviews-ask-days" inputMode="numeric" className="w-24" disabled={readOnly} value={days} onChange={(e) => setDays(e.target.value)} data-testid="reviews-ask-days" />
                 </SettingsField>
-                <SettingsField label={t('money.reviews.askChannels')} hint={t('money.reviews.askChannelsHint')} error={error?.fieldMessage('ask.channels') ?? null}>
+                <SettingsField label={t('money.reviews.askChannels')} error={error?.fieldMessage('ask.channels') ?? null}>
                   <div className="flex flex-wrap gap-4" role="group" aria-label={t('money.reviews.askChannels')}>
                     {CHANNELS.map((c) => (
                       <label key={c} className="flex items-center gap-2 text-body text-text">

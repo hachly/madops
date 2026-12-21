@@ -21,7 +21,7 @@ const FIELD_TYPES = ['text', 'long-text', 'number', 'money', 'date', 'checkbox',
 const REFRESH = ['custom-objects.list', 'custom-objects.get', 'custom-fields.list', 'custom-objects.records.list'] as const;
 
 export function ObjectsSection() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const { subAccountId } = useParams({ strict: false });
   const query = useToolQuery('custom-objects.list', {});
   const { refused } = useSettingsAccess();
@@ -35,7 +35,6 @@ export function ObjectsSection() {
     <SettingsSection data-testid="settings-objects">
       <SectionHeader
         title={t('settings.section.objects')}
-        description={t('settings.section.objects.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setAdding(true)} data-testid="new-object">
             <Icon icon={Plus} size="sm" />
@@ -48,7 +47,7 @@ export function ObjectsSection() {
       {query.loading ? <Skeleton className="h-24 w-full rounded-md" /> : null}
       {!query.loading && !query.error && objects.length === 0 ? (
         <SettingsCard>
-          <EmptyState icon={Boxes} title={t('crm.objects.none')} description={t('settings.objects.noneDescription')} />
+          <EmptyState icon={Boxes} title={t('crm.objects.none')} />
         </SettingsCard>
       ) : null}
       {objects.length > 0 ? (
@@ -93,9 +92,7 @@ export function ObjectsSection() {
               }
             >
               <div className="flex flex-col gap-3 p-6">
-                <p className="text-small text-text-muted">
-                  {t('settings.objects.summary', { singular: object.singular, count: format.number(object.fields.length) })} <Mono>{object.key}</Mono>
-                </p>
+                <Mono className="text-small text-text-muted">{object.key}</Mono>
                 <ul className="flex flex-wrap gap-1">
                   {object.fields.map((f) => (
                     <li key={f.id}>
@@ -165,7 +162,7 @@ export function AddObjectDialog({ open, onClose }: { open: boolean; onClose: () 
   const valid = singular.trim() !== '' && plural.trim() !== '' && (template !== null || nameField.trim() !== '');
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={t('settings.objects.addTitle')} description={t('settings.objects.addDescription')} closeLabel={t('shell.close')} data-testid="object-dialog">
+      <DialogContent title={t('settings.objects.addTitle')} closeLabel={t('shell.close')} data-testid="object-dialog">
         <form
           className="flex flex-col gap-1"
           onSubmit={(e) => {
@@ -247,7 +244,7 @@ function EditObjectDialog({ object, onClose }: { object: CustomObject | null; on
 
   return (
     <Dialog open={object !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent title={t('settings.objects.editTitle', { plural: object?.plural ?? '' })} description={t('settings.objects.editDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={t('settings.objects.editTitle', { plural: object?.plural ?? '' })} closeLabel={t('shell.close')}>
         <form
           className="flex flex-col gap-1"
           onSubmit={(e) => {

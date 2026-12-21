@@ -33,7 +33,7 @@ function PanelHeader({ title, description, hideHeader, closeLabel, className }: 
   return (
     <div className={cn('flex items-start justify-between gap-3', hideHeader ? 'sr-only' : className)} data-panel-header="">
       <div className="flex min-w-0 flex-col gap-0.5">
-        <DialogPrimitive.Title className="text-title-sm text-text">{title}</DialogPrimitive.Title>
+        <DialogPrimitive.Title className="text-title-md text-text">{title}</DialogPrimitive.Title>
         {description ? (
           <DialogPrimitive.Description className="text-body text-text-muted">{description}</DialogPrimitive.Description>
         ) : (
@@ -127,7 +127,7 @@ export function DialogContent({ title, description, hideHeader, closeLabel, clas
         {...props}
       >
         <div className={cn('pointer-events-auto flex max-h-full min-h-0 flex-col gap-5 overflow-y-auto rounded-xl p-6 shadow-dialog', 'max-sm:rounded-b-none max-sm:p-4', SURFACE)}>
-          <PanelHeader title={title} description={description} hideHeader={hideHeader ?? false} closeLabel={closeLabel} className="sticky -top-6 z-10 -mx-6 -mt-6 border-b border-border bg-inherit px-6 pt-6 pb-4 max-sm:-top-4 max-sm:-mx-4 max-sm:-mt-4 max-sm:px-4 max-sm:pt-4" />
+          <PanelHeader title={title} description={description} hideHeader={hideHeader ?? false} closeLabel={closeLabel} className="sticky -top-6 z-10 -mx-6 -mt-6 border-b border-border bg-surface px-6 pt-6 pb-4 max-sm:-top-4 max-sm:-mx-4 max-sm:-mt-4 max-sm:px-4 max-sm:pt-4" />
           <FieldRowsStacked.Provider value={true}>{children}</FieldRowsStacked.Provider>
         </div>
       </DialogPrimitive.Content>
@@ -151,14 +151,14 @@ export function SheetContent({ title, description, hideHeader, closeLabel, side 
         data-slot="sheet"
         onInteractOutside={keepOpenForToast(onInteractOutside)}
         className={cn(
-          'fixed inset-y-0 z-50 flex w-100 max-w-full flex-col gap-4 overflow-y-auto p-4 md:inset-y-2 md:rounded-lg',
+          'fixed inset-y-0 z-50 flex w-100 max-w-full flex-col gap-4 overflow-y-auto p-4 md:inset-y-2 md:rounded-xl',
           PANE,
           side === 'end' ? 'end-0 max-md:border-y-0 max-md:border-e-0 md:end-2' : 'start-0 max-md:border-y-0 max-md:border-s-0 md:start-2',
           className,
         )}
         {...props}
       >
-        <PanelHeader title={title} description={description} hideHeader={hideHeader ?? false} closeLabel={closeLabel} className="sticky -top-4 z-10 -mx-4 -mt-4 border-b border-border bg-inherit px-4 pt-4 pb-4" />
+        <PanelHeader title={title} description={description} hideHeader={hideHeader ?? false} closeLabel={closeLabel} className="sticky -top-4 z-10 -mx-4 -mt-4 border-b border-border bg-surface px-4 pt-4 pb-4" />
         {children}
       </DialogPrimitive.Content>
     </DialogPrimitive.Portal>
@@ -177,7 +177,7 @@ export function PopoverContent({ className, align = 'end', sideOffset = 6, colli
         align={align}
         sideOffset={sideOffset}
         collisionPadding={collisionPadding}
-        className={cn('z-50 max-h-(--radix-popover-content-available-height) w-80 max-w-(--radix-popover-content-available-width) overflow-y-auto rounded-md p-3 outline-none', GLASS, className)}
+        className={cn('z-50 max-h-(--radix-popover-content-available-height) w-80 max-w-(--radix-popover-content-available-width) overflow-y-auto rounded-lg p-3 outline-none', GLASS, className)}
         {...props}
       />
     </PopoverPrimitive.Portal>
@@ -195,7 +195,7 @@ export function MenuContent({ className, align = 'end', sideOffset = 6, ...props
         data-slot="menu"
         align={align}
         sideOffset={sideOffset}
-        className={cn('z-50 min-w-56 rounded-md p-1', GLASS, className)}
+        className={cn('z-50 min-w-56 rounded-lg p-1', PANE, className)}
         {...props}
       />
     </MenuPrimitive.Portal>
@@ -207,7 +207,7 @@ export function MenuItem({ className, ...props }: ComponentProps<typeof MenuPrim
     <MenuPrimitive.Item
       data-slot="menu-item"
       className={cn(
-        'flex h-control cursor-default select-none items-center gap-2 rounded-sm px-2 text-body text-text [&_svg]:text-text-muted focus-visible:-outline-offset-2 data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-hover',
+        'flex h-control cursor-default select-none items-center gap-2 rounded-mark px-2 text-body text-text [&_svg]:text-text-muted focus-visible:-outline-offset-2 data-disabled:pointer-events-none data-disabled:opacity-50 data-highlighted:bg-hover',
         className,
       )}
       {...props}

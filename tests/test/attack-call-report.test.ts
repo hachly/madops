@@ -428,7 +428,7 @@ describe('Reporting › Call report', () => {
         await page.waitForTimeout(1_000);
         await page.screenshot({ path: join(shotDir(), 'no-phone.png'), fullPage: true }).catch(() => undefined);
         expect({
-          error: (await page.getByTestId('call-report-error').innerText()).includes("The call figures couldn't be read."),
+          error: (await page.getByTestId('call-report-error').innerText()).includes("Couldn't load the call figures"),
           figures: await page.getByTestId('call-report').getByTestId('kpi-value').count(),
           rows: await page.locator('[data-testid^="call-report-row-"]').count(),
           numbers: (await page.getByTestId('call-report').innerText()).includes('Front desk'),

@@ -5,34 +5,26 @@
 import { Badge, Button, EmptyState, Icon, Notice, PageHeader, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
 import { FolderKanban, FolderPlus, Plus } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
+import { useAllowed } from '../api/boot.ts';
 import { useApp } from '../app-context.tsx';
-import { projectKind, taskKind } from '../records/kinds.ts';
 import { RecordList } from '../records/list/record-list.tsx';
 import type { Filter } from '../records/types.ts';
+import { myOpenTasks } from './task-filter.ts';
 import type { TasksView } from './search.ts';
-import { ViewSwitch } from '../records/list/view-switch.tsx';
 import { FolderItem, FolderNameForm, FolderPath, MoveMenu, folderPath } from '../records/folders.tsx';
-import { RecordPage } from '../records/page/record-page.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
 import { OwnerName } from '../records/values.tsx';
 import { AddProjectDialog, AddTaskDialog } from '../tasks/add-dialogs.tsx';
-import { TaskToggle, useTaskDone, type Project, type Task } from '../tasks/shared.tsx';
-import { AssigneesCard, RemindersCard, RepeatCard, StatusCard, WaitsCard } from '../tasks/task-cards.tsx';
-import { TaskTable } from '../tasks/task-table.tsx';
-import { TaskBoard } from '../tasks/board.tsx';
-import { FromTemplateButton, SaveTemplateButton } from '../tasks/templates.tsx';
+import { TaskToggle, useTaskDone, type Task } from '../tasks/shared.tsx';
+import { preloadable } from '../routes/intent.ts';
+import { projectTemplate } from '../routes/tabs.ts';
 import { ModulePage } from '../pages/module-page.tsx';
 
-function useTaskChoices() {
-  const statuses = useToolQuery('tasks.statuses.get', {});
-  const projects = useToolQuery('projects.list', {});
-  const statusNames = statuses.data?.statuses.map((s) => s.name);
-  const projectList = projects.data?.projects;
-  const kind = useMemo(() => taskKind(statusNames ?? [], projectList ?? []), [JSON.stringify(statusNames), projectList]);
-  return { kind, projects };
-}
+import { useTaskChoices } from './task-choices.ts';
+
+const { View: FromTemplateButton } = preloadable(projectTemplate);
 
 export function TasksScreen() {
   const { subAccountId } = useParams({ from: '/s/$subAccountId/tasks' });
@@ -49,7 +41,7 @@ function Tasks({ subAccountId }: { subAccountId: string }) {
   const view = search.view ?? 'mine';
   const { kind, projects } = useTaskChoices();
   const [adding, setAdding] = useState(false);
-  const { toggle } = useTaskDone();
+  const { toggle, canAdd, canToggle } = useTaskDone();
 
   const views = {
     items: (['mine', 'all', 'overdue', 'done'] as const).map((id) => ({ id, label: t(id === 'mine' ? 'tasks.view.mine' : id === 'all' ? 'tasks.view.all' : id === 'overdue' ? 'tasks.quick.overdue' : 'tasks.quick.done') })),
@@ -58,7 +50,7 @@ function Tasks({ subAccountId }: { subAccountId: string }) {
   };
   const open: Filter = { field: 'done', op: 'is', value: false };
   const baseFilter: Filter =
-    view === 'mine' ? { all: [{ field: 'assigneeIds', op: 'is', value: api.session.userId }, open] } : view === 'overdue' ? { field: 'overdue', op: 'is', value: true } : view === 'done' ? { field: 'done', op: 'is', value: true } : open;
+    view === 'mine' ? myOpenTasks(api.session.userId) : view === 'overdue' ? { field: 'overdue', op: 'is', value: true } : view === 'done' ? { field: 'done', op: 'is', value: true } : open;
 
   if (view === 'projects') return <ProjectsView subAccountId={subAccountId} />;
 
@@ -71,15 +63,15 @@ function Tasks({ subAccountId }: { subAccountId: string }) {
         title={views.items.find((v) => v.id === view)?.label ?? t('tasks.view.mine')}
         baseFilter={baseFilter}
         views={views}
-        rowLead={(row) => <TaskToggle task={row as Task} onToggle={(task) => void toggle(task)} />}
-        actions={
+        rowLead={(row) => canToggle(row as Task) ? <TaskToggle task={row as Task} onToggle={(task) => void toggle(task)} /> : null}
+        actions={canAdd ? (
           <Button variant="primary" onClick={() => setAdding(true)} data-testid="add-task-button">
             <Icon icon={Plus} size="sm" />
             {t('tasks.add.button')}
           </Button>
-        }
+        ) : null}
       />
-      <AddTaskDialog open={adding} onClose={() => setAdding(false)} projects={projects.data?.projects ?? []} assignMe={view === 'mine'} />
+      <AddTaskDialog open={adding} onClose={() => setAdding(false)} projects={projects.data?.projects ?? []} />
     </>
   );
 }
@@ -87,6 +79,7 @@ function Tasks({ subAccountId }: { subAccountId: string }) {
 function ProjectsView({ subAccountId }: { subAccountId: string }) {
   const { t, format } = useApp();
   const projects = useToolQuery('projects.list', {});
+  const { allowed } = useAllowed(['projects.create', 'projects.create-from-template', 'projects.folders.create']);
   const [adding, setAdding] = useState(false);
   const api = useApi();
   const change = useChange();
@@ -116,15 +109,19 @@ function ProjectsView({ subAccountId }: { subAccountId: string }) {
         description={projects.data ? t('records.list.count', { count: format.number(list.length), records: t('records.project.many') }) : null}
         actions={
           <div className="flex flex-wrap items-center gap-2">
-            <Button onClick={() => setNaming({ id: null, name: '' })} data-testid="projects-new-folder">
-              <Icon icon={FolderPlus} size="sm" />
-              {t('tasks.projects.newFolder')}
-            </Button>
-            <FromTemplateButton subAccountId={subAccountId} />
-            <Button variant="primary" onClick={() => setAdding(true)} data-testid="add-project-button">
-              <Icon icon={Plus} size="sm" />
-              {t('tasks.projects.add')}
-            </Button>
+            {allowed?.has('projects.folders.create') ? (
+              <Button onClick={() => setNaming({ id: null, name: '' })} data-testid="projects-new-folder">
+                <Icon icon={FolderPlus} size="sm" />
+                {t('tasks.projects.newFolder')}
+              </Button>
+            ) : null}
+            {allowed?.has('projects.create-from-template') ? <FromTemplateButton subAccountId={subAccountId} /> : null}
+            {allowed?.has('projects.create') ? (
+              <Button variant="primary" onClick={() => setAdding(true)} data-testid="add-project-button">
+                <Icon icon={Plus} size="sm" />
+                {t('tasks.projects.add')}
+              </Button>
+            ) : null}
           </div>
         }
       />
@@ -225,154 +222,11 @@ function ProjectsView({ subAccountId }: { subAccountId: string }) {
             </TableBody>
           </Table>
           {!projects.loading && !projects.error && list.length === 0 && subfolders.length === 0 ? (
-            <EmptyState icon={FolderKanban} title={t('records.project.empty')} description={t('records.project.emptyDescription')} />
+            <EmptyState icon={FolderKanban} title={t('records.project.empty')} />
           ) : null}
         </div>
       </div>
       <AddProjectDialog open={adding} onClose={() => setAdding(false)} />
     </div>
-  );
-}
-
-export function TaskScreen() {
-  const { subAccountId, recordId } = useParams({ from: '/s/$subAccountId/tasks/$recordId' });
-  const api = useOptionalApi();
-  if (!api) return <ModulePage module="tasks" />;
-  return <TaskPage key={recordId} subAccountId={subAccountId} recordId={recordId} />;
-}
-
-function TaskPage({ subAccountId, recordId }: { subAccountId: string; recordId: string }) {
-  const { t } = useApp();
-  const api = useApi();
-  const { kind, projects } = useTaskChoices();
-  const getKey = `tasks.get ${JSON.stringify({ id: recordId })}`;
-  const saved = (result: Task | null) => {
-    if (result) api.cache.set(getKey, result);
-  };
-  const { toggle } = useTaskDone(saved);
-
-  return (
-    <>
-      <RecordPage
-        kind={kind}
-        subAccountId={subAccountId}
-        recordId={recordId}
-        headerExtra={(row) => {
-          const task = row as Task;
-          const project = projects.data?.projects.find((p) => p.id === task.projectId);
-          return (
-            <>
-              {task.done ? <Badge tone="success">{t('tasks.state.done')}</Badge> : task.overdue ? <Badge tone="danger">{t('tasks.state.overdue')}</Badge> : <Badge>{t('tasks.state.open')}</Badge>}
-              {project ? (
-                <Link to="/s/$subAccountId/tasks/projects/$recordId" params={{ subAccountId, recordId: project.id }} className="text-text-accent hover:underline" data-testid="task-project">
-                  {project.name}
-                </Link>
-              ) : null}
-              {task.parentId ? (
-                <Link to="/s/$subAccountId/tasks/$recordId" params={{ subAccountId, recordId: task.parentId }} className="text-text-accent hover:underline">
-                  {t('tasks.parent')}
-                </Link>
-              ) : null}
-            </>
-          );
-        }}
-        headerActions={(row) => {
-          const task = row as Task;
-          return (
-            <Button variant={task.done ? 'secondary' : 'primary'} onClick={() => void toggle(task)} data-testid={task.done ? 'task-reopen' : 'task-complete'}>
-              {task.done ? t('tasks.reopen') : t('tasks.complete')}
-            </Button>
-          );
-        }}
-        main={(row) => {
-          const task = row as Task;
-          return (
-            <>
-              <WaitsCard task={task} subAccountId={subAccountId} onSaved={() => api.cache.invalidate('tasks.get')} />
-              {task.parentId === null ? (
-                <TaskTable
-                  title={t('tasks.subtasks.title')}
-                  subAccountId={subAccountId}
-                  filter={{ field: 'parentId', op: 'is', value: task.id }}
-                  adds={{ parentId: task.id }}
-                  addLabel={t('tasks.subtasks.add')}
-                  testId="subtasks"
-                />
-              ) : null}
-            </>
-          );
-        }}
-        side={(row) => (
-          <>
-            <StatusCard task={row as Task} onSaved={saved} />
-            <AssigneesCard task={row as Task} onSaved={saved} />
-            <RemindersCard task={row as Task} onSaved={saved} />
-            <RepeatCard task={row as Task} />
-          </>
-        )}
-      />
-    </>
-  );
-}
-
-export function ProjectScreen() {
-  const { subAccountId, recordId } = useParams({ from: '/s/$subAccountId/tasks/projects/$recordId' });
-  const api = useOptionalApi();
-  if (!api) return <ModulePage module="tasks" />;
-  return (
-    <RecordPage
-      key={recordId}
-      kind={projectKind}
-      subAccountId={subAccountId}
-      recordId={recordId}
-      headerExtra={(row) => <ProjectBadges project={row as Project} />}
-      headerActions={(row) => <SaveTemplateButton project={row as Project} />}
-      wide={(row) => <ProjectWork project={row as Project} subAccountId={subAccountId} />}
-    />
-  );
-}
-
-function ProjectWork({ project, subAccountId }: { project: Project; subAccountId: string }) {
-  const { t } = useApp();
-  const [view, setView] = useState<'board' | 'list'>('board');
-  return (
-    <div className="flex flex-col gap-3">
-      <div className="w-fit">
-        <ViewSwitch
-          label={t('tasks.views')}
-          views={[
-            { id: 'board', label: t('tasks.view.board') },
-            { id: 'list', label: t('tasks.view.list') },
-          ]}
-          value={view}
-          onChange={setView}
-        />
-      </div>
-      {view === 'board' ? <TaskBoard projectId={project.id} subAccountId={subAccountId} /> : <ProjectTasks project={project} subAccountId={subAccountId} />}
-    </div>
-  );
-}
-
-function ProjectBadges({ project }: { project: Project }) {
-  const { t, format } = useApp();
-  return (
-    <>
-      <Badge data-testid="project-progress">{t('tasks.progress', { done: format.number(project.progress.done), total: format.number(project.progress.total) })}</Badge>
-      {project.private ? <Badge>{t('records.project.field.private')}</Badge> : null}
-    </>
-  );
-}
-
-function ProjectTasks({ project, subAccountId }: { project: Project; subAccountId: string }) {
-  const { t } = useApp();
-  return (
-    <TaskTable
-      title={t('records.task.many')}
-      subAccountId={subAccountId}
-      filter={{ field: 'projectId', op: 'is', value: project.id }}
-      adds={{ projectId: project.id }}
-      addLabel={t('tasks.projects.addTask')}
-      testId="project-tasks"
-    />
   );
 }

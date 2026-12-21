@@ -16,7 +16,6 @@ export interface LiveRoomText {
   share: string;
   leave: string;
   chat: string;
-  chatEmpty: string;
   message: string;
   send: string;
   someone: string;
@@ -79,7 +78,6 @@ function Chat({ lines, nameOf, mine, live, text, onSend }: { lines: readonly Cha
     <section className="flex flex-col rounded-md border border-border bg-surface" aria-label={text.chat} data-testid="live-chat">
       <h2 className="border-b border-border px-3 py-2 text-title-sm text-text">{text.chat}</h2>
       <ol ref={list} className="flex max-h-72 min-h-24 flex-1 flex-col gap-3 overflow-y-auto p-3 lg:max-h-96" aria-live="polite">
-        {lines.length === 0 ? <li className="text-small text-text-muted">{text.chatEmpty}</li> : null}
         {lines.map((line) => (
           <li key={line.id} className="flex items-start gap-2" data-testid="live-chat-line">
             <Avatar name={nameOf(line.from)} size={22} />

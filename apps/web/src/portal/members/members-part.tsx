@@ -75,7 +75,6 @@ export function MembersPart({ subAccountId }: { subAccountId: string }) {
         empty={(d) => d.members.length === 0}
         icon={Users}
         emptyTitle={t('portal.members.empty')}
-        emptyDescription={t('portal.members.emptyDescription')}
         emptyAction={
           <Button variant="primary" onClick={() => setInviting(true)}>
             {t('portal.member.invite')}
@@ -176,7 +175,7 @@ function InviteDialog({ open, offers, onClose }: { open: boolean; offers: readon
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('portal.member.invite')} description={t('portal.member.inviteHint')} closeLabel={t('shell.close')} data-testid="invite-dialog">
+      <DialogContent title={t('portal.member.invite')} closeLabel={t('shell.close')} data-testid="invite-dialog">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
         {message ? <Notice title={message} /> : null}
         <FieldRow label={t('portal.member.contacts')}>

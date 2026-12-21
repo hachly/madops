@@ -31,7 +31,7 @@ export function ReviewsQr() {
   );
   return (
     <div className="flex flex-col gap-6" data-testid="reputation-qr">
-      <SectionTitle title={t('reputation.settings.section.qr')} description={t('reputation.qr.description')} actions={create} />
+      <SectionTitle title={t('reputation.settings.section.qr')} actions={create} />
       <ReadOnlyNotice />
       {codes.data === undefined ? (
         <Skeleton className="h-40 w-full rounded-lg" />
@@ -40,7 +40,6 @@ export function ReviewsQr() {
           <Teaching
             icon={QrCode}
             title={t('reputation.qr.emptyTitle')}
-            description={t('reputation.qr.emptyDescription')}
             action={
               <Button variant="primary" onClick={() => setEditing('new')} data-testid="qr-empty-create">
                 <Icon icon={Plus} size="sm" />
@@ -52,9 +51,6 @@ export function ReviewsQr() {
         </div>
       ) : (
         <>
-          <p className="text-body text-text-secondary" data-testid="qr-total">
-            {t('reputation.qr.total', { count: codes.data.scans })}
-          </p>
           <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3" data-testid="qr-list">
             {codes.data.codes.map((c) => (
               <QrCard key={c.id} code={c} onEdit={() => setEditing(c)} />
@@ -151,7 +147,7 @@ function QrDialog({ code, onClose }: { code: Code | 'new' | null; onClose: () =>
   };
   return (
     <Dialog open={code !== null} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={code === 'new' ? t('reputation.qr.create') : t('reputation.qr.edit')} description={t('reputation.qr.dialogDescription')} closeLabel={t('shell.close')} data-testid="qr-dialog">
+      <DialogContent title={code === 'new' ? t('reputation.qr.create') : t('reputation.qr.edit')} closeLabel={t('shell.close')} data-testid="qr-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {

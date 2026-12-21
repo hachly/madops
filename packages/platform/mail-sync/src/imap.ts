@@ -5,8 +5,7 @@
 import { lookup } from 'node:dns/promises';
 import { isIP } from 'node:net';
 import { isLoopbackAddress, isPublicAddress } from '@mados/shared/network';
-import { ImapFlow, type FetchMessageObject } from 'imapflow';
-import nodemailer from 'nodemailer';
+import type { FetchMessageObject, ImapFlow } from 'imapflow';
 import { ProviderError } from './http.ts';
 import { arrivedAt, buildMail, parseMail, type ParsedMail } from './mime.ts';
 import type { Outgoing, Pulled, SendOutcome } from './types.ts';
@@ -98,7 +97,8 @@ function imapFailure(error: unknown, host = ''): ProviderError {
   return new ProviderError('unavailable', `The IMAP server failed: ${text || String(error)}`);
 }
 
-function imapClient(login: ImapLogin, at: Target, idle: boolean): ImapFlow {
+async function imapClient(login: ImapLogin, at: Target, idle: boolean): Promise<ImapFlow> {
+  const { ImapFlow } = await import('imapflow');
   const sni = sniOf(login.host);
   const tls = { ...(at.ca === undefined ? {} : { ca: typeof at.ca === 'string' ? at.ca : [...at.ca] }), ...(sni ? { servername: sni } : {}) };
   const client = new ImapFlow({
@@ -120,7 +120,8 @@ function imapClient(login: ImapLogin, at: Target, idle: boolean): ImapFlow {
   return client;
 }
 
-function smtpTransport(login: ImapLogin, at: Target) {
+async function smtpTransport(login: ImapLogin, at: Target) {
+  const { default: nodemailer } = await import('nodemailer');
   const sni = sniOf(login.smtpHost);
   const ca = at.ca === undefined ? {} : { ca: typeof at.ca === 'string' ? at.ca : [...at.ca] };
   return nodemailer.createTransport({
@@ -137,7 +138,7 @@ function smtpTransport(login: ImapLogin, at: Target) {
 
 export async function verifyLogin(login: ImapLogin, policy: ImapPolicy): Promise<void> {
   const at = await reachable(login.host, policy);
-  const client = imapClient(login, at, false);
+  const client = await imapClient(login, at, false);
   try {
     await client.connect();
   } catch (error) {
@@ -147,7 +148,7 @@ export async function verifyLogin(login: ImapLogin, policy: ImapPolicy): Promise
     await client.logout().catch(() => client.close());
   }
   const smtpAt = await reachable(login.smtpHost, policy);
-  const transport = smtpTransport(login, smtpAt);
+  const transport = await smtpTransport(login, smtpAt);
   try {
     await transport.verify();
   } catch (error) {
@@ -205,7 +206,7 @@ export interface ImapSession {
 
 export async function openSession(login: ImapLogin, policy: ImapPolicy, events: { onExists(): void; onClose(): void }): Promise<ImapSession> {
   const at = await reachable(login.host, policy);
-  const client = imapClient(login, at, true);
+  const client = await imapClient(login, at, true);
   let closed = false;
   client.on('exists', () => events.onExists());
   client.on('close', () => {
@@ -375,7 +376,7 @@ export async function imapSend(
   } catch (error) {
     return { status: 'refused', reason: error instanceof Error ? error.message : String(error) };
   }
-  const transport = smtpTransport(login, at);
+  const transport = await smtpTransport(login, at);
   try {
     if (!hooks.mayWrite()) return { status: 'not_written' };
     await transport.sendMail({ envelope: { from: mail.from, to: [mail.to, ...(mail.cc ?? []), ...(mail.bcc ?? [])] }, raw });

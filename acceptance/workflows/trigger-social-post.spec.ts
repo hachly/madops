@@ -26,7 +26,7 @@ export const uses: BindingFile['uses'] = {
 
 export const pending: BindingFile['pending'] = {};
 
-const kims = async (h: Harness, expect: Expect) => (await done(expect, rest(h, KIM), R.NotificationList, {}, "reading Kim's Notifications")).notifications.length;
+const kims = async (h: Harness, expect: Expect) => (await done(expect, rest(h, KIM), R.NotificationList, {}, "reading Kim's Notifications")).notifications.reduce((sum, n) => sum + n.count, 0);
 
 async function postFailed(h: Harness, expect: Expect, options: { channelAccountId?: string } = {}) {
   const notifyId = key('notify');
@@ -98,7 +98,7 @@ export default {
     expect.equal((await get(h, expect, wf.id)).liveVersion, null, 'no version is made');
   },
   'workflows.trigger.social-post.ac4': async ({ h, expect }) => {
-    const sams = async () => (await done(expect, rest(h, SAM), R.NotificationList, {}, "reading Sam's Notifications")).notifications.length;
+    const sams = async () => (await done(expect, rest(h, SAM), R.NotificationList, {}, "reading Sam's Notifications")).notifications.reduce((sum, n) => sum + n.count, 0);
     await live(
       h,
       expect,

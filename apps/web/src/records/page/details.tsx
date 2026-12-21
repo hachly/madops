@@ -11,7 +11,8 @@ import { useApi, useNamedToolQuery, useToolQuery, type Query } from '../../api/a
 import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import { RecordAvatar } from '../../shared/contact-avatar.tsx';
-import { IfMay } from '../../shared/may.tsx';
+import { TagAdder } from '../../shared/tag-picker.tsx';
+import { IfMay, mayShow, useMay } from '../../shared/may.tsx';
 import { PersonName, PersonPicker, usePeople } from '../../shared/people.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { kindWord, sharedTool } from '../kinds.ts';
@@ -100,7 +101,7 @@ export function useRecordEditing(kind: RecordKindConfig, recordId: string): Reco
     setConflict(null);
     try {
       const { data: saved, entryId } = await api.changeNamed<RecordRow>(kind.tools.update, { id: row.id, version: row.version, ...input });
-      api.cache.set(getKey, saved);
+      api.cache.set(getKey, saved, { supersedeRead: true });
       api.cache.invalidate(kind.tools.list);
       saved_(row.id, entryId, t('records.page.saved', { field }));
       return true;
@@ -127,7 +128,7 @@ export function useRecordEditing(kind: RecordKindConfig, recordId: string): Reco
     api.cache.set(getKey, patched(row, ref, value));
     try {
       const { data: saved, entryId } = await api.changeNamed<RecordRow>(kind.tools.update, { id: row.id, version: row.version, ...updateInput(ref, value) });
-      api.cache.set(getKey, saved);
+      api.cache.set(getKey, saved, { supersedeRead: true });
       api.cache.invalidate(kind.tools.list);
       saved_(row.id, entryId, t('records.page.saved', { field: ref.source === 'standard' ? t(ref.field.label) : ref.field.name }));
     } catch (error) {
@@ -204,6 +205,8 @@ function AllFields({ editing, filledOnly = false }: { editing: RecordEditing; fi
   const { kind, row, errors, save } = editing;
   const fieldsQuery = useToolQuery('custom-fields.list', { kind: kind.kind });
   const layoutTools = kind.tools.layout;
+  const { may, probe } = useMay([kind.tools.update, ...(layoutTools ? [layoutTools.set] : [])], { failedIsNone: true });
+  const readOnly = !mayShow(may, kind.tools.update);
   const layout = useNamedToolQuery<Layout>(layoutTools?.get ?? '', layoutTools ? {} : null);
   const [query, setQuery] = useState('');
   const [folded, setFolded] = useState<ReadonlySet<string>>(new Set());
@@ -251,7 +254,7 @@ function AllFields({ editing, filledOnly = false }: { editing: RecordEditing; fi
           const id = `field-${ref.field.key}`;
           return (
             <FieldItem key={ref.field.key} label={label} htmlFor={id} error={errors[path]} testId={`field-${ref.field.key}`}>
-              <Editable of={ref} row={row} id={id} label={label} invalid={Boolean(errors[path])} onSave={(value) => void save(ref, value)} />
+              <Editable readOnly={readOnly} of={ref} row={row} id={id} label={label} invalid={Boolean(errors[path])} onSave={(value) => void save(ref, value)} />
             </FieldItem>
           );
         })
@@ -274,6 +277,7 @@ function AllFields({ editing, filledOnly = false }: { editing: RecordEditing; fi
 
   return (
     <div className="flex flex-col gap-2">
+      {probe}
       <div className="relative">
         <Icon icon={Search} size="sm" className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-text-muted" />
         <Input type="search" className="ps-8" aria-label={t('records.page.searchFields')} placeholder={t('records.page.searchFields')} value={query} onChange={(e) => setQuery(e.target.value)} data-testid="fields-search" />
@@ -284,10 +288,10 @@ function AllFields({ editing, filledOnly = false }: { editing: RecordEditing; fi
           {items(standard)}
         </Folder>
       ) : null}
-      {row && kind.kind === 'contact' && (needle === '' || t('records.contact.generalInfo').toLocaleLowerCase().includes(needle)) && (!onlyFilled || holdsValue(row['address']) || holdsValue(row['timeZone'])) ? (
+      {row && kind.kind === 'contact' && (needle === '' || t('records.contact.generalInfo').toLocaleLowerCase().includes(needle)) && (!onlyFilled || holdsValue(row['address']) || holdsValue(row['timeZone']) || holdsValue(row['emails']) || holdsValue(row['phones'])) ? (
         <Folder title={t('records.contact.generalInfo')} testId="folder-general-info" open={!folded.has('general')} onToggle={() => toggle('general')}>
           <div className="px-3 py-1.5">
-            <ContactGeneral row={row} onSave={editing.saveInput} />
+            <ContactGeneral readOnly={readOnly} row={row} onSave={editing.saveInput} />
           </div>
         </Folder>
       ) : null}
@@ -300,7 +304,7 @@ function AllFields({ editing, filledOnly = false }: { editing: RecordEditing; fi
               open={needle !== '' || !folded.has(folder.id)}
               onToggle={() => toggle(folder.id)}
               hide={
-                layoutTools ? (
+                layoutTools && mayShow(may, layoutTools.set) ? (
                   <Button
                     variant="ghost"
                     size="icon-sm"
@@ -317,7 +321,7 @@ function AllFields({ editing, filledOnly = false }: { editing: RecordEditing; fi
           ))
         : null}
       {row && needle !== '' && standard.length === 0 && shown.length === 0 ? <p className="px-1 py-2 text-small text-text-muted">{t('records.page.noFieldsFound', { query: query.trim() })}</p> : null}
-      {filledOnly && row && needle === '' ? (
+      {!readOnly && filledOnly && row && needle === '' ? (
         <Button variant="ghost" size="sm" className="w-fit text-text-muted pointer-coarse:h-control" onClick={() => setShowEmpty((v) => !v)} data-testid="fields-add">
           {showEmpty ? null : <Icon icon={Plus} size="sm" />}
           {showEmpty ? t('records.page.hideEmptyFields') : t('records.page.addField')}
@@ -339,10 +343,16 @@ function OwnerAndFollowers({ kind, row, owner, onChanged }: { kind: RecordKindCo
   const { byId } = usePeople(row.followerIds.length ? 'all' : 'none');
   const me = api.session.userId;
   const following = row.followerIds.includes(me);
+  const ownerTool = sharedTool(kind, 'records.owner.set');
+  const addTool = sharedTool(kind, 'records.followers.add');
+  const removeTool = sharedTool(kind, 'records.followers.remove');
+  const { may, probe } = useMay([ownerTool, addTool, removeTool], { failedIsNone: true });
+  const canAdd = mayShow(may, addTool);
+  const canRemove = mayShow(may, removeTool);
   const setOwner = (ownerId: string | null, name?: string) => {
     if (ownerId === row.ownerId) return;
     void change({
-      tool: sharedTool(kind, 'records.owner.set'),
+      tool: ownerTool,
       input: { recordId: row.id, ownerId },
       done: ownerId === null ? t('records.owner.cleared') : ownerId === me || name === undefined ? t('records.owner.assigned') : t('records.owner.assignedTo', { name }),
       after: onChanged,
@@ -352,87 +362,108 @@ function OwnerAndFollowers({ kind, row, owner, onChanged }: { kind: RecordKindCo
 
   return (
     <div className="flex flex-wrap gap-3" data-testid="people-card">
+      {probe}
       {owner ? (
         <div className="flex min-w-0 flex-1 basis-24 flex-col gap-1" data-testid="owner">
           <span className="text-small-medium text-text-secondary">{t('records.field.owner')}</span>
-          <PersonPicker
-            label={t('records.field.owner')}
-            placeholder={t('records.page.unassigned')}
-            value={row.ownerId}
-            onChange={setOwner}
-            clearable
-            className="h-control-sm w-full max-w-full pointer-coarse:h-control border-transparent bg-transparent px-2 text-control-sm shadow-none hover:bg-hover"
-          />
+          {mayShow(may, ownerTool) ? (
+            <PersonPicker
+              label={t('records.field.owner')}
+              placeholder={t('records.page.unassigned')}
+              value={row.ownerId}
+              onChange={setOwner}
+              clearable
+              className="h-control-sm w-full max-w-full pointer-coarse:h-control border-transparent bg-transparent px-2 text-control-sm shadow-none hover:bg-hover"
+            />
+          ) : (
+            <span className="text-body text-text">{row.ownerId ? <PersonName userId={row.ownerId} /> : t('records.page.unassigned')}</span>
+          )}
         </div>
       ) : null}
       <div className="flex max-w-full flex-col gap-1">
         <span className="text-small-medium text-text-secondary">{t('records.field.followers')}</span>
-        <Popover>
-          <PopoverTrigger asChild>
-            <button
-              type="button"
-              className="inline-flex h-control-sm max-w-full pointer-coarse:h-control items-center gap-1.5 rounded-sm px-2 text-control-sm whitespace-nowrap text-text hover:bg-hover"
-              aria-label={t('records.followers.manage')}
-              data-testid="followers"
-            >
-              {row.followerIds.length ? (
-                <span className="flex -space-x-1.5">
-                  {row.followerIds.slice(0, 3).map((id) => (
-                    <Avatar key={id} size={18} name={byId(id)?.name ?? '?'} className="ring-2 ring-surface" />
-                  ))}
+        {canAdd || canRemove ? (
+          <Popover>
+            <PopoverTrigger asChild>
+              <button
+                type="button"
+                className="inline-flex h-control-sm max-w-full pointer-coarse:h-control items-center gap-1.5 rounded-sm px-2 text-control-sm whitespace-nowrap text-text hover:bg-hover"
+                aria-label={t('records.followers.manage')}
+                data-testid="followers"
+              >
+                {row.followerIds.length ? (
+                  <span className="flex -space-x-1.5">
+                    {row.followerIds.slice(0, 3).map((id) => (
+                      <Avatar key={id} size={18} name={byId(id)?.name ?? '?'} className="ring-2 ring-surface" />
+                    ))}
+                  </span>
+                ) : null}
+                <span className="min-w-0 truncate text-start">
+                  {row.followerIds.length === 0
+                    ? t('records.followers.none')
+                    : following && row.followerIds.length === 1
+                      ? t('records.followers.you')
+                      : following
+                        ? t('records.followers.youAnd', { count: format.number(row.followerIds.length - 1) })
+                        : t('records.followers.count', { count: format.number(row.followerIds.length) })}
                 </span>
+                <Icon icon={ChevronDown} size="sm" className="shrink-0 text-text-muted" />
+              </button>
+            </PopoverTrigger>
+            <PopoverContent align="start" className="flex w-72 max-w-full flex-col gap-2" aria-label={t('records.field.followers')}>
+              {row.followerIds.length ? (
+                <ul className="flex flex-col">
+                  {row.followerIds.map((id) => (
+                    <li key={id} className="flex h-row items-center gap-2 rounded-sm px-1 hover:bg-hover">
+                      <Avatar size={22} name={byId(id)?.name ?? '?'} />
+                      <span className="min-w-0 flex-1 truncate text-body text-text">
+                        <PersonName userId={id} />
+                      </span>
+                      {canRemove ? (
+                        <Button variant="ghost" size="icon-sm" aria-label={t('records.followers.removeOne')} onClick={() => followers('records.followers.remove', [id], id === me ? t('records.followers.stopped') : t('records.followers.removed'))}>
+                          <Icon icon={X} size="sm" />
+                        </Button>
+                      ) : null}
+                    </li>
+                  ))}
+                </ul>
+              ) : (
+                <p className="text-small text-text-muted">{t('records.followers.none')}</p>
+              )}
+              {canAdd ? (
+                <PersonPicker label={t('records.followers.add')} placeholder={t('records.followers.add')} value={null} exclude={row.followerIds} onChange={(id) => (id ? followers('records.followers.add', [id], id === me ? t('records.followers.started') : t('records.followers.added')) : undefined)} />
               ) : null}
-              <span className="min-w-0 truncate text-start">
-                {row.followerIds.length === 0
-                  ? t('records.followers.none')
-                  : following && row.followerIds.length === 1
-                    ? t('records.followers.you')
-                    : following
-                      ? t('records.followers.youAnd', { count: format.number(row.followerIds.length - 1) })
-                      : t('records.followers.count', { count: format.number(row.followerIds.length) })}
-              </span>
-              <Icon icon={ChevronDown} size="sm" className="shrink-0 text-text-muted" />
-            </button>
-          </PopoverTrigger>
-          <PopoverContent align="start" className="flex w-72 max-w-full flex-col gap-2" aria-label={t('records.field.followers')}>
-            {row.followerIds.length ? (
-              <ul className="flex flex-col">
-                {row.followerIds.map((id) => (
-                  <li key={id} className="flex h-row items-center gap-2 rounded-sm px-1 hover:bg-hover">
-                    <Avatar size={22} name={byId(id)?.name ?? '?'} />
-                    <span className="min-w-0 flex-1 truncate text-body text-text">
-                      <PersonName userId={id} />
-                    </span>
-                    <Button variant="ghost" size="icon-sm" aria-label={t('records.followers.removeOne')} onClick={() => followers('records.followers.remove', [id], id === me ? t('records.followers.stopped') : t('records.followers.removed'))}>
-                      <Icon icon={X} size="sm" />
-                    </Button>
-                  </li>
-                ))}
-              </ul>
-            ) : (
-              <p className="text-small text-text-muted">{t('records.followers.none')}</p>
-            )}
-            <PersonPicker label={t('records.followers.add')} placeholder={t('records.followers.add')} value={null} exclude={row.followerIds} onChange={(id) => (id ? followers('records.followers.add', [id], id === me ? t('records.followers.started') : t('records.followers.added')) : undefined)} />
-            <Button
-              size="sm"
-              variant="ghost"
-              className="w-fit"
-              onClick={() => followers(following ? 'records.followers.remove' : 'records.followers.add', [me], following ? t('records.followers.stopped') : t('records.followers.started'))}
-            >
-              {following ? t('records.followers.unfollow') : t('records.followers.follow')}
-            </Button>
-          </PopoverContent>
-        </Popover>
+              {(following ? canRemove : canAdd) ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="w-fit"
+                  onClick={() => followers(following ? 'records.followers.remove' : 'records.followers.add', [me], following ? t('records.followers.stopped') : t('records.followers.started'))}
+                >
+                  {following ? t('records.followers.unfollow') : t('records.followers.follow')}
+                </Button>
+              ) : null}
+            </PopoverContent>
+          </Popover>
+        ) : (
+          <span className="flex flex-col text-body text-text" data-testid="followers">
+            {row.followerIds.length ? row.followerIds.map((id) => <PersonName key={id} userId={id} />) : t('records.followers.none')}
+          </span>
+        )}
       </div>
     </div>
   );
 }
 
 function Tags({ kind, row, onChanged }: { kind: RecordKindConfig; row: RecordRow; onChanged: (tags: TagRef[] | null) => void }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const change = useChange();
   const [adding, setAdding] = useState(false);
-  const [text, setText] = useState('');
+  const addTool = sharedTool(kind, 'records.tags.add');
+  const removeTool = sharedTool(kind, 'records.tags.remove');
+  const { may, probe } = useMay([addTool, removeTool], { failedIsNone: true });
+  const canAdd = mayShow(may, addTool);
+  useToolQuery('tags.list', canAdd ? {} : null);
   const run = (tool: 'records.tags.add' | 'records.tags.remove', name: string) =>
     change({
       tool: sharedTool(kind, tool),
@@ -442,45 +473,33 @@ function Tags({ kind, row, onChanged }: { kind: RecordKindConfig; row: RecordRow
     });
   return (
     <div className="flex flex-col gap-1.5" data-testid="tags-card">
+      {probe}
       <div className="flex items-center gap-1">
-        <span className="text-small-medium text-text-secondary">
-          {row.tags.length ? t('records.tags.titleCount', { count: format.number(row.tags.length) }) : t('records.field.tags')}
-        </span>
-        <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-control" aria-label={t('records.tags.add')} aria-expanded={adding} onClick={() => setAdding((v) => !v)} data-testid="tag-add">
-          <Icon icon={Plus} size="sm" />
-        </Button>
+        <span className="text-small-medium text-text-secondary">{t('records.field.tags')}</span>
+        {canAdd ? (
+          <Button variant="ghost" size="icon-sm" className="pointer-coarse:size-control" aria-label={t('records.tags.add')} aria-expanded={adding} onClick={() => setAdding((v) => !v)} data-testid="tag-add">
+            <Icon icon={Plus} size="sm" />
+          </Button>
+        ) : null}
       </div>
       {row.tags.length ? (
         <div className="flex flex-wrap gap-1">
           {row.tags.map((tag) => (
-            <Tag key={tag.id} colour={tag.color} removeLabel={t('records.tags.remove', { tag: tag.name })} onRemove={() => void run('records.tags.remove', tag.name)}>
+            <Tag key={tag.id} colour={tag.color} {...(mayShow(may, removeTool) ? { removeLabel: t('records.tags.remove', { tag: tag.name }), onRemove: () => void run('records.tags.remove', tag.name) } : {})}>
               {tag.name}
             </Tag>
           ))}
         </div>
       ) : null}
-      {adding ? (
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const name = text.trim();
-            if (!name) return;
-            setText('');
-            void run('records.tags.add', name);
-          }}
-        >
-          <Input
-            autoFocus
-            aria-label={t('records.tags.add')}
-            placeholder={t('records.tags.addPlaceholder')}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Escape') setAdding(false);
-            }}
-            data-testid="tag-input"
-          />
-        </form>
+      {canAdd && adding ? (
+        <TagAdder
+          have={row.tags.map((tag) => tag.name)}
+          onAdd={(name) => void run('records.tags.add', name)}
+          onDone={() => setAdding(false)}
+          label={t('records.tags.add')}
+          placeholder={t('records.tags.addPlaceholder')}
+          testId="tag-input"
+        />
       ) : null}
     </div>
   );

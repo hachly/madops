@@ -26,7 +26,7 @@ export function ReviewLink() {
   const connected = (sources.data?.sources ?? []).filter((s) => s.status === 'connected');
   return (
     <div className="flex flex-col gap-6" data-testid="reputation-review-link">
-      <SectionTitle title={t('reputation.settings.section.review-link')} description={t('reputation.link.description')} />
+      <SectionTitle title={t('reputation.settings.section.review-link')} />
       <ReadOnlyNotice />
       {settings.data && sources.data ? <LinkForm key={JSON.stringify([settings.data.balancing, settings.data.primarySourceId, settings.data.customLink, settings.data.shares, connected.map((s) => s.id)])} settings={settings.data} sites={connected} /> : null}
       <ReviewPageCard />
@@ -66,7 +66,6 @@ function LinkForm({ settings, sites }: { settings: RequestSettings; sites: Revie
     <div className="flex flex-col gap-4">
       <Block
         title={t('reputation.link.balancing')}
-        description={t('reputation.link.balancingDescription')}
         actions={<Switch checked={balancing && canBalance} disabled={!canBalance} onCheckedChange={setBalancing} aria-label={t('reputation.link.balancing')} data-testid="review-link-balancing" />}
         testId="review-link-balancing-block"
         active={balancing && canBalance}
@@ -91,14 +90,13 @@ function LinkForm({ settings, sites }: { settings: RequestSettings; sites: Revie
           {sites.map((s) => (
             <RadioCard key={s.id} checked={chosen === s.id} onSelect={() => setChosen(s.id)} disabled={balancing && canBalance} icon={Link2} title={`${s.siteLabel} · ${s.name}`} description={s.reviewUrl} testId={`review-link-site-${s.site}`} />
           ))}
-          {sites.length === 0 ? <RadioCard checked={chosen === PAGE} onSelect={() => setChosen(PAGE)} icon={Star} title={t('reputation.link.page')} description={t('reputation.link.pageDescription')} testId="review-link-page" /> : null}
-          <RadioCard checked={chosen === CUSTOM} onSelect={() => setChosen(CUSTOM)} icon={Hash} title={t('reputation.link.custom')} description={settings.customLink ?? t('reputation.link.customNone')} testId="review-link-custom" />
+          {sites.length === 0 ? <RadioCard checked={chosen === PAGE} onSelect={() => setChosen(PAGE)} icon={Star} title={t('reputation.link.page')} testId="review-link-page" /> : null}
+          <RadioCard checked={chosen === CUSTOM} onSelect={() => setChosen(CUSTOM)} icon={Hash} title={t('reputation.link.custom')} {...(settings.customLink ? { description: settings.customLink } : {})} testId="review-link-custom" />
           {sites.length === 0 ? (
             <TabButton size="sm" className="justify-self-start" tab="settings" search={{ section: 'integrations' }}>
               {t('reputation.sites.connect')}
             </TabButton>
           ) : null}
-          {balancing && canBalance ? <p className="text-caption text-text-muted">{t('reputation.link.balancingPicks')}</p> : null}
         </div>
         {chosen === CUSTOM ? (
           <div className="flex flex-col gap-1.5 lg:border-s lg:border-border lg:ps-4">
@@ -107,7 +105,6 @@ function LinkForm({ settings, sites }: { settings: RequestSettings; sites: Revie
               <Icon icon={Link2} size="sm" className="pointer-events-none absolute start-2 top-1/2 -translate-y-1/2 text-text-muted" />
               <Input id="review-link-custom-url" className="ps-8" type="url" inputMode="url" placeholder={t('reputation.link.customPlaceholder')} value={custom} onChange={(e) => setCustom(e.target.value)} data-testid="review-link-custom-url" />
             </div>
-            <p className="text-caption text-text-muted">{t('reputation.link.customHint')}</p>
           </div>
         ) : null}
       </div>
@@ -137,7 +134,7 @@ function RequestsForm({ settings }: { settings: RequestSettings }) {
       refresh: READS,
     });
   return (
-    <Block title={t('reputation.settings.title')} description={t('reputation.requestsForm.description')} testId="request-settings">
+    <Block title={t('reputation.settings.title')} testId="request-settings">
       <div className="grid gap-3 sm:grid-cols-2">
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="rs-channel">{t('reputation.requestsForm.channel')}</Label>

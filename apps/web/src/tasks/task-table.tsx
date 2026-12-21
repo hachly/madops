@@ -27,7 +27,7 @@ export function TaskTable({ title, subAccountId, filter, adds, addLabel, testId 
   const change = useChange();
   const [text, setText] = useState('');
   const page = useToolQuery('tasks.list', { filter, sort: [{ field: 'dueAt', direction: 'asc' }], limit: 100 });
-  const { toggle } = useTaskDone();
+  const { toggle, canAdd, canEdit, canToggle } = useTaskDone();
   const tasks = page.data?.tasks ?? [];
   const done = tasks.filter((task) => task.done).length;
 
@@ -52,7 +52,7 @@ export function TaskTable({ title, subAccountId, filter, adds, addLabel, testId 
               <TableRow key={task.id} data-testid="task-row" data-title={task.title}>
                 <TableCell className="w-full max-md:max-w-0">
                   <span className="flex min-w-0 items-center gap-2">
-                    <TaskToggle task={task} onToggle={(one) => void toggle(one)} />
+                    {canToggle(task) ? <TaskToggle task={task} onToggle={(one) => void toggle(one)} /> : null}
                     <span className="flex min-w-0 flex-col">
                       <Link
                         to="/s/$subAccountId/tasks/$recordId"
@@ -80,18 +80,20 @@ export function TaskTable({ title, subAccountId, filter, adds, addLabel, testId 
       ) : (
         <p className="px-3 pt-3 text-small text-text-muted">{t('tasks.none')}</p>
       )}
-      <form
-        className="p-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          const value = text.trim();
-          if (!value) return;
-          setText('');
-          add(value);
-        }}
-      >
-        <Input aria-label={addLabel} placeholder={addLabel} value={text} onChange={(e) => setText(e.target.value)} data-testid={`${testId}-add`} />
-      </form>
+      {canAdd && (!('parentId' in adds) || canEdit) ? (
+        <form
+          className="p-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            const value = text.trim();
+            if (!value) return;
+            setText('');
+            add(value);
+          }}
+        >
+          <Input aria-label={addLabel} placeholder={addLabel} value={text} onChange={(e) => setText(e.target.value)} data-testid={`${testId}-add`} />
+        </form>
+      ) : null}
     </Card>
   );
 }

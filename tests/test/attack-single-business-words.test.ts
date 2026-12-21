@@ -28,6 +28,7 @@ function ok<T>(outcome: Outcome, what: string): T {
 
 const AGENCY_WORDS: [string, RegExp][] = [
   ['Agency view', /agency view/i],
+  ['Account scope', /account scope/i],
   ['Sub-account', /sub-?accounts?/i],
   ['clients', /\bclients\b/i],
 ];

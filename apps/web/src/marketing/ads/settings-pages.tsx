@@ -9,14 +9,14 @@ import { useSettingsChange } from '../../settings/access.tsx';
 import { AdIf, type AdAccountRow } from './common.tsx';
 import { PartCard, SETTINGS_READS, TableBox } from './settings-common.tsx';
 
-export function PagesPart({ label, accounts }: { label: string; accounts: readonly AdAccountRow[] }) {
+export function PagesPart({ accounts }: { accounts: readonly AdAccountRow[] }) {
   const { t, format } = useApp();
   const { change } = useSettingsChange();
   const pages = accounts.flatMap((a) => a.pages.map((p) => ({ ...p, account: a })));
   return (
-    <PartCard icon={FileText} title={t('ads.settings.pages.title')} description={t('ads.settings.pages.description', { network: label })} testId="ads-settings-pages">
+    <PartCard icon={FileText} title={t('ads.settings.pages.title')} testId="ads-settings-pages">
       {pages.length === 0 ? (
-        <EmptyState icon={FileText} title={t('ads.settings.pages.empty')} description={t('ads.settings.pages.emptyLine', { network: label })} className="py-12" />
+        <EmptyState icon={FileText} title={t('ads.settings.pages.empty')} className="py-12" />
       ) : (
         <TableBox>
           <Table aria-label={t('ads.settings.pages.title')}>

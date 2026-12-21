@@ -41,9 +41,9 @@ interface SignedUp {
   code: string;
 }
 
-async function mailTo(to: string, mark: number): Promise<string> {
+async function mailTo(to: string, mark: number, containing = ''): Promise<string> {
   for (const end = Date.now() + 30_000; Date.now() < end; await settle(250)) {
-    const mail = h.fakes.email.sent.slice(mark).find((m) => m.to.some((t) => t.toLowerCase() === to));
+    const mail = h.fakes.email.sent.slice(mark).find((m) => m.to.some((t) => t.toLowerCase() === to) && `${m.text ?? ''} ${m.html ?? ''}`.includes(containing));
     if (mail) return `${mail.text ?? ''} ${mail.html ?? ''}`;
     await h.clock.advance(0);
   }
@@ -244,7 +244,7 @@ describe("an unused handover code after the Owner's sign-in changed", () => {
     await confirmEmail(s.email, s.host);
     const mark = h.fakes.email.sent.length;
     ok(await signIn(h).page(s.host).call('auth.password-reset.request', { email: s.email }), 'asking for a reset');
-    const link = linkIn(await mailTo(s.email, mark));
+    const link = linkIn(await mailTo(s.email, mark, '/auth/password-reset/open'));
     const token = link === null ? '' : (new URL(link).searchParams.get('token') ?? '');
     ok(await signIn(h).page(s.host).call('auth.password-reset.complete', { token, password: newPassword() }), 'completing the reset');
     await settle(20);

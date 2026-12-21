@@ -5,7 +5,7 @@
 import { cn } from '@mados/ui';
 import { Fragment, type ReactNode } from 'react';
 import { useApp } from '../../app-context.tsx';
-import { fillableOf, safeHref, textOf, type Fillable, type ProseNode } from './prose.ts';
+import { fillableOf, roleColour, safeHref, textOf, type Fillable, type ProseNode } from './prose.ts';
 
 const DATA_IMAGE = /^data:image\/(png|jpeg|gif|webp);base64,/i;
 
@@ -129,5 +129,13 @@ export function ProseView({ doc, field, lines, totals, className }: { doc: unkno
     <div className={cn(DOCUMENT_TEXT, className)} data-testid="document-content">
       <Blocks nodes={content} field={field} lines={lines} totals={totals} />
     </div>
+  );
+}
+
+export function RoleChip({ roles, role }: { roles: readonly string[]; role: string }) {
+  return (
+    <span className={cn('inline-flex min-w-0 max-w-full items-center rounded-full px-2 py-0.5 text-small-medium', roleColour(roles, role))} data-testid="role-chip">
+      <span className="truncate">{role}</span>
+    </span>
   );
 }

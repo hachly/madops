@@ -29,11 +29,11 @@ function DialogButtons({ busy, disabled, onCancel, label, testId }: { busy: bool
   return <CreateFooter onCancel={onCancel} action={label} disabled={disabled} busy={busy} testId={testId} />;
 }
 
-function FormDialog({ open, onClose, title, description, testId, onSubmit, children }: { open: boolean; onClose: () => void; title: string; description: string; testId: string; onSubmit: () => void; children: ReactNode }) {
+function FormDialog({ open, onClose, title, testId, onSubmit, children }: { open: boolean; onClose: () => void; title: string; testId: string; onSubmit: () => void; children: ReactNode }) {
   const { t } = useApp();
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={title} description={description} closeLabel={t('shell.close')} data-testid={`${testId}-dialog`}>
+      <DialogContent title={title} closeLabel={t('shell.close')} data-testid={`${testId}-dialog`}>
         <form
           className="flex flex-col gap-4"
           data-testid={testId}
@@ -49,7 +49,7 @@ function FormDialog({ open, onClose, title, description, testId, onSubmit, child
   );
 }
 
-export function AddTaskDialog({ open, onClose, projects, assignMe }: { open: boolean; onClose: () => void; projects: readonly Project[]; assignMe: boolean }) {
+export function AddTaskDialog({ open, onClose, projects }: { open: boolean; onClose: () => void; projects: readonly Project[] }) {
   const { t, prefs } = useApp();
   const api = useApi();
   const change = useChange();
@@ -57,7 +57,7 @@ export function AddTaskDialog({ open, onClose, projects, assignMe }: { open: boo
   const [due, setDue] = useState('');
   const [priority, setPriority] = useState<Priority>('normal');
   const [projectId, setProjectId] = useState(NO_PROJECT);
-  const [mine, setMine] = useState(assignMe);
+  const [mine, setMine] = useState(true);
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
 
@@ -67,9 +67,9 @@ export function AddTaskDialog({ open, onClose, projects, assignMe }: { open: boo
     setDue('');
     setPriority('normal');
     setProjectId(NO_PROJECT);
-    setMine(assignMe);
+    setMine(true);
     setErrors({});
-  }, [open, assignMe]);
+  }, [open]);
 
   const save = async () => {
     const dueAt = due ? fromZonedInput(due, prefs.timeZone) : null;
@@ -94,7 +94,7 @@ export function AddTaskDialog({ open, onClose, projects, assignMe }: { open: boo
   };
 
   return (
-    <FormDialog open={open} onClose={onClose} title={t('tasks.add.title')} description={t('tasks.add.description')} testId="add-task" onSubmit={() => (title.trim() ? void save() : undefined)}>
+    <FormDialog open={open} onClose={onClose} title={t('tasks.add.title')} testId="add-task" onSubmit={() => (title.trim() ? void save() : undefined)}>
       <FieldRow label={t('records.task.field.title')} htmlFor="task-title" error={errors['title']}>
         <Input id="task-title" autoFocus value={title} onChange={(e) => setTitle(e.target.value)} />
       </FieldRow>
@@ -173,7 +173,7 @@ export function AddProjectDialog({ open, onClose }: { open: boolean; onClose: ()
   };
 
   return (
-    <FormDialog open={open} onClose={onClose} title={t('tasks.projects.addTitle')} description={t('tasks.projects.addDescription')} testId="add-project" onSubmit={() => (name.trim() ? void save() : undefined)}>
+    <FormDialog open={open} onClose={onClose} title={t('tasks.projects.addTitle')} testId="add-project" onSubmit={() => (name.trim() ? void save() : undefined)}>
       <FieldRow label={t('records.field.name')} htmlFor="project-name" error={errors['name']}>
         <Input id="project-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} />
       </FieldRow>

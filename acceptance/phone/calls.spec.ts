@@ -6,8 +6,8 @@ import type { BindingFile, Bindings } from '../../tests/src/acceptance/types.ts'
 import { fake, since } from '../_support/fakes.ts';
 import { ACCOUNT_TOOLS, LEE, USER, channelAccount, without } from '../_support/messaging.ts';
 import { CALL_TOOLS, P, READ_MONEY, callEntry, callOut, charged, talk, wallet } from '../_support/phone.ts';
-import { attentionMentions } from '../_support/money.ts';
-import { ada, call, done, forbidden, mentions, refused, rest, userId, withRole, ident } from '../_support/steps.ts';
+import { attentionLacks, attentionMentions } from '../_support/money.ts';
+import { OWNER, ada, call, done, forbidden, mentions, refused, rest, userId, withRole, ident } from '../_support/steps.ts';
 import { withEmptyWallet } from '../_support/wallet.ts';
 
 const TOOLS = [...ACCOUNT_TOOLS, ...CALL_TOOLS, 'contacts.create'];
@@ -51,7 +51,8 @@ export default {
       const placed = await done(expect, rest(h, USER), P.CallStart, { contactId: a.id, channelAccountId: main.id }, "Sam calls Ada with Acme's Wallet unable to cover the first block");
       expect.equal({ status: placed.status, reason: placed.blockedReason }, { status: 'blocked', reason: 'wallet-empty' }, 'the call does not start: it is blocked as the Wallet is empty');
       expect.equal(fake(h, 'voice').calls.length, mark, 'nothing is dialled');
-      await attentionMentions(expect, h, USER, ['wallet', 'top up'], 'Needs attention says the Wallet is empty, with a way to fund it', 'Acme');
+      await attentionMentions(expect, h, OWNER, ['wallet', 'top up'], "the Owner's Needs attention says the Wallet is empty, with a way to fund it", 'Acme');
+      await attentionLacks(expect, h, USER, ['wallet'], "Sam, who cannot top up, gets no Wallet item in his Needs attention", 'Acme');
     });
   },
   'phone.call.outbound.ac5': async ({ h, expect }) => {

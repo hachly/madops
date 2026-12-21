@@ -2,6 +2,9 @@
 // SPDX-License-Identifier: MIT
 
 import { parseArgs } from 'node:util';
+import { siteFolder } from './upload.ts';
+
+const UPLOAD = 'sites.projects.upload';
 
 export interface CliFlag {
   name: string;
@@ -65,6 +68,7 @@ export async function runCli(argv: readonly string[], deps: { manifest: CliManif
       allowPositionals: false,
       allowNegative: true,
       options: {
+        ...(command.tool === UPLOAD ? { path: { type: 'string' as const } } : {}),
         json: { type: 'boolean' },
         help: { type: 'boolean' },
         input: { type: 'string' },
@@ -92,6 +96,10 @@ export async function runCli(argv: readonly string[], deps: { manifest: CliManif
       const value = values[flag.name];
       if (value === undefined) continue;
       input[flag.property] = Array.isArray(value) ? value.map((item) => convert(flag, item)) : convert(flag, value);
+    }
+    if (command.tool === UPLOAD && typeof values['path'] === 'string') {
+      if (['files', 'html', 'zipBase64', 'fileId'].some((key) => input[key] !== undefined)) throw new Error('Choose --path or another upload source.');
+      input['files'] = await siteFolder(values['path']);
     }
   } catch (error) {
     io.stderr(`${(error as Error).message}\n${usage(command)}`);
@@ -146,6 +154,7 @@ function usage(command: CliCommand): string {
     const notes = [flag.required ? 'required' : '', flag.multiple ? 'repeatable' : ''].filter(Boolean).join(', ');
     return `  --${flag.type === 'boolean' ? `[no-]${flag.name}` : flag.name}${kind}${notes ? `  (${notes})` : ''}${flag.description ? `  ${flag.description}` : ''}`;
   });
+  if (command.tool === UPLOAD) flags.unshift('  --path <folder>  read built Site files locally, including index.html');
   const common = ['  --input <json>  the whole input as JSON', '  --sub-account <id>  the Sub-account to act in', '  --json  print JSON'];
   if (command.changes) common.push('  --operation-id <id>  reuse to retry safely');
   return [`${command.words.join(' ')}: ${command.title}`, command.description, ...flags, ...common].join('\n');

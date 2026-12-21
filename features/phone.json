@@ -753,7 +753,7 @@
           "id": "ac3", "kind": "failure", "as": "Sam, User role",
           "given": "Acme's Wallet cannot cover the first block",
           "when": "Sam calls Ada",
-          "then": "the call does not start, and Needs attention says the Wallet is empty, with a way to fund it",
+          "then": "the call does not start; Needs attention says the Wallet is empty, with a way to fund it, to the Owner who can top up, and shows Sam nothing about the Wallet",
           "test": "acceptance/phone/calls.spec.ts#phone.call.outbound.ac3"
         },
         {

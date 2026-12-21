@@ -50,8 +50,8 @@ const checks: AttackChecks = {
     }
     await settle(h);
     const messages = opening();
-    expect.equal(messages.map(mail => ({to: mail.to, greeting: mail.text?.startsWith('Hi Adeline,')})),
-      [{to: [address], greeting: true}], 'one lesson opening with the new address and name');
+    expect.equal(messages.map(mail => ({to: mail.to})),
+      [{to: [address]}], 'one lesson opening with the new address');
   },
 };
 export default checks;

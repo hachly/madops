@@ -114,7 +114,7 @@ export function RoleDialog({ editing, roles, modules, onClose, onDuplicate }: { 
       testId="role-dialog"
       wide
       keepOpen={readOnly}
-      title={existing ? (readOnly ? t('roles.editor.viewTitle', { name: roleName(existing) }) : t('team.roles.edit', { name: existing.name })) : t('team.roles.create')}
+      title={existing ? (readOnly ? roleName(existing) : t('team.roles.edit', { name: existing.name })) : t('team.roles.create')}
       submit={readOnly ? t('roles.editor.duplicate') : existing ? t('wallet.save') : t('team.roles.createSubmit')}
       disabled={!readOnly && !name.trim()}
       fields={['name']}

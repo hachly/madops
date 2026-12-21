@@ -441,6 +441,3 @@ export const AREA_CODES: readonly AreaCode[] = [
   ['986', 'US', 'ID', ['Boise', 'Coeur d\'Alene', 'Meridian']],
   ['989', 'US', 'MI', ['Saginaw', 'Bay City', 'Midland']],
 ];
-
-/** The toll-free codes in service, the same in the US and Canada. */
-export const TOLL_FREE_CODES: readonly string[] = ['800', '833', '844', '855', '866', '877', '888'];

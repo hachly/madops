@@ -6,17 +6,15 @@ import { Button, cn, Icon, PageHeader } from '@mados/ui';
 import { Minus, Plus } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useApp } from '../app-context.tsx';
-import { microsToDecimal } from '../i18n/format.ts';
 import { MoneyInput } from '../shared/money-input.tsx';
 import type { Money } from './parts.tsx';
 
 export function useUnitPrice(): (value: Money) => string {
-  const { prefs } = useApp();
-  return (value) =>
-    new Intl.NumberFormat(prefs.locale, { style: 'currency', currency: value.currency, minimumFractionDigits: 2, maximumFractionDigits: 6 }).format(microsToDecimal(value.amountMicros) as Intl.StringNumericLiteral);
+  const { format } = useApp();
+  return (value) => format.unitPrice(value.amountMicros, value.currency);
 }
 
-export function SellingFrame({ testId, title, description, actions, children }: { testId: string; title: string; description: string; actions?: ReactNode; children: ReactNode }) {
+export function SellingFrame({ testId, title, description, actions, children }: { testId: string; title: string; description?: string; actions?: ReactNode; children: ReactNode }) {
   return (
     <div className="flex min-h-full flex-col" data-testid={testId}>
       <div className="mx-auto flex w-full max-w-320 flex-col gap-4 px-4 pt-4 pb-8 md:px-6">
@@ -24,14 +22,6 @@ export function SellingFrame({ testId, title, description, actions, children }: 
         {children}
       </div>
     </div>
-  );
-}
-
-export function ListCount({ text, testId }: { text: string; testId: string }) {
-  return (
-    <span className="text-body whitespace-nowrap text-text-secondary" data-testid={testId}>
-      {text}
-    </span>
   );
 }
 

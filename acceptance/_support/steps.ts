@@ -362,7 +362,7 @@ export async function addedEarlier(h: Harness, ids: readonly string[], ms: numbe
 
 export async function notified(h: Harness, expect: Expect, who: string, recordId: string): Promise<number> {
   const list = await done(expect, rest(h, who), R.NotificationList, {}, `reading ${who}'s Notifications`);
-  return list.notifications.filter((n) => n.recordId === recordId).length;
+  return list.notifications.filter((n) => n.recordId === recordId).reduce((sum, n) => sum + n.count, 0);
 }
 
 export function approvalOf(expect: Expect, outcome: Outcome, what: string): string {
@@ -422,8 +422,6 @@ export const MISSING = '0190a4b2-7c3d-7e4f-8a5b-6c7d8e9f0a1b';
 export function waitsOn(...ids: string[]): string {
   return `needs ${ids.join(' and ')}, whose tool contracts that list's acceptance session pins; bind it there or once they exist`;
 }
-export const NO_LIVE_AGENT = 'acts as a Live AI agent, which needs ai.live-agent.create, which is not built (h.liveAgent gives the session once it is)';
-export const NO_IN_APP = "acts as the in-app assistant with a preview card, which needs ai.assistant.preview-card, which is not built; the harness's in-app assistant session (h.inAppAssistant) has no card to show";
 export const LIVE_AGENT_STAGE4 =
   "needs a Live AI agent made, run or replying through the ai list's tools (ai.live-agent.*), which are not built; h.liveAgent stands in only for an agent calling tools";
 export const NO_OPS_QUEUE = "reads our operations queue (unknown outcomes, failed sends, paused senders) from the operator console, and no tool reads that queue yet";

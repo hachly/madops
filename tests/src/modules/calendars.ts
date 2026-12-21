@@ -2,22 +2,20 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { brandAppHost } from '@mados/brands';
-import { NEUTRAL_DOMAIN } from './brands.ts';
-import { signInConfirmation } from '../seed.ts';
-import { createCalendarProviders } from '@mados/calendar-providers';
-import { CALENDAR_CALLBACK_PATH, OUTSIDE_NOTICE, calendarNetwork, createCalendars, outsideSeam, relayOutsideProvider, type OutsideMethod, type OutsideProvider } from '@mados/calendars';
+import { OUTSIDE_NOTICE, calendarNetwork, outsideSeam, relayOutsideProvider, type OutsideMethod, type OutsideProvider } from '@mados/calendars';
 import { relaySignIn, viaRelay } from '@mados/relay';
 import type { FakeProviders } from '../fakes.ts';
-import { createSignIn } from '@mados/networks';
-import { postgresFileStore } from '@mados/records';
-import { randomBytes, randomUUID } from 'node:crypto';
+import { randomUUID } from 'node:crypto';
 import type { ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 import { defineHarnessModule } from './define.ts';
+import { bridged, bridgeMethods } from '../rust-server.ts';
 
 const DAY = 86_400_000;
 
 const OUTSIDE_METHODS: readonly OutsideMethod[] = ['busy', 'push', 'remove', 'meeting', 'moveMeeting', 'endMeeting'];
+
+const BRIDGED_METHODS: readonly string[] = ['approvalUrl', 'connect', ...OUTSIDE_METHODS, 'release', 'spend'];
 
 const playedCodes = new WeakMap<object, Set<string>>();
 
@@ -81,38 +79,37 @@ function relayedOutside(fakes: FakeProviders): Record<string, OutsideProvider> {
 export default defineHarnessModule({
   name: 'calendars',
   after: ['records', 'contacts'],
-  compose({ pools, sideDb, fakes, onError, now, options }) {
-    const signIn = createSignIn({ key: randomBytes(32), hookBase: 'https://hooks.mados.test', now, purpose: 'calendar', path: CALENDAR_CALLBACK_PATH, confirmation: signInConfirmation(pools.migrator) });
-    const apis = fakes.calendarApis;
-    const adapters = createCalendarProviders({
-      system: pools.migrator,
-      db: sideDb,
-      network: apis.network,
-      hookBase: 'https://hooks.mados.test',
-      signIn,
-      key: randomBytes(32),
-      apps: apis.apps,
-      now,
-      noticeDelayMs: 50,
-      pollEveryMs: 300,
-      tickMs: 500,
-      onError: (error) => onError('calendar-providers (worker)', error),
-    });
-    apis.bindReceiver((request) => adapters.receive(request));
-    apis.bindReconcile(() => adapters.reconcile());
-    const ticking = adapters.start();
-    const calendars = createCalendars({
-      now,
-      files: postgresFileStore(pools.migrator),
-      migrator: pools.migrator,
-      providers: { ...(options.relay?.calendars ? relayedOutside(fakes) : fakes.calendarProviders()), ...adapters.providers },
-      signIn,
-      onError: (error) => onError('calendars.sync (worker)', error),
-      appHost: brandAppHost({ migrator: pools.migrator, neutralDomain: NEUTRAL_DOMAIN }),
-    });
+  compose({ pools, fakes, options, rust }) {
+    const providers = options.relay?.calendars ? relayedOutside(fakes) : fakes.calendarProviders();
+    const shapes: { name: string; kind: OutsideProvider['kind']; offers: string[] }[] = [];
+    for (const [name, fake] of Object.entries(providers as Record<string, OutsideProvider>)) {
+      const prefix = `fakes/calendar-providers/${name}`;
+      const methods = BRIDGED_METHODS.filter((method) => typeof Reflect.get(fake, method) === 'function');
+      bridgeMethods((route, handler) => rust.bridge(route, handler), prefix, fake, methods);
+      const offers = methods.filter((method) => method !== 'connect');
+      if (fake.onNotice) offers.push('onNotice');
+      const scope = fake.forSubAccount?.bind(fake);
+      if (scope) {
+        offers.push('forSubAccount');
+        for (const method of methods) {
+          rust.bridge(`${prefix}/forSubAccount/${method}`, bridged((id, ...args) => {
+            const provider = scope(String(id));
+            const run: unknown = Reflect.get(provider, method);
+            if (typeof run !== 'function') throw new Error(`${prefix} has no method ${method}`);
+            return Reflect.apply(run, provider, args) as unknown;
+          }));
+        }
+      }
+      shapes.push({ name, kind: fake.kind, offers });
+      fake.onNotice?.(async (notice) => {
+        await rust.server().hook('calendars', 'notice', { provider: name, ...notice });
+      });
+    }
+    rust.bridge('fakes/calendar-providers/outside', () => Promise.resolve(shapes));
     const outsideNotice = async (body: string): Promise<Response> => {
       const notice = JSON.parse(body) as { provider: string; account: string; eventId: string | null; revoked: boolean };
-      await calendars.sync.notice(notice.provider, { account: viaRelay(notice.account), eventId: notice.eventId, revoked: notice.revoked });
+      const given = { account: viaRelay(notice.account), eventId: notice.eventId, revoked: notice.revoked };
+      await rust.server().hook('calendars', 'relay-notice', { provider: notice.provider, ...given });
       return Response.json({ data: { taken: true } });
     };
 
@@ -154,19 +151,8 @@ export default defineHarnessModule({
     };
 
     return {
-      tools: calendars.tools,
-      undoTargets: calendars.undoTargets,
-      fileOwners: calendars.fileOwners,
-      close: () => {
-        ticking.stop();
-        adapters.stop();
-        calendars.sync.stop();
-      },
+      tools: moduleTools('calendars'),
       relayReceivers: { [OUTSIDE_NOTICE]: outsideNotice },
-      routes: [
-        { path: `${CALENDAR_CALLBACK_PATH}/:network`, fetch: (request) => signIn.callback(request) },
-        ...adapters.routes.map((route) => ({ path: route.path, method: route.method, fetch: (request: Request) => route.fetch(request) })),
-      ],
       exampleFills: {
         'calendars.connections.connect': async ({ input, call }) => approved(call, input['provider'], input['kind']),
       },

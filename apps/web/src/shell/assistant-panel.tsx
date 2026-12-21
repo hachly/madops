@@ -2,9 +2,14 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-export { AssistantPanel } from '../assistant/panel.tsx';
+import { createContext, Suspense, useContext, type ComponentProps } from 'react';
+import { lazyPart } from '../areas/lazy.ts';
 
-import { createContext, useContext } from 'react';
+const Panel = lazyPart(async () => (await import('../assistant/panel.tsx')).AssistantPanel);
+
+export function AssistantPanel(props: ComponentProps<typeof Panel>) {
+  return <Suspense fallback={null}><Panel {...props} /></Suspense>;
+}
 
 export interface AboutChip {
   kind: 'form' | 'survey' | 'quiz' | 'site' | 'workflow' | 'record';

@@ -6,7 +6,6 @@ import { Checkbox, Icon, Notice, Select, SelectContent, SelectItem, SelectTrigge
 import { Info } from 'lucide-react';
 import type { ToolCallError } from '../../../api/tools.ts';
 import { useApp } from '../../../app-context.tsx';
-import type { MessageKey } from '../../../i18n/translator.ts';
 import { MoneyInput } from '../../../shared/money-input.tsx';
 import type { AdRules } from '../common.tsx';
 import { Keywords } from './editor-keywords.tsx';
@@ -28,11 +27,6 @@ export function CampaignForm({ saved, patch, onPatch, rules, timeZone, error }: 
   const view = merged(saved, patch);
   const fixed = atNetwork(saved);
   const set = (change: CampaignPatch) => onPatch({ ...patch, ...change });
-  const helpOf = (objective: string): string | null => {
-    const key = `ads.editor.objectiveHelp.${objective}` as MessageKey;
-    const words = t(key);
-    return words === '' || words === key ? null : words;
-  };
   const objectives = rules.objectives.includes(view.objective) || view.objective === '' ? rules.objectives : [view.objective, ...rules.objectives];
   const levels = rules.budgetLevels;
   const budget = view.budget ?? null;
@@ -56,27 +50,21 @@ export function CampaignForm({ saved, patch, onPatch, rules, timeZone, error }: 
       <LevelNotices delivery={saved.delivery} reason={saved.deliveryReason} conflict={saved.conflict} />
       <RefusalNotice error={error} shown={['objective', 'budget', 'bidding', 'specialAdCategories']} />
       {fixed ? <FigureStrip kind="campaign" id={saved.id} currency={saved.currency} timeZone={timeZone} /> : null}
+      {fixed ? <FixedLine /> : null}
       <Section>
-        <Field id="ads-editor-objective" label={t('ads.editor.objective')} help={t('ads.editor.objectiveHint')} required error={error?.fieldMessage('objective') ?? null}>
+        <Field id="ads-editor-objective" label={t('ads.editor.objective')} required error={error?.fieldMessage('objective') ?? null}>
           <Select value={view.objective} onValueChange={(v) => set({ objective: v })} disabled={fixed}>
             <SelectTrigger id="ads-editor-objective" className="max-w-100" data-testid="ads-editor-objective">
               <span className="truncate">{view.objective ? word('ads.objective', view.objective) : t('ads.editor.pickObjective')}</span>
             </SelectTrigger>
             <SelectContent>
-              {objectives.map((o) => {
-                const help = helpOf(o);
-                return (
-                  <SelectItem key={o} value={o} className="h-auto py-1.5">
-                    <span className="flex flex-col">
-                      <span className="text-body-medium">{word('ads.objective', o)}</span>
-                      {help ? <span className="text-small text-text-muted">{help}</span> : null}
-                    </span>
-                  </SelectItem>
-                );
-              })}
+              {objectives.map((o) => (
+                <SelectItem key={o} value={o}>
+                  {word('ads.objective', o)}
+                </SelectItem>
+              ))}
             </SelectContent>
           </Select>
-          {fixed ? <FixedLine /> : null}
         </Field>
         {view.network === 'google-ads' ? (
           <Field id="ads-editor-bidding" label={t('ads.editor.bidding')} error={error?.fieldMessage('bidding') ?? null}>
@@ -135,29 +123,24 @@ export function CampaignForm({ saved, patch, onPatch, rules, timeZone, error }: 
                 ))
               )}
             </div>
-            {fixed ? <FixedLine /> : null}
           </Field>
         ) : null}
       </Section>
-      <Section title={t('ads.editor.budget')} help={levels.length > 1 ? t('ads.editor.budgetWhere') : undefined} testId="ads-editor-campaign-budget">
+      <Section title={t('ads.editor.budget')} testId="ads-editor-campaign-budget">
         {levels.length > 1 ? (
           <div role="radiogroup" aria-label={t('ads.editor.budget')} className="flex flex-col gap-3 sm:flex-row">
-            <ChoiceCard selected={view.budgetAt === 'campaign'} title={t('ads.editor.budgetAt.campaign')} description={t('ads.editor.budgetAt.campaignHint')} onSelect={() => placeBudget('campaign')} disabled={fixed} testId="ads-editor-budget-at-campaign" />
-            <ChoiceCard selected={view.budgetAt === 'ad-set'} title={t('ads.editor.budgetAt.adSet')} description={t('ads.editor.budgetAt.adSetHint')} onSelect={() => placeBudget('ad-set')} disabled={fixed} testId="ads-editor-budget-at-set" />
+            <ChoiceCard selected={view.budgetAt === 'campaign'} title={t('ads.editor.budgetAt.campaign')} onSelect={() => placeBudget('campaign')} disabled={fixed} testId="ads-editor-budget-at-campaign" />
+            <ChoiceCard selected={view.budgetAt === 'ad-set'} title={t('ads.editor.budgetAt.adSet')} onSelect={() => placeBudget('ad-set')} disabled={fixed} testId="ads-editor-budget-at-set" />
           </div>
         ) : null}
         {view.budgetAt === 'ad-set' ? (
           <label className="flex items-start gap-2">
             <Checkbox className="mt-0.5" checked={view.shareBudget} disabled={fixed} onCheckedChange={(c) => set({ shareBudget: c === true })} data-testid="ads-editor-share-budget" />
-            <span className="flex flex-col gap-0.5">
-              <span className="text-body-medium text-text">{t('ads.editor.share')}</span>
-              <span className="text-small text-text-muted">{t('ads.editor.shareHint')}</span>
-            </span>
+            <span className="text-body-medium text-text">{t('ads.editor.share')}</span>
           </label>
         ) : null}
-        {fixed && levels.length > 1 ? <FixedLine /> : null}
         {view.budgetAt === 'campaign' ? (
-          <Field id="ads-editor-campaign-amount" label={t('ads.editor.campaignBudget')} help={t('ads.editor.campaignBudgetHint')} error={error?.fieldMessage('budget') ?? null}>
+          <Field id="ads-editor-campaign-amount" label={t('ads.editor.campaignBudget')} error={error?.fieldMessage('budget') ?? null}>
             <div className="flex max-w-120 flex-col gap-2 rounded-md border border-border bg-surface-subtle p-3">
               <Segmented
                 value={budget?.kind ?? 'daily'}
@@ -174,14 +157,16 @@ export function CampaignForm({ saved, patch, onPatch, rules, timeZone, error }: 
             </div>
           </Field>
         ) : null}
-        <div className="flex items-start gap-2 rounded-md bg-surface-subtle p-3 text-body text-text-secondary" data-testid="ads-editor-budget-note">
-          <Icon icon={Info} size="sm" className="mt-0.5 shrink-0 text-text-muted" />
-          <span>{t('ads.editor.budgetNote')}</span>
-        </div>
+        {levels.length > 1 && !fixed ? (
+          <div className="flex items-start gap-2 rounded-md bg-surface-subtle p-3 text-body text-text-secondary" data-testid="ads-editor-budget-note">
+            <Icon icon={Info} size="sm" className="mt-0.5 shrink-0 text-text-muted" />
+            <span>{t('ads.editor.budgetNote')}</span>
+          </div>
+        ) : null}
         {view.budgetAt === 'ad-set' && levels.length === 1 ? <Notice tone="info" title={t('ads.editor.budgetOnSets')} /> : null}
       </Section>
       <Section>
-        <Field id="ads-editor-campaign-notes" label={t('ads.editor.notes')} help={t('ads.editor.notesHint')}>
+        <Field id="ads-editor-campaign-notes" label={t('ads.editor.notes')}>
           <Textarea id="ads-editor-campaign-notes" rows={3} value={view.notes} onChange={(e) => set({ notes: e.target.value })} data-testid="ads-editor-campaign-notes" />
         </Field>
       </Section>

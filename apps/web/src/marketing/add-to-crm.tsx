@@ -84,7 +84,7 @@ export function AddToCrmDialog({ open, prospects, onClose, onDone }: AddToCrmPro
 
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : close(added))}>
-      <DialogContent title={t('marketing.prospects.crm.title', { count: format.number(prospects.length) })} description={t('marketing.prospects.crm.description')} closeLabel={t('shell.close')} data-testid="add-to-crm-dialog">
+      <DialogContent title={t('marketing.prospects.crm.title', { count: format.number(prospects.length) })} closeLabel={t('shell.close')} data-testid="add-to-crm-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {

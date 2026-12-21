@@ -192,7 +192,6 @@ export function PostBody({ draft, onChange }: { draft: BodyDraft; onChange: (dra
 
   return (
     <div className="flex flex-col gap-1" data-testid="post-body">
-      {blocks.length === 0 ? <p className="py-6 text-body text-text-muted">{t('sites.postBody.empty')}</p> : null}
       <ol className="flex flex-col gap-1">
         {blocks.map((block, i) => (
           <li key={block.key} className="group relative flex items-start gap-1 rounded-md" data-testid="post-block" data-block-type={block.node.type}>
@@ -361,7 +360,6 @@ function KeptBlock({ node }: { node: SiteNode }) {
   return (
     <div className="flex items-center gap-2 rounded-md border border-dashed border-border-strong px-3 py-2 text-small text-text-muted" data-testid="post-block-kept">
       <span className="text-body-medium text-text">{name}</span>
-      <span>{t('sites.postBody.keptNote')}</span>
     </div>
   );
 }

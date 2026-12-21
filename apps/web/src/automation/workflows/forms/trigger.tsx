@@ -67,8 +67,8 @@ function RunsOnce({ trigger, definition, publishedAt }: { trigger: Trigger; defi
       when = instantAt(date, at, zone);
     }
   }
-  const day = new Intl.DateTimeFormat(prefs.locale, { weekday: 'long', day: 'numeric', month: 'long', timeZone: zone }).format(when);
-  const time = clockWords(prefs.locale, prefs.hourCycle, format.list).time(at);
+  const day = new Intl.DateTimeFormat(prefs.dateLocale, { weekday: 'long', day: 'numeric', month: 'long', timeZone: zone }).format(when);
+  const time = clockWords(prefs.dateLocale, prefs.hourCycle, format.list).time(at);
   const city = (zone.split('/').at(-1) ?? zone).replace(/_/g, ' ');
   const key = when <= now ? 'automation.schedule.onceRan' : publishedAt === null ? 'automation.schedule.onceDraft' : 'automation.schedule.onceLive';
   return (
@@ -188,7 +188,6 @@ function TriggerFilters({ trigger, definition, onChange, readOnly }: { trigger: 
                   {t('automation.trigger.addProperty')}
                 </Button>
               </div>
-              <p className="text-caption text-text-muted">{t('automation.trigger.propertyHint')}</p>
             </form>
           ) : null}
         </>
@@ -241,7 +240,7 @@ export function TriggerPanel({ trigger, kinds, onChange, onLeave, onDelete, onCl
     );
   }
   return (
-    <PanelFrame title={name} description={spec?.description ?? t('automation.trigger.about')} icon={triggerIcon(trigger)} onClose={onClose} testId="trigger-panel">
+    <PanelFrame title={name} icon={triggerIcon(trigger)} onClose={onClose} testId="trigger-panel">
       {confirm.dialog}
       <div className="flex flex-col gap-3" onBlur={onLeave}>
         {refusal ? <RefusalNotice refusal={refusal} finish="automation.trigger.finish" words={words} /> : null}

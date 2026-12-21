@@ -8,12 +8,11 @@ import { useId, useState } from 'react';
 import { useApp } from '../app-context.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
 import type { RecordRow } from '../records/types.ts';
-import { IfMay } from '../shared/may.tsx';
 
 const ACTIONS = ['add', 'subtract', 'set'] as const;
 type Action = (typeof ACTIONS)[number];
 
-export function EngagementScore({ row, onChanged }: { row: RecordRow; onChanged: () => void }) {
+export function EngagementScore({ row, canModify, onChanged }: { row: RecordRow; canModify: boolean; onChanged: () => void }) {
   const { t, format } = useApp();
   const change = useChange();
   const ids = useId();
@@ -63,7 +62,7 @@ export function EngagementScore({ row, onChanged }: { row: RecordRow; onChanged:
           <span className="text-heading text-text">{t('crm.engagementScore.title')}</span>
           <span className="text-title-md tabular-nums text-text">{format.number(score)}</span>
         </div>
-        <IfMay tool="contacts.engagement-score.modify">
+        {canModify ? (
           <div className="flex flex-col gap-2">
             <div className="flex gap-2">
               <Select value={action} disabled={busy} onValueChange={(value) => setAction(value as Action)}>
@@ -95,8 +94,7 @@ export function EngagementScore({ row, onChanged }: { row: RecordRow; onChanged:
               {t('crm.engagementScore.apply')}
             </Button>
           </div>
-        </IfMay>
-        <p className="text-small text-text-muted">{t('crm.engagementScore.hint')}</p>
+        ) : null}
       </PopoverContent>
     </Popover>
   );

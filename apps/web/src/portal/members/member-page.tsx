@@ -37,7 +37,6 @@ function MemberPage({ subAccountId, contactId }: { subAccountId: string; contact
       </div>
       <PageHeader
         title={m?.name ?? t('portal.member')}
-        description={m ? t(`portal.member.status.${m.status}` as MessageKey) : undefined}
         actions={
           m ? (
             <>
@@ -128,7 +127,6 @@ function HeldCard({ contactId }: { contactId: string }) {
         </Button>
       }
     >
-      {held.data && held.data.entitlements.length === 0 ? <p className="p-3 text-body text-text-muted">{t('portal.member.noOffers')}</p> : null}
       <ul className="flex flex-col">
         {(held.data?.entitlements ?? []).map((e) => (
           <li key={e.id} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0" data-testid="entitlement-row">
@@ -154,7 +152,7 @@ function HeldCard({ contactId }: { contactId: string }) {
         ))}
       </ul>
       <Dialog open={granting} onOpenChange={setGranting}>
-        <DialogContent title={t('portal.offer.grant')} description={t('portal.offer.grantHint')} closeLabel={t('shell.close')} data-testid="member-grant-dialog">
+        <DialogContent title={t('portal.offer.grant')} closeLabel={t('shell.close')} data-testid="member-grant-dialog">
           {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
           <Select value={offerId} onValueChange={setOfferId}>
             <SelectTrigger className="w-full" aria-label={t('portal.part.offers')} data-testid="member-grant-offer">
@@ -252,7 +250,6 @@ function FilesCard({ contactId }: { contactId: string }) {
   const files = useToolQuery('memberships.portal.files.list', { contactId });
   return (
     <Card title={t('portal.member.files')} data-testid="member-files">
-      {files.data && files.data.shares.length === 0 ? <p className="p-3 text-body text-text-muted">{t('portal.member.noFiles')}</p> : null}
       <ul className="flex flex-col">
         {(files.data?.shares ?? []).map((s) => (
           <li key={s.id} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0">

@@ -65,7 +65,7 @@ it('leaves an open privacy request available during a Contact edit, then emails 
   } finally { await h.close(); }
 }, 120_000);
 
-it('a replayed portal decline tells the current Contact once with their corrected greeting and address', async () => {
+it('a replayed portal decline tells the current Contact once at their corrected address', async () => {
   const h = await boot({ template: await acceptanceTemplate(), engine: true });
   try {
     const engine = h.engine!;
@@ -100,8 +100,8 @@ it('a replayed portal decline tells the current Contact once with their correcte
     }
     await engine.settle();
     const notices = h.fakes.email.sent.filter(mail => mail.text?.includes(reason));
-    expect(notices.map(mail => ({ to: mail.to, greeting: mail.text?.includes('Hi Jordan,') })))
-      .toEqual([{ to: [newEmail], greeting: true }]);
+    expect(notices.map(mail => ({ to: mail.to })))
+      .toEqual([{ to: [newEmail] }]);
     expect(notices[0]?.text?.split(reason)).toHaveLength(2);
   } finally { await h.close(); }
 }, 120_000);

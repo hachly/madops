@@ -41,7 +41,7 @@ interface El {
   getBoundingClientRect(): Rect;
 }
 interface Win {
-  document: { activeElement: El | null; documentElement: { classList: { contains(name: string): boolean }; lang: string }; querySelectorAll(selector: string): Iterable<El> };
+  document: { activeElement: El | null; documentElement: { classList: { contains(name: string): boolean } }; querySelectorAll(selector: string): Iterable<El> };
   getComputedStyle(el: El): { backgroundColor: string; backdropFilter: string; overflowY: string };
 }
 
@@ -232,7 +232,7 @@ function dateIn(at: number): string {
 }
 
 async function dayWords(page: BrowserPage, at: number): Promise<string> {
-  return page.evaluate(([when, zone]) => new Intl.DateTimeFormat((globalThis as unknown as Win).document.documentElement.lang || 'en', { weekday: 'long', day: 'numeric', month: 'long', timeZone: zone as string }).format(when as number), [at, ZONE] as const);
+  return page.evaluate(([when, zone]) => new Intl.DateTimeFormat('en-GB', { weekday: 'long', day: 'numeric', month: 'long', timeZone: zone as string }).format(when as number), [at, ZONE] as const);
 }
 
 async function scheduled(h: Harness, expect: Expect, name: string, triggers: Record<string, unknown>[]): Promise<Workflow> {
@@ -723,7 +723,7 @@ const checks: AttackChecks = {
     }
   },
 
-  'the run sheet sits on the denser glass with no colour boost, solid when less transparency is asked for': async (ctx) => {
+  'the run sheet is opaque without a backdrop filter, including with reduced transparency': async (ctx) => {
     const { h, expect } = ctx;
     const theme = themeOf(ctx);
     const { workflow } = await ranThroughNone(h, expect, 'Insurance branch');
@@ -732,20 +732,20 @@ const checks: AttackChecks = {
       page = await editor(h, theme, workflow.id);
       const sheet = await runSheet(page);
       const ground = await groundOf(sheet);
-      const least = theme === 'dark' ? 0.965 : 0.955;
-      expect.ok(ground.alpha >= least, `the sheet's ground is at least ${least} opaque, so the blue button behind it is only a tint: ${ground.colour}`);
-      expect.ok(!/saturate/.test(ground.filter) && /blur/.test(ground.filter), `the sheet blurs what is behind it with no colour boost: ${ground.filter}`);
+      expect.equal(ground.alpha, 1, `the run sheet is opaque (${ground.colour})`);
+      expect.equal(ground.filter, 'none', 'the run sheet has no backdrop filter');
       const cdp = await page.context().newCDPSession(page);
       await cdp.send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-transparency', value: 'reduce' }] });
       await pause(300);
       const solid = await groundOf(sheet);
-      expect.ok(solid.alpha === 1 && !/blur/.test(solid.filter), `with less transparency asked for the sheet is solid: ${solid.colour} ${solid.filter}`);
+      expect.equal(solid.alpha, 1, `the run sheet stays opaque with reduced transparency (${solid.colour})`);
+      expect.equal(solid.filter, 'none', 'the run sheet has no backdrop filter with reduced transparency');
     } finally {
       await closing(page);
     }
   },
 
-  'the versions sheet sits on the denser glass too': async (ctx) => {
+  'the versions sheet is opaque without a backdrop filter': async (ctx) => {
     const { h, expect } = ctx;
     const theme = themeOf(ctx);
     const { workflow } = await published(h, expect, 'Versions', branchy(`design versions ${key('t')}`));
@@ -757,8 +757,8 @@ const checks: AttackChecks = {
       await sheet.waitFor({ state: 'visible', timeout: WAIT });
       await pause(400);
       const ground = await groundOf(sheet);
-      const least = theme === 'dark' ? 0.965 : 0.955;
-      expect.ok(ground.alpha >= least && !/saturate/.test(ground.filter), `the versions sheet is on the denser glass with no colour boost: ${ground.colour} ${ground.filter}`);
+      expect.equal(ground.alpha, 1, `the versions sheet is opaque (${ground.colour})`);
+      expect.equal(ground.filter, 'none', 'the versions sheet has no backdrop filter');
     } finally {
       await closing(page);
     }
@@ -773,7 +773,7 @@ const checks: AttackChecks = {
       const card = (await page.getByTestId('trigger-trigger-1').innerText()).replace(/\s+/g, ' ').trim();
       const sheet = await runSheet(page);
       const log = (await sheet.getByTestId('enrollment-log').innerText()).replace(/\s+/g, ' ');
-      expect.ok(log.includes(`Started by the trigger Tag added: ${tag}.`), `the trigger's line reads "Started by the trigger Tag added: ${tag}." as the card says (card: ${words(card)}): ${words(log)}`);
+      expect.ok(log.includes(`Started by the trigger Tag added: ${tag}`), `the trigger's line reads "Started by the trigger Tag added: ${tag}" as the card says (card: ${words(card)}): ${words(log)}`);
       expect.ok(!/A tag is added to a Contact/.test(log), "the line never gives the kind's description");
     } finally {
       await closing(page);

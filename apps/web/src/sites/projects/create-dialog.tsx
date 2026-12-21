@@ -16,7 +16,7 @@ import { CreateFooter, CreateWays, type CreateWay } from '../../shared/create-di
 import { newRepeat, RepeatEditor, type Repeat } from '../../shared/repeat-editor.tsx';
 import { useBusinessZone } from '../../shared/business-zone.ts';
 import { PROJECT_READS, TYPE_ICONS, typeKey } from '../common.tsx';
-import { isStudioType } from '../search.ts';
+
 import { FORM_TYPES, opensInEditor, PROJECT_TYPES, type Project, type ProjectType } from '../types.ts';
 import { TemplateField } from '../../shared/templates/template-picker.tsx';
 
@@ -70,7 +70,7 @@ function sessionOf(first: FirstSession): Session | null {
   return first.repeat.rule.trim() === '' ? null : { ...how, startsAt: null, recurrence: { rule: first.repeat.rule, timeZone: first.repeat.timeZone, startsAt: first.repeat.startsAt ?? '18:00' } };
 }
 
-export function CreateProjectDialog({ open, startWithWebinarAi, initialType, subAccountId, onClose }: { open: boolean; startWithWebinarAi: boolean; initialType: ProjectType | null; subAccountId: string; onClose: () => void }) {
+export function CreateProjectDialog({ onBrief, open, startWithWebinarAi, initialType, subAccountId, onClose }: { onBrief: () => void; open: boolean; startWithWebinarAi: boolean; initialType: ProjectType | null; subAccountId: string; onClose: () => void }) {
   const { t } = useApp();
   const api = useApi();
   const navigate = useNavigate();
@@ -123,8 +123,7 @@ export function CreateProjectDialog({ open, startWithWebinarAi, initialType, sub
 
   const next = () => {
     if (way === 'ai' && !webinar) {
-      onClose();
-      void navigate({ to: '/s/$subAccountId/sites/studio', params: { subAccountId }, search: initialType !== null && isStudioType(initialType) ? { type: initialType } : {} });
+      onBrief();
       return;
     }
     if (way !== null) setStep('details');
@@ -154,19 +153,17 @@ export function CreateProjectDialog({ open, startWithWebinarAi, initialType, sub
   const fieldError = (path: string) => error?.fieldMessage(path) ?? null;
   const sessionError = fieldError('sessions') ?? fieldError('sessions.0') ?? fieldError('sessions.0.startsAt') ?? fieldError('sessions.0.recurrence') ?? fieldError('sessions.0.recordingVideoId');
   const general = error && !fieldError('name') && !fieldError('start') && !fieldError('start.id') && !fieldError('type') && !sessionError ? error : null;
-  const typeOptions: ChoiceCardOption[] = PROJECT_TYPES.map((option) => ({ value: option, icon: TYPE_ICONS[option], title: t(typeKey(option)), description: t(`sites.create.what.${option}` as MessageKey) }));
+  const typeOptions: ChoiceCardOption[] = PROJECT_TYPES.map((option) => ({ value: option, icon: TYPE_ICONS[option], title: t(typeKey(option)) }));
   const chosenType = typeOptions.find((option) => option.value === type);
   const title = initialType === null && step === 'way' ? t('sites.create.title') : t(`sites.create.new.${step === 'way' ? (initialType ?? type) : type}` as MessageKey);
   const kindOfWay = initialType ?? 'website';
-  const manualWhat = t(kindOfWay === 'webinar' ? 'sites.create.manual.webinar' : FORM_TYPES.includes(kindOfWay) ? 'sites.create.manual.forms' : 'sites.create.manual.pages');
-  const aiWhat = t(kindOfWay === 'webinar' ? 'sites.create.ai.webinar' : 'sites.create.ai.studio');
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={title} description={t('sites.create.description')} closeLabel={t('shell.close')} className="sm:max-w-200" data-testid="create-project-dialog">
+      <DialogContent title={title} closeLabel={t('shell.close')} className="sm:max-w-200" data-testid="create-project-dialog">
         {step === 'way' ? (
           <div className="flex flex-col gap-4">
-            <CreateWays value={way} onValueChange={setWay} manual={manualWhat} ai={aiWhat} subAccountId={subAccountId} />
+            <CreateWays value={way} onValueChange={setWay} subAccountId={subAccountId} />
             <CreateFooter onCancel={onClose} action={way === 'ai' && kindOfWay !== 'webinar' ? t('sites.create.toStudio') : t('create.next')} disabled={way === null} onAction={next} testId="create-project-next" />
           </div>
         ) : (
@@ -220,7 +217,6 @@ export function CreateProjectDialog({ open, startWithWebinarAi, initialType, sub
             {pages && start === 'import' ? (
               <FieldRow label={t('sites.create.importUrl')} htmlFor="create-project-url" error={fieldError('start.url')}>
                 <Input id="create-project-url" type="url" inputMode="url" value={url} onChange={(e) => setUrl(e.target.value)} placeholder={t('sites.create.importPlaceholder')} />
-                <p className="pt-1 text-small text-text-muted">{t('sites.create.importNote')}</p>
               </FieldRow>
             ) : null}
             {startKind === 'share' ? (
@@ -242,11 +238,8 @@ function ChosenType({ option, change, onChange }: { option: ChoiceCardOption; ch
       <span className="inline-flex size-7 shrink-0 items-center justify-center rounded-md bg-chip text-text-secondary">
         <Icon icon={option.icon} size="sm" />
       </span>
-      <span className="flex min-w-0 flex-1 flex-col">
-        <span id="create-type-chosen-name" className="truncate text-body-medium text-text">
-          {option.title}
-        </span>
-        <span className="truncate text-small text-text-secondary">{option.description}</span>
+      <span id="create-type-chosen-name" className="min-w-0 flex-1 truncate text-body-medium text-text">
+        {option.title}
       </span>
       <Button type="button" size="sm" variant="ghost" onClick={onChange} aria-describedby="create-type-chosen-name" data-testid="create-type-change">
         {change}
@@ -312,7 +305,6 @@ function WebinarSession({ value, onChange, videos, loadingVideos, error }: { val
       ) : (
         <RepeatEditor fromToday idPrefix="create-webinar-repeat" value={value.repeat} fallback={value.repeat} onChange={(repeat) => (repeat ? set({ repeat }) : undefined)} />
       )}
-      <p className="text-small text-text-muted">{t('sites.create.session.later')}</p>
     </fieldset>
   );
 }

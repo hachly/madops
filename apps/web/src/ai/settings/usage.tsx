@@ -30,7 +30,7 @@ export function AiUsageSection() {
   for (const line of usage.data?.lines ?? []) if (line.cost) totals.set(line.cost.currency, addMicros(totals.get(line.cost.currency) ?? 0, line.cost.amountMicros));
   return (
     <SettingsSection data-testid="settings-ai-usage">
-      <SectionHeader title={t('settings.section.ai-usage')} description={t('settings.section.ai-usage.description')} />
+      <SectionHeader title={t('settings.section.ai-usage')} />
       <SettingsList
         toolbar={
       <div className="flex w-full flex-wrap items-end gap-3">

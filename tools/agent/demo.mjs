@@ -11,7 +11,6 @@ import { readWorktreeEnv } from './verify/state.mjs';
 
 const root = repoRoot(process.cwd());
 const pgPort = Number(process.env['MADOS_PG_PORT'] ?? '55432');
-const meiliPort = Number(process.env['MADOS_MEILI_PORT'] ?? '57700');
 
 /**
  * @param {string} message
@@ -34,12 +33,12 @@ function answers(port) {
   });
 }
 
-if (!(await answers(pgPort)) || !(await answers(meiliPort))) {
-  console.log('Starting the shared Postgres and Meilisearch...');
+if (!(await answers(pgPort))) {
+  console.log('Starting the shared Postgres...');
   try {
-    execFileSync('docker', ['compose', 'up', '--detach', '--wait', '--no-recreate', 'postgres', 'meilisearch'], { cwd: root, stdio: 'inherit' });
+    execFileSync('docker', ['compose', 'up', '--detach', '--wait', '--no-recreate', 'postgres'], { cwd: root, stdio: 'inherit' });
   } catch {
-    envError('the shared Postgres or Meilisearch did not start. Is Docker running? Then run pnpm db:up');
+    envError('the shared Postgres did not start. Is Docker running? Then run pnpm db:up');
   }
 }
 
@@ -53,7 +52,7 @@ if (!readWorktreeEnv(root)?.['PORT_WEB']) {
 }
 
 console.log('Starting the API, the fake providers and the web app, and loading the demo data (a few minutes).');
-const up = spawn(process.execPath, [path.join(root, 'tools/agent/verify/up.mjs'), '--demo'], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
+const up = spawn(process.execPath, [path.join(root, 'tools/agent/verify/up.mjs'), '--demo', ...(process.argv.includes('--built') ? ['--built'] : [])], { cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
 process.on('SIGINT', () => up.kill('SIGINT'));
 process.on('SIGTERM', () => up.kill('SIGTERM'));
 

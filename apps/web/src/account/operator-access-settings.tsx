@@ -52,7 +52,6 @@ export function OperatorAccessSection() {
     <SettingsSection width="form" data-testid="settings-operator-access">
       <SectionHeader
         title={t('settings.section.operator-access')}
-        description={t('operatorAccess.description')}
         actions={
           <Select value={status} onValueChange={(v) => setStatus(v as Status | 'all')}>
             <SelectTrigger className="w-44" aria-label={t('operatorAccess.filter')} data-testid="operator-status">
@@ -73,7 +72,7 @@ export function OperatorAccessSection() {
         {(data) =>
           data.requests.length === 0 ? (
             <SettingsCard>
-              <EmptyState icon={LifeBuoy} title={t('operatorAccess.empty')} description={t('operatorAccess.emptyDescription')} />
+              <EmptyState icon={LifeBuoy} title={t('operatorAccess.empty')} />
             </SettingsCard>
           ) : (
             <ul className="flex flex-col gap-6" data-testid="operator-requests">

@@ -47,6 +47,12 @@ const USUAL = 'usual';
 const delayKey = (d: Delay) => `${String(d.value)}-${d.unit}`;
 const repeatKey = (r: Repeat) => `${String(r.every)}-${r.unit}`;
 
+const CHANNEL_WORDS = {
+  sms: { title: 'reputation.channelSettings.sms.title', toggle: 'reputation.channelSettings.sms.toggle', notReady: 'reputation.channelSettings.sms.notReady', setUp: 'reputation.channelSettings.sms.setUp', sender: 'reputation.sender.sms' },
+  email: { title: 'reputation.channelSettings.email.title', toggle: 'reputation.channelSettings.email.toggle', notReady: 'reputation.channelSettings.email.notReady', setUp: 'reputation.channelSettings.email.setUp', sender: 'reputation.sender.email' },
+  whatsapp: { title: 'reputation.channelSettings.whatsapp.title', toggle: 'reputation.channelSettings.whatsapp.toggle', notReady: 'reputation.channelSettings.whatsapp.notReady', setUp: 'reputation.channelSettings.whatsapp.setUp', sender: 'reputation.sender.whatsapp' },
+} as const satisfies Record<Channel, Record<'title' | 'toggle' | 'notReady' | 'setUp' | 'sender', MessageKey>>;
+
 export function useChannelReachable(channel: Channel): boolean | undefined {
   const channels = useToolQuery('channels.list', {});
   if (channel === 'email') return true;
@@ -77,12 +83,11 @@ function ChannelSection({ channel, icon, setUpSection }: { channel: Channel; ico
   return (
     <div className="flex flex-col gap-6" data-testid={`reputation-${channel}-requests`}>
       <SectionTitle
-        title={t(`reputation.channelSettings.${channel}.title` as MessageKey)}
-        description={t(`reputation.channelSettings.${channel}.description` as MessageKey)}
+        title={t(CHANNEL_WORDS[channel].title)}
         actions={
           mine && reachable ? (
             <label className="flex items-center gap-2 text-body-medium text-text">
-              <Switch checked={mine.enabled} onCheckedChange={(on) => void save({ enabled: on }, on ? t('reputation.channelSettings.on') : t('reputation.channelSettings.off'))} aria-label={t(`reputation.channelSettings.${channel}.toggle` as MessageKey)} data-testid={`${channel}-requests-switch`} />
+              <Switch checked={mine.enabled} onCheckedChange={(on) => void save({ enabled: on }, on ? t('reputation.channelSettings.on') : t('reputation.channelSettings.off'))} aria-label={t(CHANNEL_WORDS[channel].toggle)} data-testid={`${channel}-requests-switch`} />
             </label>
           ) : null
         }
@@ -108,15 +113,12 @@ function SetUpPanel({ channel, icon, section }: { channel: Channel; icon: Lucide
   const whatsapp = channel === 'whatsapp';
   return (
     <div className={cn('flex flex-col items-start gap-3 rounded-lg border p-6', whatsapp ? 'border-success bg-success-soft' : 'border-transparent bg-accent-soft')} data-testid={`${channel}-requests-state`}>
-      <div className="flex flex-col gap-1">
-        <p className={cn('text-body-medium', whatsapp ? 'text-success' : 'text-text')}>{t(`reputation.channelSettings.${channel}.notReady` as MessageKey)}</p>
-        <p className="text-body text-text-secondary">{t(`reputation.channelSettings.${channel}.notReadyLine` as MessageKey)}</p>
-      </div>
+      <p className={cn('text-body-medium', whatsapp ? 'text-success' : 'text-text')}>{t(CHANNEL_WORDS[channel].notReady)}</p>
       {subAccountId ? (
         <Button asChild>
           <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section }} data-testid={`${channel}-requests-setup`}>
             <Icon icon={icon} size="sm" />
-            {t(`reputation.channelSettings.${channel}.setUp` as MessageKey)}
+            {t(CHANNEL_WORDS[channel].setUp)}
           </Link>
         </Button>
       ) : null}
@@ -225,7 +227,7 @@ function SenderField({ channel, value, onChange }: { channel: Channel; value: st
   const shown = value === null || options.some((o) => o.id === value) ? options : [...options, { id: value, label: value }];
   return (
     <div className="flex flex-col gap-1.5">
-      <Label htmlFor={`${channel}-sender`}>{t(`reputation.sender.${channel}` as MessageKey)}</Label>
+      <Label htmlFor={`${channel}-sender`}>{t(CHANNEL_WORDS[channel].sender)}</Label>
       <Select value={value ?? USUAL} onValueChange={(v) => onChange(v === USUAL ? null : v)}>
         <SelectTrigger id={`${channel}-sender`} data-testid={`${channel}-sender`}>
           <SelectValue />
@@ -239,7 +241,6 @@ function SenderField({ channel, value, onChange }: { channel: Channel; value: st
           ))}
         </SelectContent>
       </Select>
-      <p className="text-caption text-text-muted">{t(`reputation.sender.${channel}Hint` as MessageKey)}</p>
     </div>
   );
 }
@@ -256,7 +257,6 @@ function Templates({ channel, settings, onSave }: { channel: Channel; settings: 
     <section className={cn('flex flex-col gap-3', !settings.enabled && 'opacity-60')} data-testid={`${channel}-templates`}>
       <SectionTitle
         title={t('reputation.templates.title')}
-        description={t('reputation.templates.description')}
         actions={
           <Button variant="primary" disabled={!settings.enabled} onClick={() => setEditing('new')} data-testid={`${channel}-template-new`}>
             <Icon icon={Plus} size="sm" />
@@ -347,7 +347,7 @@ function TemplateDialog({ channel, template, onClose, onSave }: { channel: Chann
   const ready = name.trim() !== '' && body.trim() !== '';
   return (
     <Dialog open={template !== null} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={template === 'new' ? t('reputation.templates.new') : t('reputation.templates.edit')} description={t('reputation.templates.dialogDescription')} closeLabel={t('shell.close')} data-testid="template-dialog">
+      <DialogContent title={template === 'new' ? t('reputation.templates.new') : t('reputation.templates.edit')} closeLabel={t('shell.close')} data-testid="template-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {

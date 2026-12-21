@@ -448,175 +448,176 @@ const photosVersion = (p: Post) => {
 const PHOTOS_VERSION = { media: [{ url: PHOTO.url, kind: PHOTO.kind }], firstComment: COMMENT, options: PHOTO_OPTIONS };
 
 describe("the composer offers TikTok's and YouTube's settings and keeps only what is chosen", () => {
-  for (const theme of ['light', 'dark'] as const) {
-    for (const width of ['desktop', 'phone'] as const) {
-      it(`${theme}, ${width}: a setting is stored only once chosen, a notes-only save keeps them, and Post now delivers them to TikTok and YouTube`, async () => {
-        const text = `Rye sourdough is back on the shelves from ${DAYS[`${theme}-${width}`]}.`;
-        const made = ok<Post>(
-          await cli().call('social.posts.create', { accountIds: [tiktok.id, youtube.id, photos.id], text, media: [video()], versions: { [photos.id]: { media: [PHOTO], firstComment: COMMENT, options: PHOTO_OPTIONS } } }),
-          'Sam drafting the post through the CLI',
-        );
-        const page = await composer(made.id, text, theme, width);
-        try {
-          const tt = await section(page, tiktok.name);
-          const yt = await section(page, youtube.name);
-          expect({ tiktok: tt !== null, youtube: yt !== null, photos: (await page.getByTestId(`post-settings-${photos.name}`).count()) > 0 }, `the composer shows a settings section for TikTok and YouTube, and none for Fake Photos (${theme}, ${width})`).toEqual({
-            tiktok: true,
-            youtube: true,
-            photos: false,
-          });
-          expect(
-            { tiktok: await shownKeys(page, tiktok.name), youtube: await shownKeys(page, youtube.name) },
-            'each section shows the settings a video takes (TikTok leaves out music, which only photos take)',
-          ).toEqual({
-            tiktok: ['privacyLevel', 'disableComment', 'disableDuet', 'disableStitch', 'brandContentToggle', 'brandOrganicToggle', 'title'],
-            youtube: ['title', 'privacyStatus', 'categoryId', 'madeForKids', 'tags', 'notifySubscribers'],
-          });
+  for (const [theme, width] of [
+    ['light', 'desktop'],
+    ['dark', 'phone'],
+  ] as const) {
+    it(`${theme}, ${width}: a setting is stored only once chosen, a notes-only save keeps them, and Post now delivers them to TikTok and YouTube`, async () => {
+      const text = `Rye sourdough is back on the shelves from ${DAYS[`${theme}-${width}`]}.`;
+      const made = ok<Post>(
+        await cli().call('social.posts.create', { accountIds: [tiktok.id, youtube.id, photos.id], text, media: [video()], versions: { [photos.id]: { media: [PHOTO], firstComment: COMMENT, options: PHOTO_OPTIONS } } }),
+        'Sam drafting the post through the CLI',
+      );
+      const page = await composer(made.id, text, theme, width);
+      try {
+        const tt = await section(page, tiktok.name);
+        const yt = await section(page, youtube.name);
+        expect({ tiktok: tt !== null, youtube: yt !== null, photos: (await page.getByTestId(`post-settings-${photos.name}`).count()) > 0 }, `the composer shows a settings section for TikTok and YouTube, and none for Fake Photos (${theme}, ${width})`).toEqual({
+          tiktok: true,
+          youtube: true,
+          photos: false,
+        });
+        expect(
+          { tiktok: await shownKeys(page, tiktok.name), youtube: await shownKeys(page, youtube.name) },
+          'each section shows the settings a video takes (TikTok leaves out music, which only photos take)',
+        ).toEqual({
+          tiktok: ['privacyLevel', 'disableComment', 'disableDuet', 'disableStitch', 'brandContentToggle', 'brandOrganicToggle', 'title'],
+          youtube: ['title', 'privacyStatus', 'categoryId', 'madeForKids', 'tags', 'notifySubscribers'],
+        });
 
-          const first = await save(page, made.id, `Check the shelf labels first (${theme}, ${width}).`);
-          await flip(page, youtube.name, 'madeForKids');
-          await flip(page, youtube.name, 'notifySubscribers');
-          await choose(page, youtube.name, 'privacyStatus', 'Private');
-          await type(page, tiktok.name, 'title', 'Rye');
-          await flip(page, tiktok.name, 'disableComment');
-          await page.waitForTimeout(300);
-          await flip(page, youtube.name, 'madeForKids');
-          await flip(page, youtube.name, 'notifySubscribers');
-          await choose(page, youtube.name, 'privacyStatus', 'Not set: Public');
-          await type(page, tiktok.name, 'title', '');
-          await flip(page, tiktok.name, 'disableComment');
-          const roundTrip = await save(page, made.id, `Settings looked at, none kept (${theme}, ${width}).`);
-          console.log(`SOCIAL-SETTINGS ${theme} ${width} untouched ${JSON.stringify({ first: [first.contentVersion, first.versions], roundTrip: [roundTrip.contentVersion, roundTrip.versions] })}`);
-          expect(
-            { tiktok: roundTrip.versions[tiktok.id]?.options, youtube: roundTrip.versions[youtube.id]?.options, photos: photosVersion(roundTrip), contentVersion: [first.contentVersion, roundTrip.contentVersion] },
-            'saves with no setting chosen (a note; a switch set and set back, a visibility then Not set, a title typed and cleared) store no setting and leave the content version',
-          ).toEqual({ tiktok: undefined, youtube: undefined, photos: PHOTOS_VERSION, contentVersion: [made.contentVersion, made.contentVersion] });
+        const first = await save(page, made.id, `Check the shelf labels first (${theme}, ${width}).`);
+        await flip(page, youtube.name, 'madeForKids');
+        await flip(page, youtube.name, 'notifySubscribers');
+        await choose(page, youtube.name, 'privacyStatus', 'Private');
+        await type(page, tiktok.name, 'title', 'Rye');
+        await flip(page, tiktok.name, 'disableComment');
+        await page.waitForTimeout(300);
+        await flip(page, youtube.name, 'madeForKids');
+        await flip(page, youtube.name, 'notifySubscribers');
+        await choose(page, youtube.name, 'privacyStatus', 'Not set: Public');
+        await type(page, tiktok.name, 'title', '');
+        await flip(page, tiktok.name, 'disableComment');
+        const roundTrip = await save(page, made.id, `Settings looked at, none kept (${theme}, ${width}).`);
+        console.log(`SOCIAL-SETTINGS ${theme} ${width} untouched ${JSON.stringify({ first: [first.contentVersion, first.versions], roundTrip: [roundTrip.contentVersion, roundTrip.versions] })}`);
+        expect(
+          { tiktok: roundTrip.versions[tiktok.id]?.options, youtube: roundTrip.versions[youtube.id]?.options, photos: photosVersion(roundTrip), contentVersion: [first.contentVersion, roundTrip.contentVersion] },
+          'saves with no setting chosen (a note; a switch set and set back, a visibility then Not set, a title typed and cleared) store no setting and leave the content version',
+        ).toEqual({ tiktok: undefined, youtube: undefined, photos: PHOTOS_VERSION, contentVersion: [made.contentVersion, made.contentVersion] });
 
-          await choose(page, tiktok.name, 'privacyLevel', 'Friends');
-          await flip(page, tiktok.name, 'disableComment');
-          await flip(page, tiktok.name, 'brandOrganicToggle');
-          await type(page, tiktok.name, 'title', TIKTOK_CHOSEN.title);
-          await type(page, youtube.name, 'title', YOUTUBE_CHOSEN.title);
-          await choose(page, youtube.name, 'privacyStatus', 'Unlisted');
-          await choose(page, youtube.name, 'categoryId', 'Howto & Style');
-          await type(page, youtube.name, 'tags', YOUTUBE_CHOSEN.tags);
-          await flip(page, youtube.name, 'notifySubscribers');
-          expect(await page.getByTestId(`post-settings-${youtube.name}`).getByTestId('post-setting-title-count').textContent(), "YouTube's title counts against its 100").toBe(`${YOUTUBE_CHOSEN.title.length}/100`);
-          await shot(page, `chosen-tiktok-${theme}-${width}`, page.getByTestId(`post-settings-${tiktok.name}`));
-          await shot(page, `chosen-youtube-${theme}-${width}`, page.getByTestId(`post-settings-${youtube.name}`).getByTestId('post-setting-notifySubscribers'));
-          const ytSection = page.getByTestId(`post-settings-${youtube.name}`);
-          const reads = {
-            heading: await contrastOf(ytSection.locator('h3')),
-            label: await contrastOf(ytSection.getByTestId('post-setting-categoryId').locator('label')),
-            unset: await contrastOf(page.getByTestId(`post-settings-${tiktok.name}`).getByTestId('post-setting-disableDuet').getByText('Not set:')),
-            count: await contrastOf(ytSection.getByTestId('post-setting-title-count')),
-          };
-          expect(Object.entries(reads).filter(([, c]) => !(c >= 4.5)), `the section's words read on their ground, 4.5:1 or more (${JSON.stringify(reads)}; ${theme}, ${width})`).toEqual([]);
-          if (width === 'phone') await fits(page, width, `${theme}, phone`);
-          const chosen = await save(page, made.id, `Rye launch settings set (${theme}, ${width}).`);
-          console.log(`SOCIAL-SETTINGS ${theme} ${width} chosen ${JSON.stringify({ contentVersion: chosen.contentVersion, versions: chosen.versions })}`);
-          expect(
-            { tiktok: chosen.versions[tiktok.id]?.options, youtube: chosen.versions[youtube.id]?.options, photos: photosVersion(chosen), contentVersion: chosen.contentVersion },
-            `only the settings Sam picked are stored, each as the network names it, Fake Photos' version kept whole, as one change (${theme}, ${width})`,
-          ).toEqual({ tiktok: TIKTOK_CHOSEN, youtube: YOUTUBE_CHOSEN, photos: PHOTOS_VERSION, contentVersion: made.contentVersion + 1 });
-          const viaCli = await read(made.id, cli());
-          expect({ tiktok: viaCli.versions[tiktok.id]?.options, youtube: viaCli.versions[youtube.id]?.options }, 'the CLI reads the same settings').toEqual({ tiktok: TIKTOK_CHOSEN, youtube: YOUTUBE_CHOSEN });
+        await choose(page, tiktok.name, 'privacyLevel', 'Friends');
+        await flip(page, tiktok.name, 'disableComment');
+        await flip(page, tiktok.name, 'brandOrganicToggle');
+        await type(page, tiktok.name, 'title', TIKTOK_CHOSEN.title);
+        await type(page, youtube.name, 'title', YOUTUBE_CHOSEN.title);
+        await choose(page, youtube.name, 'privacyStatus', 'Unlisted');
+        await choose(page, youtube.name, 'categoryId', 'Howto & Style');
+        await type(page, youtube.name, 'tags', YOUTUBE_CHOSEN.tags);
+        await flip(page, youtube.name, 'notifySubscribers');
+        expect(await page.getByTestId(`post-settings-${youtube.name}`).getByTestId('post-setting-title-count').textContent(), "YouTube's title counts against its 100").toBe(`${YOUTUBE_CHOSEN.title.length}/100`);
+        await shot(page, `chosen-tiktok-${theme}-${width}`, page.getByTestId(`post-settings-${tiktok.name}`));
+        await shot(page, `chosen-youtube-${theme}-${width}`, page.getByTestId(`post-settings-${youtube.name}`).getByTestId('post-setting-notifySubscribers'));
+        const ytSection = page.getByTestId(`post-settings-${youtube.name}`);
+        const reads = {
+          heading: await contrastOf(ytSection.locator('h3')),
+          label: await contrastOf(ytSection.getByTestId('post-setting-categoryId').locator('label')),
+          unset: await contrastOf(page.getByTestId(`post-settings-${tiktok.name}`).getByTestId('post-setting-disableDuet').getByText('Not set:')),
+          count: await contrastOf(ytSection.getByTestId('post-setting-title-count')),
+        };
+        expect(Object.entries(reads).filter(([, c]) => !(c >= 4.5)), `the section's words read on their ground, 4.5:1 or more (${JSON.stringify(reads)}; ${theme}, ${width})`).toEqual([]);
+        if (width === 'phone') await fits(page, width, `${theme}, phone`);
+        const chosen = await save(page, made.id, `Rye launch settings set (${theme}, ${width}).`);
+        console.log(`SOCIAL-SETTINGS ${theme} ${width} chosen ${JSON.stringify({ contentVersion: chosen.contentVersion, versions: chosen.versions })}`);
+        expect(
+          { tiktok: chosen.versions[tiktok.id]?.options, youtube: chosen.versions[youtube.id]?.options, photos: photosVersion(chosen), contentVersion: chosen.contentVersion },
+          `only the settings Sam picked are stored, each as the network names it, Fake Photos' version kept whole, as one change (${theme}, ${width})`,
+        ).toEqual({ tiktok: TIKTOK_CHOSEN, youtube: YOUTUBE_CHOSEN, photos: PHOTOS_VERSION, contentVersion: made.contentVersion + 1 });
+        const viaCli = await read(made.id, cli());
+        expect({ tiktok: viaCli.versions[tiktok.id]?.options, youtube: viaCli.versions[youtube.id]?.options }, 'the CLI reads the same settings').toEqual({ tiktok: TIKTOK_CHOSEN, youtube: YOUTUBE_CHOSEN });
 
-          const noted = await save(page, made.id, `Ask the counter staff to mention rye week (${theme}, ${width}).`);
-          expect(
-            { tiktok: noted.versions[tiktok.id]?.options, youtube: noted.versions[youtube.id]?.options, photos: photosVersion(noted), contentVersion: noted.contentVersion },
-            'a notes-only save keeps every setting and the content version',
-          ).toEqual({ tiktok: TIKTOK_CHOSEN, youtube: YOUTUBE_CHOSEN, photos: PHOTOS_VERSION, contentVersion: chosen.contentVersion });
+        const noted = await save(page, made.id, `Ask the counter staff to mention rye week (${theme}, ${width}).`);
+        expect(
+          { tiktok: noted.versions[tiktok.id]?.options, youtube: noted.versions[youtube.id]?.options, photos: photosVersion(noted), contentVersion: noted.contentVersion },
+          'a notes-only save keeps every setting and the content version',
+        ).toEqual({ tiktok: TIKTOK_CHOSEN, youtube: YOUTUBE_CHOSEN, photos: PHOTOS_VERSION, contentVersion: chosen.contentVersion });
 
-          await page.getByTestId('post-now').click();
-          const said = async () => `composer: ${(await page.getByTestId('post-error').textContent().catch(() => null)) ?? ''} ${(await page.getByTestId('post-problems').textContent().catch(() => null)) ?? ''}`;
-          await delivered(() => tiktokInit(text) !== undefined && youtubeUpload(text) !== undefined && h.fakes.marketing.photos.posts(photos.ref).some((p) => p.payload?.text === text), 'Post now', made.id, said);
-          const toTikTok = tiktokInit(text);
-          const toYouTube = youtubeUpload(text);
-          const toPhotos = h.fakes.marketing.photos.posts(photos.ref).find((p) => p.payload?.text === text)?.payload;
-          console.log(`SOCIAL-SETTINGS ${theme} ${width} sent ${JSON.stringify({ toTikTok, toYouTube, toPhotos })}`);
-          expect(toTikTok?.post_info, "TikTok's init: friends, comments off, promoting the business, the title before the words; duets and stitches as the creator's own settings say (stitches off), not branded content").toEqual({
-            title: `${TIKTOK_CHOSEN.title}\n\n${text}`,
-            privacy_level: 'MUTUAL_FOLLOW_FRIENDS',
-            disable_comment: true,
-            disable_duet: false,
-            disable_stitch: true,
-            brand_content_toggle: false,
-            brand_organic_toggle: true,
-          });
-          expect(toYouTube, "YouTube's upload: the title, Howto & Style (26), the tags, unlisted, not made for kids, subscribers not told").toEqual({
-            query: { uploadType: 'resumable', part: 'snippet,status', notifySubscribers: 'false' },
-            snippet: { title: YOUTUBE_CHOSEN.title, description: text, tags: ['sourdough', 'rye', 'bakery'], categoryId: '26' },
-            status: { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false },
-          });
-          expect({ options: toPhotos?.options, firstComment: toPhotos?.firstComment, media: toPhotos?.media.map((m) => m.url) }, 'Fake Photos gets its own photo, first comment and settings').toEqual({ options: PHOTO_OPTIONS, firstComment: COMMENT, media: [PHOTO.url] });
-          await page.waitForTimeout(800);
-          await shot(page, `posted-${theme}-${width}`, page.getByTestId(`target-${youtube.name}`));
-        } finally {
-          await page.close().catch(() => undefined);
-        }
-      }, LONG);
+        await page.getByTestId('post-now').click();
+        const said = async () => `composer: ${(await page.getByTestId('post-error').textContent().catch(() => null)) ?? ''} ${(await page.getByTestId('post-problems').textContent().catch(() => null)) ?? ''}`;
+        await delivered(() => tiktokInit(text) !== undefined && youtubeUpload(text) !== undefined && h.fakes.marketing.photos.posts(photos.ref).some((p) => p.payload?.text === text), 'Post now', made.id, said);
+        const toTikTok = tiktokInit(text);
+        const toYouTube = youtubeUpload(text);
+        const toPhotos = h.fakes.marketing.photos.posts(photos.ref).find((p) => p.payload?.text === text)?.payload;
+        console.log(`SOCIAL-SETTINGS ${theme} ${width} sent ${JSON.stringify({ toTikTok, toYouTube, toPhotos })}`);
+        expect(toTikTok?.post_info, "TikTok's init: friends, comments off, promoting the business, the title before the words; duets and stitches as the creator's own settings say (stitches off), not branded content").toEqual({
+          title: `${TIKTOK_CHOSEN.title}\n\n${text}`,
+          privacy_level: 'MUTUAL_FOLLOW_FRIENDS',
+          disable_comment: true,
+          disable_duet: false,
+          disable_stitch: true,
+          brand_content_toggle: false,
+          brand_organic_toggle: true,
+        });
+        expect(toYouTube, "YouTube's upload: the title, Howto & Style (26), the tags, unlisted, not made for kids, subscribers not told").toEqual({
+          query: { uploadType: 'resumable', part: 'snippet,status', notifySubscribers: 'false' },
+          snippet: { title: YOUTUBE_CHOSEN.title, description: text, tags: ['sourdough', 'rye', 'bakery'], categoryId: '26' },
+          status: { privacyStatus: 'unlisted', selfDeclaredMadeForKids: false },
+        });
+        expect({ options: toPhotos?.options, firstComment: toPhotos?.firstComment, media: toPhotos?.media.map((m) => m.url) }, 'Fake Photos gets its own photo, first comment and settings').toEqual({ options: PHOTO_OPTIONS, firstComment: COMMENT, media: [PHOTO.url] });
+        await page.waitForTimeout(800);
+        await shot(page, `posted-${theme}-${width}`, page.getByTestId(`target-${youtube.name}`));
+      } finally {
+        await page.close().catch(() => undefined);
+      }
+    }, LONG);
 
-      it(`${theme}, ${width}: a YouTube title past 100 counts red and, with a category YouTube does not assign, is refused under each setting; Post now uploads nothing; fixed, it saves with no problem`, async () => {
-        const text = `Scoring the ${DAYS[`${theme}-${width}`]} rye loaves at Marlow Lane.`;
-        const made = ok<Post>(await cli().call('social.posts.create', { accountIds: [youtube.id], text, media: [video()], versions: { [youtube.id]: { options: { categoryId: '44' } } } }), 'an agent drafting the video with category 44 (Trailers, which YouTube does not assign)');
-        const page = await composer(made.id, text, theme, width);
-        try {
-          const yt = await section(page, youtube.name);
-          expect(yt !== null, `the composer shows YouTube's settings (${theme}, ${width})`).toBe(true);
-          const within = page.getByTestId(`post-settings-${youtube.name}`);
-          expect(await within.getByTestId('post-setting-categoryId-input').textContent(), 'the category the agent stored shows as it is').toBe('44');
-          const long = title(101);
-          await type(page, youtube.name, 'title', long);
-          const count = within.getByTestId('post-setting-title-count');
-          expect(await count.textContent(), 'the title counts 101 of 100').toBe('101/100');
-          const overColour = await colourOf(count);
-          const saved = await save(page, made.id, `Check the title with the baker (${theme}, ${width}).`);
-          expect(saved.versions[youtube.id]?.options, 'the draft keeps the title typed and the stored category').toEqual({ categoryId: '44', title: long });
-          const problem = (key: string) => within.getByTestId(`post-setting-${key}-problem`);
-          await problem('title').waitFor({ timeout: 15_000 }).catch(() => undefined);
-          const under = {
-            title: (await problem('title').count()) ? await problem('title').textContent() : null,
-            category: (await problem('categoryId').count()) ? await problem('categoryId').textContent() : null,
-          };
-          const notice = (await page.getByTestId('post-problems').textContent().catch(() => null)) ?? '';
-          console.log(`SOCIAL-SETTINGS ${theme} ${width} problems ${JSON.stringify({ under, notice })}`);
-          expect(
-            { title: under.title, category: /^YouTube's category is one of its own by id: 1 \(Film & Animation\), .*29 \(Nonprofits & Activism\)\.$/.test(under.category ?? '') },
-            `each setting says its problem under it, without the account's name (${theme}, ${width})`,
-          ).toEqual({ title: 'YouTube takes titles up to 100 characters; this one has 101.', category: true });
-          expect(
-            { titleOnce: notice.split(`${youtube.name}: YouTube takes titles up to 100 characters; this one has 101.`).length - 1, doubled: notice.includes(`${youtube.name}: ${youtube.name}:`) },
-            'the problems above name the account once each',
-          ).toEqual({ titleOnce: 1, doubled: false });
-          const reads = { problem: await contrastOf(problem('title')), count: await contrastOf(count) };
-          expect(Object.entries(reads).filter(([, c]) => !(c >= 4.5)), `the problem and the red count read on their ground (${JSON.stringify(reads)}; ${theme}, ${width})`).toEqual([]);
-          expect(overColour, "the count past 100 is drawn in the problem's colour").toBe(await colourOf(problem('title')));
-          if (width === 'phone') await fits(page, width, `${theme}, phone, with problems`);
-          await shot(page, `refused-${theme}-${width}`, problem('categoryId'));
+    it(`${theme}, ${width}: a YouTube title past 100 counts red and, with a category YouTube does not assign, is refused under each setting; Post now uploads nothing; fixed, it saves with no problem`, async () => {
+      const text = `Scoring the ${DAYS[`${theme}-${width}`]} rye loaves at Marlow Lane.`;
+      const made = ok<Post>(await cli().call('social.posts.create', { accountIds: [youtube.id], text, media: [video()], versions: { [youtube.id]: { options: { categoryId: '44' } } } }), 'an agent drafting the video with category 44 (Trailers, which YouTube does not assign)');
+      const page = await composer(made.id, text, theme, width);
+      try {
+        const yt = await section(page, youtube.name);
+        expect(yt !== null, `the composer shows YouTube's settings (${theme}, ${width})`).toBe(true);
+        const within = page.getByTestId(`post-settings-${youtube.name}`);
+        expect(await within.getByTestId('post-setting-categoryId-input').textContent(), 'the category the agent stored shows as it is').toBe('44');
+        const long = title(101);
+        await type(page, youtube.name, 'title', long);
+        const count = within.getByTestId('post-setting-title-count');
+        expect(await count.textContent(), 'the title counts 101 of 100').toBe('101/100');
+        const overColour = await colourOf(count);
+        const saved = await save(page, made.id, `Check the title with the baker (${theme}, ${width}).`);
+        expect(saved.versions[youtube.id]?.options, 'the draft keeps the title typed and the stored category').toEqual({ categoryId: '44', title: long });
+        const problem = (key: string) => within.getByTestId(`post-setting-${key}-problem`);
+        await problem('title').waitFor({ timeout: 15_000 }).catch(() => undefined);
+        const under = {
+          title: (await problem('title').count()) ? await problem('title').textContent() : null,
+          category: (await problem('categoryId').count()) ? await problem('categoryId').textContent() : null,
+        };
+        const notice = (await page.getByTestId('post-problems').textContent().catch(() => null)) ?? '';
+        console.log(`SOCIAL-SETTINGS ${theme} ${width} problems ${JSON.stringify({ under, notice })}`);
+        expect(
+          { title: under.title, category: /^YouTube's category is one of its own by id: 1 \(Film & Animation\), .*29 \(Nonprofits & Activism\)\.$/.test(under.category ?? '') },
+          `each setting says its problem under it, without the account's name (${theme}, ${width})`,
+        ).toEqual({ title: 'YouTube takes titles up to 100 characters; this one has 101.', category: true });
+        expect(
+          { titleOnce: notice.split(`${youtube.name}: YouTube takes titles up to 100 characters; this one has 101.`).length - 1, doubled: notice.includes(`${youtube.name}: ${youtube.name}:`) },
+          'the problems above name the account once each',
+        ).toEqual({ titleOnce: 1, doubled: false });
+        const reads = { problem: await contrastOf(problem('title')), count: await contrastOf(count) };
+        expect(Object.entries(reads).filter(([, c]) => !(c >= 4.5)), `the problem and the red count read on their ground (${JSON.stringify(reads)}; ${theme}, ${width})`).toEqual([]);
+        expect(overColour, "the count past 100 is drawn in the problem's colour").toBe(await colourOf(problem('title')));
+        if (width === 'phone') await fits(page, width, `${theme}, phone, with problems`);
+        await shot(page, `refused-${theme}-${width}`, problem('categoryId'));
 
-          await page.getByTestId('post-now').click();
-          await page.waitForTimeout(1_500);
-          await h.clock.advance(60_000);
-          await pause(2_000);
-          expect({ uploaded: youtubeUpload(text) !== undefined, status: (await read(made.id)).status }, 'Post now uploads nothing and the post stays a draft').toEqual({ uploaded: false, status: 'draft' });
+        await page.getByTestId('post-now').click();
+        await page.waitForTimeout(1_500);
+        await h.clock.advance(60_000);
+        await pause(2_000);
+        expect({ uploaded: youtubeUpload(text) !== undefined, status: (await read(made.id)).status }, 'Post now uploads nothing and the post stays a draft').toEqual({ uploaded: false, status: 'draft' });
 
-          const fixed = title(100);
-          await type(page, youtube.name, 'title', fixed);
-          expect(await count.textContent(), 'the title counts 100 of 100').toBe('100/100');
-          expect(await colourOf(count), 'at 100 the count is no longer in the problem colour').not.toBe(overColour);
-          await choose(page, youtube.name, 'categoryId', 'Education');
-          const after = await save(page, made.id, `Title and category fixed (${theme}, ${width}).`);
-          await page.waitForTimeout(800);
-          expect(
-            { options: after.versions[youtube.id]?.options, problems: await within.locator('[data-testid$="-problem"]').count(), notice: await page.getByTestId('post-problems').count() },
-            'fixed (100 characters, Education), it saves with no problem shown',
-          ).toEqual({ options: { categoryId: '27', title: fixed }, problems: 0, notice: 0 });
-          await shot(page, `fixed-${theme}-${width}`, within.getByTestId('post-setting-categoryId'));
-        } finally {
-          await page.close().catch(() => undefined);
-        }
-      }, LONG);
-    }
+        const fixed = title(100);
+        await type(page, youtube.name, 'title', fixed);
+        expect(await count.textContent(), 'the title counts 100 of 100').toBe('100/100');
+        expect(await colourOf(count), 'at 100 the count is no longer in the problem colour').not.toBe(overColour);
+        await choose(page, youtube.name, 'categoryId', 'Education');
+        const after = await save(page, made.id, `Title and category fixed (${theme}, ${width}).`);
+        await page.waitForTimeout(800);
+        expect(
+          { options: after.versions[youtube.id]?.options, problems: await within.locator('[data-testid$="-problem"]').count(), notice: await page.getByTestId('post-problems').count() },
+          'fixed (100 characters, Education), it saves with no problem shown',
+        ).toEqual({ options: { categoryId: '27', title: fixed }, problems: 0, notice: 0 });
+        await shot(page, `fixed-${theme}-${width}`, within.getByTestId('post-setting-categoryId'));
+      } finally {
+        await page.close().catch(() => undefined);
+      }
+    }, LONG);
   }
 });

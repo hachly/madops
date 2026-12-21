@@ -76,7 +76,3 @@ export function rightInWords(module: string, action: string): string {
       return `${action} in ${name}`;
   }
 }
-
-export function lacksRight(module: string, action: string, what: string): string {
-  return `Your Role does not allow you to ${rightInWords(module, action)}, which ${what} needs.`;
-}

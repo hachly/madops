@@ -2,11 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, EmptyState, Icon, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
+import { Badge, Button, Icon, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Calendar, Plus, Share2 } from 'lucide-react';
+import { Plus, Share2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
-import { useToolQuery } from '../../api/api-context.tsx';
+import { ModulePage } from '../../pages/module-page.tsx';
+import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadError, ReadOnlyNotice } from '../../settings/access.tsx';
@@ -76,10 +77,9 @@ export function CalendarsSection() {
       {shown === 'resources' ? <ResourcesList creating={creating === 'resources'} onClosed={() => setCreating(null)} /> : null}
       {shown === 'trash' ? <TrashList /> : null}
       {shown === 'calendars' && query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
-      {shown === 'calendars' && !query.error ? (
+      {shown === 'calendars' && !query.error && (query.loading || list.length > 0) ? (
         <SettingsList>
           {query.loading ? <Skeleton className="m-4 h-24" /> : null}
-          {query.data && list.length === 0 ? <EmptyState icon={Calendar} title={t('calendars.empty')} description={t('calendars.emptyDescription')} /> : null}
           {list.length > 0 ? (
             <Table aria-label={t('settings.section.calendars')}>
               <TableHeader>
@@ -129,5 +129,15 @@ export function CalendarsSection() {
       <NewCalendarDialog open={creating === 'calendars'} onClose={() => setCreating(null)} onCreated={edit} onMenu={() => setShown('menu')} />
       <ShareDialog cal={shared} tab={sharing?.tab ?? 'link'} onTab={(tab) => setSharing((s) => (s ? { ...s, tab } : s))} onClose={() => setSharing(null)} />
     </SettingsSection>
+  );
+}
+
+export function CalendarSettingsScreen() {
+  const api = useOptionalApi();
+  if (!api) return <ModulePage module="calendars" />;
+  return (
+    <div className="px-4 pt-3 pb-8 md:px-6" data-testid="calendar-settings-tab">
+      <CalendarsSection />
+    </div>
   );
 }

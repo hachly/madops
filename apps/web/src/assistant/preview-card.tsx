@@ -49,7 +49,6 @@ export function PreviewCardView({ card, onChange }: { card: PreviewCard; onChang
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState<string | null>(null);
   const [editing, setEditing] = useState<Record<string, string> | null>(null);
-  const [done, setDone] = useState<number | null>(null);
   const formId = useId();
   const fields = fieldsOf(card.input);
   const key = (f: Field) => f.path.join('.');
@@ -69,7 +68,6 @@ export function PreviewCardView({ card, onChange }: { card: PreviewCard; onChang
   const create = () =>
     act(async () => {
       const answer = await api.call('assistant.previews.confirm', { id: card.id });
-      setDone(answer.entryIds.length);
       return answer.card;
     });
   const dismiss = () => act(() => api.call('assistant.previews.dismiss', { id: card.id }));
@@ -186,7 +184,6 @@ export function PreviewCardView({ card, onChange }: { card: PreviewCard; onChang
           </Button>
         </div>
       ) : null}
-      {done !== null ? <p className="text-small text-text-muted">{t('assistant.card.done')}</p> : null}
       {problem ? (
         <p className="text-small text-danger" role="alert">
           {problem}

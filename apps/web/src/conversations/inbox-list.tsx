@@ -30,13 +30,18 @@ import {
   Switch,
   cn,
 } from '@mados/ui';
-import { Link, useNavigate } from '@tanstack/react-router';
+import { Link, useNavigate, useRouter } from '@tanstack/react-router';
 import { ArrowDownUp, Bookmark, Check, CheckCheck, ChevronDown, CircleAlert, Download, Eye, Inbox, LifeBuoy, ListFilter, Mail, MailOpen, RotateCcw, Search, SearchX, SquarePen, Star, Trash2, UserPlus, Users, X, type LucideIcon } from 'lucide-react';
 import { useEffect, useRef, useState, type MouseEvent, type RefObject } from 'react';
+import { prepareEmail, prepareEmailCore } from './email-editor.tsx';
+import { useIdleScreen, usePrepareOnIntent } from '../routes/intent.ts';
+import { prepareOpen } from './open-screen.ts';
+import { useListSearch } from '../shared/list-search.ts';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { ToolCallError } from '../api/tools.ts';
 import { useToast } from '../shell/toasts.tsx';
-import { useConversationChange } from './thread.tsx';
+import { ANY, DEFAULT_INBOX, filterOf, inboxInput, useInboxTotals, type InboxState, type Scope, type StatusView } from './inbox-state.ts';
+import { useConversationChange } from './change.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { MessagingPageItems } from '../messaging/pages-menu.tsx';
@@ -47,48 +52,12 @@ import { clock } from '../messaging/phone/types.ts';
 import { channelIcon } from './channel-icon.ts';
 import { ContactAvatar, ContactLabel, ContactName, ContactPhoto } from './contact-name.tsx';
 import { previewKey } from './message-media.tsx';
-import { CHANNELS, channelText, CONVERSATION_READS, STATUSES, type Conversation, type ConversationFilter, type ConversationStatus, type InboxView } from './types.ts';
+import { CHANNELS, channelText, CONVERSATION_READS, STATUSES, type Conversation, type InboxView } from './types.ts';
 
 export { ContactAvatar, ContactName };
 
-export type Scope = 'mine' | 'followed' | 'unassigned' | 'all';
 const SCOPES: readonly Scope[] = ['all', 'mine', 'followed', 'unassigned'];
 const SCOPE_ICONS: Record<Scope, LucideIcon> = { all: Inbox, mine: UserPlus, followed: Eye, unassigned: Users };
-const ANY = 'any';
-
-export type StatusView = ConversationStatus | 'any' | 'trash';
-
-export interface InboxState {
-  viewId: string | null;
-  scope: Scope;
-  channel: string;
-  status: StatusView;
-  unread: boolean;
-  starred: boolean;
-  openTicket: boolean;
-  assignee: string | null;
-  tag: string | null;
-  lastDirection: 'inbound' | 'outbound' | null;
-  sort: 'newest' | 'oldest' | 'waiting';
-  sla: 'waiting' | 'due-soon' | 'overdue' | null;
-}
-
-export const DEFAULT_INBOX: InboxState = { viewId: null, scope: 'all', channel: ANY, status: 'open', unread: false, starred: false, openTicket: false, assignee: null, tag: null, lastDirection: null, sort: 'newest', sla: null };
-
-export function filterOf(state: InboxState): ConversationFilter {
-  return {
-    ...(state.scope === 'followed' ? { followed: true } : {}),
-    ...(state.scope === 'mine' ? { assignee: 'me' } : state.scope === 'unassigned' ? { assignee: 'nobody' } : state.assignee ? { assignee: state.assignee } : {}),
-    ...(state.channel === ANY ? {} : { channel: state.channel }),
-    ...(state.status === 'trash' || state.status === 'any' ? {} : { status: state.status }),
-    ...(state.unread ? { unread: true } : {}),
-    ...(state.starred ? { starred: true } : {}),
-    ...(state.openTicket ? { openTicket: true } : {}),
-    ...(state.tag ? { tags: [state.tag] } : {}),
-    ...(state.lastDirection ? { lastDirection: state.lastDirection } : {}),
-    ...(state.sla ? { sla: state.sla } : {}),
-  };
-}
 
 function stateOfView(view: InboxView): InboxState {
   const f = view.filter;
@@ -166,6 +135,8 @@ function Row({
 }) {
   const { t, format } = useApp();
   const run = useConversationChange();
+  const email = conversation.channel === 'email' || conversation.channel === 'feedback';
+  const intent = usePrepareOnIntent(email && !current ? prepareEmail : null, 25);
   const unread = conversation.unreadCount > 0;
   const star = (event: MouseEvent) => {
     event.preventDefault();
@@ -202,6 +173,7 @@ function Row({
         params={{ subAccountId, conversationId: conversation.id }}
         aria-current={current ? 'page' : undefined}
         className="flex min-w-0 flex-1 gap-3 px-3 py-2.5"
+        {...intent}
         data-testid="conversation-row"
         data-unread={unread ? 'true' : 'false'}
       >
@@ -303,7 +275,6 @@ function SearchResults({ q, subAccountId }: { q: string; subAccountId: string })
 }
 
 export function useExport(): (ids: string[], format: 'csv' | 'pdf') => Promise<boolean> {
-  const { t } = useApp();
   const api = useApi();
   const toast = useToast();
   return async (ids, format) => {
@@ -313,7 +284,6 @@ export function useExport(): (ids: string[], format: 'csv' | 'pdf') => Promise<b
       const made = await api.call('conversations.export', { conversationIds: ids, format });
       if (tab) tab.location.href = made.url;
       else window.open(made.url, '_blank', 'noopener');
-      toast({ message: t('conversations.export.done', { count: made.entryCount }) });
       return true;
     } catch (error) {
       tab?.close();
@@ -476,6 +446,7 @@ function Filters({ state, views, onState }: { state: InboxState; views: readonly
   const run = useConversationChange();
   const [name, setName] = useState('');
   const on = filtersOn(state);
+  useToolQuery('users.list', state.scope === 'all' && state.assignee ? { limit: 200 } : null, false);
   const open = views.find((v) => v.id === state.viewId) ?? null;
   const mine = open !== null && open.ownerId === api.session.userId;
   const change = (next: Partial<InboxState>) => onState({ ...state, ...next, viewId: null });
@@ -571,7 +542,6 @@ function Filters({ state, views, onState }: { state: InboxState; views: readonly
         </div>
         {open ? (
           <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="view-settings">
-            <span className="text-caption-medium text-text-muted">{t('conversations.view.this', { name: open.name })}</span>
             {mine ? (
               <label className="flex items-center gap-2 text-small text-text-secondary">
                 <Switch
@@ -618,11 +588,17 @@ const arrowKeys = (target: EventTarget | null): boolean =>
 const ownKeys = (target: EventTarget | null): boolean =>
   target instanceof HTMLElement && target.closest('a, button, summary, [role="button"], [role="tab"], [role="checkbox"], [role="option"], [role="menuitem"], [role="slider"], [role="switch"]') !== null;
 
-function useInboxKeys(rows: readonly Conversation[], currentId: string | null, subAccountId: string, search: RefObject<HTMLInputElement | null>) {
+function InboxKeys({ rows, currentId, subAccountId, search }: {
+  rows: readonly Conversation[];
+  currentId: string | null;
+  subAccountId: string;
+  search: RefObject<HTMLInputElement | null>;
+}) {
   const { t } = useApp();
   const navigate = useNavigate();
+  const router = useRouter();
   const run = useConversationChange();
-  const opened = useToolQuery('conversations.get', currentId ? { id: currentId } : null);
+  const opened = useToolQuery('conversations.get', currentId ? { id: currentId } : null, false);
   const shown = opened.data;
   const statusSet = useRef(new Map<string, string>());
   useEffect(() => {
@@ -635,12 +611,10 @@ function useInboxKeys(rows: readonly Conversation[], currentId: string | null, s
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || typing(event.target) || event.metaKey || event.ctrlKey || document.querySelector('[role="dialog"], [role="menu"], [role="listbox"]')) return;
-      const focusedRow = event.target instanceof HTMLElement ? event.target.closest('a[data-testid="conversation-row"]') : null;
-      const fromFocus = focusedRow?.getAttribute('href')?.split('/').at(-1);
-      const openAt = rows.findIndex((r) => r.id === currentId);
-      const focusAt = fromFocus ? rows.findIndex((r) => r.id === fromFocus) : -1;
-      const at = focusAt >= 0 ? focusAt : openAt;
-      const current = (openAt >= 0 ? rows[openAt] : undefined) ?? (shown?.id === currentId ? shown : undefined);
+      // The URL can advance before React commits the selected row.
+      const selected = router.latestLocation.pathname.replace(/\/$/, '').split('/').at(-1);
+      const openAt = rows.findIndex((r) => r.id === selected);
+      const current = (openAt >= 0 ? rows[openAt] : undefined) ?? (shown?.id === selected ? shown : undefined);
       const open = (row: Conversation | undefined) => {
         if (row) void navigate({ to: '/s/$subAccountId/conversations/$conversationId', params: { subAccountId, conversationId: row.id } });
       };
@@ -648,7 +622,13 @@ function useInboxKeys(rows: readonly Conversation[], currentId: string | null, s
       if (!event.altKey && event.key.startsWith('Arrow') && arrowKeys(event.target)) return;
       if (!event.altKey && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
         event.preventDefault();
-        open(rows[at < 0 ? 0 : event.key === 'ArrowDown' ? Math.min(rows.length - 1, at + 1) : Math.max(0, at - 1)]);
+        const focusedRow = event.target instanceof HTMLElement ? event.target.closest('a[data-testid="conversation-row"]') : null;
+        const fromFocus = focusedRow?.getAttribute('href')?.split('/').at(-1);
+        const focusAt = fromFocus ? rows.findIndex((r) => r.id === fromFocus) : -1;
+        const at = focusAt >= 0 ? focusAt : openAt;
+        const next = at < 0 ? 0 : event.key === 'ArrowDown' ? Math.min(rows.length - 1, at + 1) : Math.max(0, at - 1);
+        if (focusAt >= 0) focusedRow?.closest('ul')?.children.item(next)?.querySelector<HTMLAnchorElement>('a[data-testid="conversation-row"]')?.focus();
+        open(rows[next]);
       } else if (!event.altKey && event.key === '/') {
         event.preventDefault();
         search.current?.focus();
@@ -677,7 +657,8 @@ function useInboxKeys(rows: readonly Conversation[], currentId: string | null, s
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [rows, shown, currentId, subAccountId, search, navigate, run, t]);
+  }, [rows, shown, currentId, subAccountId, search, navigate, router, run, t]);
+  return null;
 }
 
 export function InboxList({
@@ -698,21 +679,27 @@ export function InboxList({
   className?: string;
 }) {
   const { t, format } = useApp();
-  const [text, setText] = useState('');
-  const [q, setQ] = useState('');
+  const { query, input: searchInput, clear } = useListSearch();
+  const q = query.trim();
   const [picked, setPicked] = useState<string[]>([]);
   const [anchor, setAnchor] = useState<string | null>(null);
+  const inThread = currentId !== null;
+  const previous = useRef(inThread);
   useEffect(() => {
-    const timer = window.setTimeout(() => setQ(text.trim()), 300);
-    return () => window.clearTimeout(timer);
-  }, [text]);
+    if (previous.current === inThread) return;
+    previous.current = inThread;
+    if (searchInput.ref.current?.value) clear();
+    if (picked.length) setPicked([]);
+    setAnchor(null);
+  }, [inThread, clear, picked.length, searchInput.ref]);
   const trash = state.viewId === null && state.status === 'trash';
-  const order = state.sort === 'newest' ? {} : { sort: state.sort };
-  const list = useToolQuery('conversations.list', state.viewId ? { viewId: state.viewId, limit: 50, ...order } : { filter: filterOf(state), limit: 50, ...order, ...(trash ? { trash: true } : {}) });
+  const list = useToolQuery('conversations.list', inboxInput(state));
   const rows = list.data?.conversations ?? [];
+  useIdleScreen(currentId === null && rows.length > 0, prepareOpen);
+  useIdleScreen(currentId === null && rows.some((row) => row.channel === 'email' || row.channel === 'feedback'), prepareEmailCore);
   const contacts = useContactPage(q ? [] : rows.map(row => row.contactId));
   const firstRun = JSON.stringify(state) === JSON.stringify(DEFAULT_INBOX);
-  const anyAtAll = useToolQuery('conversations.list', firstRun && list.data && list.data.conversations.length === 0 ? { limit: 1 } : null);
+  const anyAtAll = useInboxTotals(firstRun && list.data?.conversations.length === 0);
   const [views, setViews] = useState<readonly InboxView[]>([]);
   const openView = views.find((v) => v.id === state.viewId) ?? null;
   const unreadHere = !list.data ? null : openView ? openView.unreadCount : state.scope === 'all' && !state.starred && filtersOn(state) === 0 ? list.data.unreadTotal : null;
@@ -741,11 +728,11 @@ export function InboxList({
   const tab = tabOf(state);
   const toTab = (next: ListTab) => change({ ...state, viewId: null, unread: next === 'unread', starred: next === 'starred' });
   const allPicked = rows.length > 0 && rows.every((r) => picked.includes(r.id));
-  const searchBox = useRef<HTMLInputElement>(null);
-  useInboxKeys(rows, currentId, subAccountId, searchBox);
+  const searchBox = searchInput.ref;
 
   return (
     <section aria-label={t('module.conversations')} className={cn('flex-col bg-surface md:w-72 md:shrink-0 md:border-e md:border-border xl:w-84 2xl:w-96', className)} data-testid="inbox-list">
+      <InboxKeys rows={rows} currentId={currentId} subAccountId={subAccountId} search={searchBox} />
       <div className="flex flex-col gap-2 px-3 pt-3 pb-2">
         <h2 className="sr-only">{t('module.conversations')}</h2>
         <div className="flex items-center gap-1">
@@ -780,13 +767,11 @@ export function InboxList({
         <div className="relative">
           <Icon icon={Search} size="sm" className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-text-muted" />
           <Input
-            ref={searchBox}
             type="search"
             className="ps-8"
             aria-label={t('conversations.search.label')}
             placeholder={t('conversations.search.label')}
-            value={text}
-            onChange={(e) => setText(e.target.value)}
+            {...searchInput}
             data-testid="inbox-search"
           />
         </div>
@@ -855,12 +840,11 @@ export function InboxList({
           </div>
         ) : rows.length === 0 ? (
           trash ? (
-            <EmptyState icon={Trash2} title={t('conversations.list.trashEmpty')} description={t('conversations.list.trashDescription')} />
+            <EmptyState icon={Trash2} title={t('conversations.list.trashEmpty')} />
           ) : firstRun && anyAtAll.data?.count === 0 ? (
             <EmptyState
               icon={Inbox}
               title={t('conversations.list.none')}
-              description={t('conversations.list.noneDescription')}
               data-testid="inbox-none"
               action={
                 <div className="flex flex-col items-center gap-2">
@@ -877,7 +861,7 @@ export function InboxList({
               }
             />
           ) : (
-            <EmptyState icon={Inbox} title={t('conversations.list.empty')} description={t('conversations.list.emptyDescription')} />
+            <EmptyState icon={Inbox} title={t('conversations.list.empty')} />
           )
         ) : (
           <ul aria-label={t('conversations.list.label', { count: format.number(list.data?.count ?? 0) })}>

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { displayPhone } from '@mados/shared/phone';
 import { Button, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
 import { useId, useMemo, useState, type ReactNode } from 'react';
 import { timeZoneNames } from '@mados/shared/local-time';
@@ -12,12 +13,10 @@ import { languageName, locales, type MessageKey } from '../i18n/translator.ts';
 import type { Preferences } from '../preferences.ts';
 import { SectionHeader, SettingsCard, SettingsCardBody, SettingsField, SettingsSection } from './section.tsx';
 
-const EXAMPLE = new Date(Date.UTC(2026, 10, 4, 16, 30));
-
-function Field({ label, hint, children }: { label: string; hint?: ReactNode; children: (id: string) => ReactNode }) {
+function Field({ label, children }: { label: string; children: (id: string) => ReactNode }) {
   const id = useId();
   return (
-    <SettingsField half label={label} htmlFor={id} hint={hint}>
+    <SettingsField half label={label} htmlFor={id}>
       {children(id)}
     </SettingsField>
   );
@@ -47,7 +46,7 @@ function YourName({ userId }: { userId: string }) {
   const [editing, setEditing] = useState(false);
   const user = me.data;
   return (
-    <Field label={t('team.yourName')} hint={t('settings.preferences.nameHint')}>
+    <Field label={t('team.yourName')}>
       {(id) => (
         <div className="flex min-h-control items-center gap-2" id={id}>
           <span className="text-body text-text" data-testid="your-name">
@@ -64,14 +63,14 @@ function YourName({ userId }: { userId: string }) {
 }
 
 function YourPhone({ userId, name }: { userId: string; name: string }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const me = useToolQuery('users.get', { id: userId });
   const [editing, setEditing] = useState(false);
   return (
-    <Field label={t('team.yourPhone')} hint={t('settings.preferences.phoneHint')}>
+    <Field label={t('team.yourPhone')}>
       {(id) => (
         <div className="flex min-h-control items-center gap-2" id={id}>
-          {me.data?.phone ? <Mono data-testid="your-phone">{format.phone(me.data.phone)}</Mono> : <span className="text-body text-text-muted">{me.error ? me.error.message : t('team.noPhone')}</span>}
+          {me.data?.phone ? <Mono data-testid="your-phone">{displayPhone(me.data.phone)}</Mono> : <span className="text-body text-text-muted">{me.error ? me.error.message : t('team.noPhone')}</span>}
           <Button size="sm" variant="ghost" onClick={() => setEditing(true)} data-testid="your-phone-edit">
             {me.data?.phone ? t('wallet.edit') : t('team.addPhone')}
           </Button>
@@ -83,14 +82,14 @@ function YourPhone({ userId, name }: { userId: string; name: string }) {
 }
 
 export function PreferencesSection() {
-  const { t, format, prefs } = useApp();
+  const { t, prefs } = useApp();
   const api = useOptionalApi();
   const zones = useMemo(() => timeZoneNames(prefs.timeZone), [prefs.timeZone]);
   const option = <V extends string>(value: V, key: MessageKey) => ({ value, label: t(key) });
 
   return (
     <SettingsSection width="form" data-testid="settings-preferences">
-      <SectionHeader title={t('settings.preferences.title')} description={t('settings.preferences.description')} />
+      <SectionHeader title={t('settings.preferences.title')} />
       {api ? (
         <SettingsCard title={t('settings.preferences.contact')}>
           <SettingsCardBody>
@@ -105,7 +104,7 @@ export function PreferencesSection() {
             {(id) => <Choice id={id} name="locale" options={locales.map((l) => ({ value: l, label: languageName(l) }))} />}
           </Field>
           <Field label={t('settings.timeZone')}>{(id) => <Choice id={id} name="timeZone" options={zones.map((z) => ({ value: z, label: z }))} />}</Field>
-          <Field label={t('settings.hourCycle')} hint={t('settings.example', { example: `${format.date(EXAMPLE)} · ${format.zonedTime(EXAMPLE)} · ${format.number(48210.5)}` })}>
+          <Field label={t('settings.hourCycle')}>
             {(id) => <Choice id={id} name="hourCycle" options={[option('h12', 'settings.hourCycle.h12'), option('h23', 'settings.hourCycle.h23')]} />}
           </Field>
         </SettingsCardBody>

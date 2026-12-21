@@ -49,7 +49,6 @@ export function ErrorsTool({ problems, onProblem }: { problems: readonly CanvasP
         </PopoverTrigger>
       </Tooltip>
       <PopoverContent align="end" className="max-h-96 w-96 overflow-y-auto p-1" data-testid="problem-list">
-        <p className="px-2 py-1.5 text-caption text-text-muted">{t('automation.editor.finishFirst')}</p>
         {problems.map((p, i) => (
           <button
             key={`${p.id ?? ''}-${i}`}

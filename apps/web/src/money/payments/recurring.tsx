@@ -70,7 +70,6 @@ export function RecurringList({ creating, onNew, onClosed }: { creating: boolean
           empty={() => shown.length === 0}
           icon={Repeat}
           emptyTitle={view !== 'all' ? t('money.payments.noMatch') : t('money.recurring.empty')}
-          emptyDescription={view !== 'all' ? t('money.payments.noMatchDescription') : t('money.recurring.emptyDescription')}
           emptyAction={view !== 'all' ? undefined : <Button variant="primary" onClick={onNew}>{t('money.recurring.new')}</Button>}
           testId="recurring"
         >
@@ -159,7 +158,6 @@ export function RecurringList({ creating, onNew, onClosed }: { creating: boolean
       <ConfirmDialog
         open={ending !== null}
         title={t('money.recurring.endTitle')}
-        description={t('money.recurring.endDescription')}
         confirm={t('money.recurring.end')}
         keep={t('money.recurring.endKeep')}
         onConfirm={() => {
@@ -271,7 +269,7 @@ function ScheduleDialog({ schedule, onClose }: { schedule: InvoiceSchedule | nul
         >
           {error && !error.body.fields?.length ? <Notice tone="danger" title={schedule ? t('money.recurring.notSaved') : t('money.recurring.refused')} description={error.message} /> : null}
           <FieldRow label={t('money.recurring.name')} htmlFor="recurring-name" error={field('name')}>
-            <Input id="recurring-name" value={name} maxLength={100} placeholder={t('money.recurring.namePlaceholder')} onChange={(e) => setName(e.target.value)} data-testid="recurring-name-input" />
+            <Input id="recurring-name" value={name} maxLength={100} onChange={(e) => setName(e.target.value)} data-testid="recurring-name-input" />
           </FieldRow>
           <div className="grid gap-3 sm:grid-cols-2">
             <FieldRow label={t('money.invoice.contact')} htmlFor="recurring-contact" error={field('contactId')}>
@@ -363,7 +361,6 @@ function ScheduleDialog({ schedule, onClose }: { schedule: InvoiceSchedule | nul
               </div>
             </FieldRow>
           </div>
-          {contactId && cards.data && saved.length === 0 ? <p className="text-small text-text-muted">{t('money.recurring.noCards')}</p> : null}
           {known === null ? <CurrencyWait error={place.error} retry={place.retry} /> : <LinesEditor lines={lines} onChange={setLines} currency={known} />}
           {field('lines') ? <p className="text-small text-danger">{field('lines')}</p> : null}
           <p className="text-small text-text-muted">{t('money.recurring.zone', { zone: zoneCity(schedule?.timeZone ?? zone) })}</p>

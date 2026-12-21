@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, EmptyState, Icon, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Textarea } from '@mados/ui';
-import { Languages, Plus } from 'lucide-react';
+import { Badge, Button, Card, Icon, Input, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton, Textarea } from '@mados/ui';
+import { Plus } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
@@ -78,12 +78,9 @@ export function LanguagesPart({ project }: { project: Project }) {
   };
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="part-languages-view">
-      <div className="flex flex-col gap-0.5">
-        <h2 className="text-title-sm text-text">{t('sites.languages.title')}</h2>
-        <p className="text-body text-text-muted">{t('sites.languages.description')}</p>
-      </div>
+      <h2 className="text-title-sm text-text">{t('sites.languages.title')}</h2>
       {error ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.message} /> : null}
-      <Card title={t('sites.languages.title')}>
+      <Card>
         <div className="flex flex-col gap-3 p-3">
           <ul className="flex flex-wrap gap-1.5" data-testid="language-list">
             <li>
@@ -115,14 +112,13 @@ export function LanguagesPart({ project }: { project: Project }) {
           </div>
         </div>
       </Card>
-      {others.length === 0 ? <EmptyState icon={Languages} title={t('sites.languages.none')} description={t('sites.languages.noneDescription')} /> : null}
       {others.map((code) => (
         <Card key={code} title={nameOf(code)} data-testid={`language-${code}`}>
           <ul className="flex flex-col divide-y divide-border">
             {project.pages.map((page) => (
               <li key={page.id} className="flex flex-wrap items-center gap-2 px-3 py-2" data-testid="translation-row">
                 <span className="min-w-0 flex-1 basis-40 truncate text-body text-text">{page.name}</span>
-                {page.translated.includes(code) ? <Badge tone="success">{t('sites.languages.translated')}</Badge> : <Badge>{t('sites.languages.notTranslated')}</Badge>}
+                {page.translated.includes(code) ? <Badge tone="success">{t('sites.languages.translated')}</Badge> : null}
                 <Button size="sm" onClick={() => setOpen({ page, language: code })} data-testid="translate-page">
                   {t('sites.languages.translate')}
                 </Button>

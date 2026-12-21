@@ -66,7 +66,7 @@ const DAILY: Partial<Record<Measure, (d: Stats['days'][number]) => number | null
 };
 
 export function EmailStatistics() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const zone = useZone();
   const [period, setPeriod] = useState<PeriodChoice>({ preset: 'last-30-days' });
   const [kind, setKind] = useState<Kind | typeof ALL>(ALL);
@@ -111,7 +111,7 @@ export function EmailStatistics() {
         />
       ) : nothing ? (
         <Card>
-          <EmptyState icon={Mail} title={t('marketing.emailStats.empty')} description={t('marketing.emailStats.emptyDescription')} data-testid="email-stats-empty" />
+          <EmptyState icon={Mail} title={t('marketing.emailStats.empty')} data-testid="email-stats-empty" />
         </Card>
       ) : (
         <>
@@ -122,22 +122,10 @@ export function EmailStatistics() {
                 label={t(`marketing.emailStats.measure.${tile.measure}` as MessageKey)}
                 result={data ? resultOf(data, tile.measure, tile.unit, DAILY[tile.measure] ?? (() => null)) : null}
                 riseIsGood={tile.riseIsGood}
-                {...(tile.unit === 'ratio' ? { hint: t('marketing.emailStats.ofDelivered') } : {})}
                 testId={`email-stats-${tile.measure}`}
               />
             ))}
           </section>
-          {data?.expired ? <p className="text-small text-text-muted">{t('marketing.emailStats.expired')}</p> : null}
-          {data && data.notTracked.opens > 0 ? (
-            <p className="text-small text-text-muted" data-testid="email-stats-opens-not-tracked">
-              {t('marketing.emailStats.opensNotTracked', { count: format.number(data.notTracked.opens) })}
-            </p>
-          ) : null}
-          {data && data.notTracked.clicks > 0 ? (
-            <p className="text-small text-text-muted" data-testid="email-stats-clicks-not-tracked">
-              {t('marketing.emailStats.clicksNotTracked', { count: format.number(data.notTracked.clicks) })}
-            </p>
-          ) : null}
           <div className="grid gap-4 lg:grid-cols-5">
             <Card title={t('marketing.emailStats.engagement')} className="lg:col-span-2" data-testid="email-stats-engagement">
               <div className="p-4 pt-3">{data ? <Engagement stats={data} /> : <Skeleton className="h-52 w-full" />}</div>

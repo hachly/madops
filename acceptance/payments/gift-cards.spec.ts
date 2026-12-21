@@ -30,7 +30,7 @@ export const uses: BindingFile['uses'] = {
 
 export const pending: BindingFile['pending'] = {
   'payments.gift-card.manage.ac1':
-    'not offered: no gift card is sold yet, only issued by staff: no product or price is a gift card, paying a checkout issues none, an order form has no field for who the card is for, and issuing one emails nobody its code',
+    'not offered: no gift card is sold yet, only issued by staff: no product or price is a gift card, paying a checkout issues none, and an order form has no field for who the card is for',
 };
 
 export default {

@@ -100,10 +100,10 @@ export default {
     await done(expect, rest(h, KIM), V.CommentAdd, { conversationId: conversation.id, body: 'Looking into it' }, 'Kim adds only an internal comment');
     const kimsAbout = async () =>
       (await done(expect, rest(h, KIM), R.NotificationList, {}, "Kim's Notifications")).notifications.filter((n) => n.recordId === t.id || n.recordId === conversation.id);
-    const already = (await kimsAbout()).length;
+    const already = (await kimsAbout()).reduce((sum, n) => sum + n.count, 0);
     await h.clock.advance(6 * MINUTE);
     const warned = await kimsAbout();
-    expect.ok(warned.length > already, `Kim gets a Notification before the breach, 4 minutes before it: ${JSON.stringify(warned)}`);
+    expect.ok(warned.reduce((sum, n) => sum + n.count, 0) > already, `Kim gets a Notification before the breach, 4 minutes before it: ${JSON.stringify(warned)}`);
     expect.equal((await read(h, expect, t.id, KIM)).sla.response.state, 'running', 'and the Ticket is not breached yet');
     await h.clock.advance(5 * MINUTE);
     const breached = await poll(async () => {

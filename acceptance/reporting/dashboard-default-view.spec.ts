@@ -374,7 +374,7 @@ export default {
         `no dashboard or widget is drawn; the page shows "${screen}"`,
       );
       expect.equal(
-        { alerts: await page.locator('[data-slot="notice"][role="alert"]').count(), toasts: await page.locator('[data-slot="toast"]').count(), readError: (await page.getByTestId('read-no-access').count()) + (await page.getByText('These settings did not load.').count()) },
+        { alerts: await page.locator('[data-slot="notice"][role="alert"]').count(), toasts: await page.locator('[data-slot="toast"]').count(), readError: (await page.getByTestId('read-no-access').count()) + (await page.getByText("Settings didn't load").count()) },
         { alerts: 0, toasts: 0, readError: 0 },
         `and no error shows; the page shows "${screen}"`,
       );

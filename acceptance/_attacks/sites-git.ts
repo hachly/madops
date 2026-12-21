@@ -4,10 +4,9 @@
 
 import { createHmac, randomUUID } from 'node:crypto';
 import type { AttackChecks } from '../../tests/src/acceptance/attacks.ts';
-import type { Bindings, Expect, Feature, Step } from '../../tests/src/acceptance/types.ts';
+import type { Expect } from '../../tests/src/acceptance/types.ts';
 import type { Harness } from '../../tests/src/boot.ts';
 import type { FakeGit } from '../../tests/src/fakes-git.ts';
-import gitBound from '../sites/git.spec.ts';
 import { ADMIN, BIRCH_ADMIN, S, acmeHome, call, done, files, firstPage, getProject, heading, needsAttention, pageFile, poll, project, rest, section, type Project } from '../sites/helpers.ts';
 
 const JUNIPER_OWNER = 'Owner of Juniper';
@@ -77,19 +76,7 @@ async function everythingSaid(h: Harness, expect: Expect, site: Project, reposit
   return said.join('\n');
 }
 
-function parked(bindings: Bindings, key: string): AttackChecks[string] {
-  return async ({ h, expect }) => {
-    const run = bindings[key];
-    if (!run) throw new Error(`the parked binding of ${key} is gone`);
-    const at = key.lastIndexOf('.');
-    h.currentStep = key;
-    await run({ h, expect, feature: { id: key.slice(0, at) } as Feature, step: { id: key.slice(at + 1) } as Step });
-  };
-}
-
 const checks: AttackChecks = {
-  'a link stops when its linker is removed': parked(gitBound, 'sites.git.sync.ac20'),
-
   'forged push events change nothing': async ({ h, expect }) => {
     const { site, repository } = await linkedSite(h, expect, 'forged');
     const before = await versionOf(h, expect, site);

@@ -4,12 +4,13 @@
 
 import { useEffect, useRef } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
-import { useBootSession } from '../api/boot.ts';
 import { useApp } from '../app-context.tsx';
 import { isTimeZone } from '@mados/shared/local-time';
-import { deviceHourCycle, hourCycleOf } from '../i18n/format.ts';
+import { initialClock } from '../i18n/device-clock.ts';
 import { isLocale } from '../i18n/translator.ts';
 import type { Preferences } from '../preferences.ts';
+
+const DATE_LOCALES = { 'month-day-year': 'en-US', 'day-month-year': 'en-GB', 'year-month-day': 'en-CA' } as const;
 
 type Synced = Pick<Preferences, 'locale' | 'timeZone' | 'hourCycle'>;
 
@@ -20,38 +21,26 @@ export function PreferencesSync() {
   const { prefs, setPrefs } = useApp();
   const { change } = useApi();
   const saved = useToolQuery('users.preferences.get', {});
-  const session = useBootSession();
   const known = useRef<Synced | null>(null);
   const adopting = useRef(false);
-  const clockCountry = useRef<string | null>(null);
-  const choseClock = useRef(false);
 
   useEffect(() => {
     const read = saved.data;
-    if (!read) return;
-    const chosen = read.saved.clock || choseClock.current;
-    if (!chosen && session.data === undefined && session.error === null) return;
-    const country = session.data?.country ?? null;
-    const business = hourCycleOf(country) ?? deviceHourCycle();
-    const current = pick(prefs);
-    let theirs: Synced;
-    if (known.current === null) {
-      const language = read.language.split('-')[0] ?? read.language;
-      theirs = {
-        locale: read.saved.language && isLocale(language) ? language : current.locale,
-        timeZone: read.saved.timeZone && isTimeZone(read.timeZone) ? read.timeZone : current.timeZone,
-        hourCycle: read.saved.clock ? (read.clock === '24h' ? 'h23' : 'h12') : business,
-      };
-    } else if (!chosen && country !== clockCountry.current) {
-      theirs = { ...known.current, hourCycle: business };
-    } else return;
-    clockCountry.current = country;
+    if (!read || known.current) return;
+    const language = read.language.split('-')[0] ?? read.language;
+    const device = initialClock();
+    const theirs: Synced = {
+      locale: read.saved.language && isLocale(language) ? language : prefs.locale,
+      timeZone: read.saved.timeZone && isTimeZone(read.timeZone) ? read.timeZone : prefs.timeZone,
+      hourCycle: read.saved.clock ? (read.clock === '24h' ? 'h23' : 'h12') : device.hourCycle,
+    };
+    const dateLocale = read.saved.dateFormat ? DATE_LOCALES[read.dateFormat] : device.locale;
     known.current = theirs;
-    if (!same(theirs, current)) {
+    if (!same(theirs, prefs) || dateLocale !== prefs.dateLocale) {
       adopting.current = true;
-      setPrefs(theirs);
+      setPrefs({ ...theirs, dateLocale });
     }
-  }, [saved.data, session.data, session.error, prefs, setPrefs]);
+  }, [saved.data, prefs, setPrefs]);
 
   useEffect(() => {
     const was = known.current;
@@ -63,7 +52,6 @@ export function PreferencesSync() {
     }
     if (same(now, was)) return;
     known.current = now;
-    if (now.hourCycle !== was.hourCycle) choseClock.current = true;
     change('users.preferences.set', {
       ...(now.locale === was.locale ? {} : { language: now.locale }),
       ...(now.timeZone === was.timeZone ? {} : { timeZone: now.timeZone }),

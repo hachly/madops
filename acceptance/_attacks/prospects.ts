@@ -5,10 +5,9 @@
 import { randomUUID } from 'node:crypto';
 import type { AttackChecks } from '../../tests/src/acceptance/attacks.ts';
 import type { Harness } from '../../tests/src/boot.ts';
-import type { Bindings, Expect, Feature, Step } from '../../tests/src/acceptance/types.ts';
+import type { Expect } from '../../tests/src/acceptance/types.ts';
 import { call, done, rest } from '../_support/steps.ts';
 import * as M from '../contracts/marketing.ts';
-import prospectsBound, { failing as prospectsFailing } from '../marketing/prospects.spec.ts';
 
 const SAM = 'Sam';
 const BIRCH_ADMIN = 'Birch Admin';
@@ -33,18 +32,7 @@ async function northwindAudit(h: Harness, expect: Expect) {
   return { prospect: p, audit: a };
 }
 
-function parked(bindings: Bindings, key: string): AttackChecks[string] {
-  return async ({ h, expect }) => {
-    const run = bindings[key];
-    if (!run) throw new Error(`the parked binding of ${key} is gone`);
-    const at = key.lastIndexOf('.');
-    await run({ h, expect, feature: { id: key.slice(0, at) } as Feature, step: { id: key.slice(at + 1) } as Step });
-  };
-}
-
 const checks: AttackChecks = {
-  'an assistant enrolling 50 prospects in an email workflow asks first': parked({ ...prospectsBound, ...prospectsFailing }, 'marketing.prospect.find.ac6'),
-
   "another Sub-account sees Acme's prospects and audits as missing": async ({ h, expect }) => {
     const { prospect, audit } = await northwindAudit(h, expect);
     const birch = rest(h, BIRCH_ADMIN, 'Birch');

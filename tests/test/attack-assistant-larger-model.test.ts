@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { DEFAULT_MODELS, DEFAULT_PRO_MODEL } from '@mados/ai';
+import { DEFAULT_PRO_MODEL } from '@mados/ai';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { OWN_MODEL_PROVIDERS } from '../src/fakes-ai.ts';
 import { boot } from '../src/index.ts';
@@ -26,7 +26,7 @@ const KIM = 'Kim';
 const LEE = 'Lee';
 const USER = 'Acme User';
 const AUTO = { mode: 'auto' };
-const EVERYDAY = DEFAULT_MODELS.text;
+const EVERYDAY = 'gemini-4-neon';
 const LARGER = DEFAULT_PRO_MODEL;
 const named = (model: string): string => (model === LARGER ? 'larger' : model === EVERYDAY ? 'everyday' : model);
 
@@ -529,7 +529,9 @@ describe("the panel's model picker, in the browser", () => {
     await page.getByTestId('assistant-model-menu').waitFor({ timeout: 10_000 });
     const larger = page.getByTestId('assistant-model-larger');
     await larger.waitFor({ timeout: 30_000 });
+    expect(await page.getByTestId('assistant-model-everyday').innerText()).toContain(EVERYDAY);
     const hint = (await larger.innerText()).replace(/\s+/g, ' ');
+    expect(hint).toContain(LARGER);
     await larger.click();
     const picked = await named_('Larger');
 

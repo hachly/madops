@@ -2,18 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { channelNetwork, channelSeam, channelSendEither, channelSendHandles, createConversations, relayChannelProvider, type ChannelProvider } from '@mados/conversations';
-import { findProviderConnection } from '@mados/db';
+import { channelNetwork, channelSeam, channelSendEither, channelSendHandles, relayChannelProvider, type ChannelProvider } from '@mados/conversations';
 import { relaySendProvider, sendSeam, servedSendProvider, type SendProvider } from '@mados/engine';
 import { FILES_SEAM, relaySignIn, stageReleasable } from '@mados/relay';
 import type { FakeProviders } from '../fakes.ts';
-import { postgresFileStore } from '@mados/records';
-import { searchIndexFromEnv } from '@mados/search';
 import { TEXTS_PATH, TEXT_STATUS_PATH } from '@mados/twilio';
 import type pg from 'pg';
 import { seededSenders } from '../seed.ts';
 import { textingNumber } from '../texting-number.ts';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
+import { bridgeMethods, bridged } from '../rust-server.ts';
 import { withEmptyWallet } from './wallet.ts';
 
 let made = Math.floor(Math.random() * 5000);
@@ -153,7 +152,7 @@ function relayedChannels(fakes: FakeProviders, own: Readonly<Partial<Record<stri
 export default defineHarnessModule({
   name: 'conversations',
   after: ['contacts'],
-  compose({ pools, db, now, fakes, options, harness }) {
+  compose({ pools, fakes, options, harness, rust }) {
     const senders = seededSenders();
     const inboxNumbers = new Map<string, ReturnType<typeof textingNumber>>();
     function inboxNumber(context: ObjectMakerContext): ReturnType<typeof textingNumber> {
@@ -189,36 +188,51 @@ export default defineHarnessModule({
     }
     const own = fakes.channelProviders();
     const relayed = options.relay?.channels ? relayedChannels(fakes, own) : null;
-    const conversations = createConversations({
-      guidePrice(item, units) {
-        const guide = harness().workerParts.reservations?.guidePrice;
-        if (!guide) throw new Error('the Conversations guide needs the Wallet price book');
-        return guide(item, units);
+    const providers = relayed ? { ...own, ...relayed.providers } : own;
+    const textRamp = { newForDays: 30, perDay: [100_000] };
+    async function defaultSender(place: { subAccountId: string; accountId: string }): Promise<string | null> {
+      const { rows } = await pools.migrator.query<{ name: string }>('SELECT name FROM sub_accounts WHERE id = $1 AND account_id = $2', [place.subAccountId, place.accountId]);
+      const name = rows[0]?.name;
+      return name === undefined ? null : (senders.get(name) ?? null);
+    }
+    const numbers = {
+      secret: (n: string) => fakes.sms.account(n).authToken,
+      async urls(path: string) {
+        const { rows } = await pools.migrator.query<{ host: string }>("SELECT host FROM identity.hosts WHERE kind = 'app' ORDER BY host");
+        return rows.flatMap((row) => [`https://${row.host}${path}`, `https://${row.host}${TEXTS_PATH}`, `https://${row.host}${TEXT_STATUS_PATH}`]);
       },
-      db,
-      files: postgresFileStore(pools.migrator),
-      now,
-      providers: relayed ? { ...own, ...relayed.providers } : own,
-      textRamp: { newForDays: 30, perDay: [100_000] },
-      findConnection: (provider, ref) => findProviderConnection(pools.app, provider, ref),
-      search: searchIndexFromEnv(process.env, pools.migrator.options),
-      async defaultSender(place) {
-        const { rows } = await pools.migrator.query<{ name: string }>('SELECT name FROM sub_accounts WHERE id = $1 AND account_id = $2', [place.subAccountId, place.accountId]);
-        const name = rows[0]?.name;
-        return name === undefined ? null : (senders.get(name) ?? null);
-      },
-      numbers: {
-        secret: (n) => fakes.sms.account(n).authToken,
-        async urls(path) {
-          const { rows } = await pools.migrator.query<{ host: string }>("SELECT host FROM identity.hosts WHERE kind = 'app' ORDER BY host");
-          return rows.flatMap((row) => [`https://${row.host}${path}`, `https://${row.host}${TEXTS_PATH}`, `https://${row.host}${TEXT_STATUS_PATH}`]);
-        },
-      },
-    });
+    };
+    const shapes: Record<string, { methods: string[]; signInRequired: boolean | null }> = {};
+    for (const [channel, provider] of Object.entries<ChannelProvider>(providers)) {
+      if (!provider) continue;
+      const methods = Object.entries(provider).filter(([, value]) => typeof value === 'function').map(([key]) => key);
+      const prefix = `fakes/channels/${channel}`;
+      const calls = methods.filter((method) => method !== 'forSubAccount');
+      bridgeMethods((route, handler) => rust.bridge(route, handler), prefix, provider, calls);
+      const scope = provider.forSubAccount?.bind(provider);
+      if (scope) {
+        for (const method of calls) {
+          rust.bridge(`${prefix}/forSubAccount/${method}`, bridged((id, ...args) => {
+            const scoped = scope(String(id));
+            const run: unknown = Reflect.get(scoped, method);
+            if (typeof run !== 'function') throw new Error(`${prefix} has no method ${method}`);
+            return Reflect.apply(run, scoped, args) as unknown;
+          }));
+        }
+      }
+      const signIn: ChannelProvider['signIn'] = provider.signIn;
+      if (signIn) {
+        rust.bridge(`${prefix}/signIn.authorize`, bridged((...args) => signIn.authorize(...(args as Parameters<typeof signIn.authorize>))));
+        rust.bridge(`${prefix}/signIn.checkState`, bridged((...args) => signIn.checkState(...(args as Parameters<typeof signIn.checkState>))));
+      }
+      shapes[channel] = { methods, signInRequired: signIn ? signIn.required : null };
+    }
+    rust.bridge('conversations/harness', bridged(() => ({ channels: shapes, textRamp })));
+    rust.bridge('conversations/defaultSender', bridged((place) => defaultSender(place as { subAccountId: string; accountId: string })));
+    rust.bridge('conversations/numberSecret', bridged((n) => numbers.secret(n as string)));
+    rust.bridge('conversations/numberUrls', bridged((path) => numbers.urls(path as string)));
     return {
-      tools: conversations.tools,
-      undoTargets: conversations.undoTargets,
-      fileOwners: conversations.fileOwners,
+      tools: moduleTools('conversations'),
       sendProviders: { ...(texts ? { sms: relaySendProvider(fakes.relay.connector, 'sms'), mms: relaySendProvider(fakes.relay.connector, 'mms', undefined, { stage: (file, request) => stageReleasable(fakes.relay.connector.seam(FILES_SEAM), (asked) => fakes.relay.fetch(asked), { name: file.fileName, contentType: file.contentType, content: Buffer.from(file.contentBase64, 'base64'), ...(request.subAccountId === undefined ? {} : { subAccountId: request.subAccountId }) }) }) } : {}), ...relayed?.sends },
       webhooks: { twilio: 'conversations.events.receive', meta: 'conversations.events.receive', telegram: 'conversations.events.receive', tiktok: 'conversations.events.receive' },
       makers: {

@@ -161,7 +161,7 @@ function JoinRow({ group }: { group: MemberHome['groupsToJoin'][number] }) {
         <Badge tone="neutral">{t('portal.m.g.invitationOnly')}</Badge>
       )}
       <Dialog open={asking} onOpenChange={setAsking}>
-        <DialogContent title={t('portal.m.g.askTitle', { name: group.name })} description={t('portal.m.g.askHint')} closeLabel={t('shell.close')} data-testid="member-group-ask-dialog">
+        <DialogContent title={t('portal.m.g.askTitle', { name: group.name })} closeLabel={t('shell.close')} data-testid="member-group-ask-dialog">
           <form
             className="flex flex-col gap-4"
             noValidate
@@ -363,7 +363,7 @@ function TermsDialog({ group, open, onAnswer }: { group: OpenGroup; open: boolea
   const { t } = useApp();
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onAnswer(false))}>
-      <DialogContent title={t('portal.m.g.termsTitle', { name: group.name })} description={t('portal.m.g.termsHint')} closeLabel={t('shell.close')} data-testid="member-terms">
+      <DialogContent title={t('portal.m.g.termsTitle', { name: group.name })} closeLabel={t('shell.close')} data-testid="member-terms">
         <p className="max-h-80 overflow-y-auto whitespace-pre-wrap rounded-md border border-border p-3 text-body text-text">{group.terms}</p>
         <Button variant="primary" className="self-end" onClick={() => onAnswer(true)} data-testid="member-terms-accept">
           {t('portal.m.g.termsAccept')}
@@ -378,7 +378,7 @@ function Channel({ group, channel }: { group: OpenGroup; channel: OpenGroup['cha
   const posts = useToolQuery('memberships.posts.list', channel.locked ? null : { channelId: channel.id, limit: 50 });
   if (channel.locked)
     return (
-      <Notice tone="info" title={t('portal.m.g.lockedTitle', { name: channel.name })} description={channel.description || t('portal.m.g.lockedHint')} data-testid="member-channel-locked" />
+      <Notice tone="info" title={t('portal.m.g.lockedTitle', { name: channel.name })} description={channel.description || null} data-testid="member-channel-locked" />
     );
   return (
     <div className="flex flex-col gap-3" data-testid="member-feed">

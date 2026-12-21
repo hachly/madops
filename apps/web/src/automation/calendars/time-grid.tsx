@@ -3,17 +3,17 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { cn } from '@mados/ui';
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
 import { useApp } from '../../app-context.tsx';
-import { instantOf, place, sideBySide, wallClock, type Placed, type Slotted } from './calendar-layout.ts';
+import { bookingLines, HOUR, instantOf, place, sideBySide, wallClock, type Placed, type Slotted } from './calendar-layout.ts';
 import { LOOK_BLOCK, LOOK_DOT, lookOf, useCalendarWords, type CalendarWords } from './calendar-words.ts';
 import { useBookingDrag, type DragHandlers, type Dragging } from './booking-drag.ts';
-import { useBookingNames, useStaffLine, type ListedBooking } from './booking-names.ts';
+import { useBookingNames, useStaffLines, type ListedBooking } from './booking-names.ts';
 import { appointmentKey } from './occurrence.ts';
 import type { CalendarRow } from './types.ts';
 import type { BlockShown } from './block-sheet.tsx';
 
-export const HOUR = 96;
+export { HOUR };
 const SNAP = 15;
 const DAY_MS = 86_400_000;
 const HOURS = Array.from({ length: 24 }, (_, h) => h);
@@ -62,7 +62,7 @@ export function TimeGrid({ days, bookings, busy, blocks = [], onOpenBlock, calen
   const [drag, setDrag] = useState<{ key: string; dayIndex: number; from: number } | null>(null);
   const [pending, setPending] = useState<Record<string, { date: string; from: number }>>({});
 
-  useEffect(() => setPending({}), [bookings]);
+  useEffect(() => setPending((old) => Object.keys(old).length ? {} : old), [bookings]);
 
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date().toISOString()), 60_000);
@@ -98,36 +98,46 @@ export function TimeGrid({ days, bookings, busy, blocks = [], onOpenBlock, calen
       ...blocks.map((block) => ({ kind: 'block' as const, block })),
     ];
     const spanOf = (i: Item) => (i.kind === 'booking' ? i.booking : i.kind === 'busy' ? i.busy : i.block);
-    const long = (i: Item) => Date.parse(spanOf(i).end) - Date.parse(spanOf(i).start) >= DAY_MS;
+    const timed: Item[] = [];
     const covers = new Map<string, Item[]>(days.map((d) => [d, []]));
-    for (const item of items.filter(long)) {
-      const from = wallClock(spanOf(item).start, zone);
-      const to = wallClock(spanOf(item).end, zone);
+    for (const item of items) {
+      const span = spanOf(item);
+      if (Date.parse(span.end) - Date.parse(span.start) < DAY_MS) {
+        timed.push(item);
+        continue;
+      }
+      const from = wallClock(span.start, zone);
+      const to = wallClock(span.end, zone);
       for (const d of days) if (d >= from.date && (d < to.date || (d === to.date && to.minutes > 0))) covers.get(d)?.push(item);
     }
-    return { timed: items.filter((i) => !long(i)), allDay: covers };
+    return { timed, allDay: covers };
   }, [bookings, busy, blocks, zone, days]);
   const hasAllDay = [...allDay.values()].some((list) => list.length > 0);
 
-  const byDay = useMemo(() => {
-    const items = timed;
-    const placed = place(
-      items,
+  const placed = useMemo(
+    () => place(
+      timed,
       (i) => (i.kind === 'booking' ? appointmentKey(i.booking) : i.kind === 'busy' ? `busy-${i.busy.userId}-${i.busy.start}` : `block-${i.block.id}-${i.block.start}`),
       (i) => (i.kind === 'booking' ? i.booking : i.kind === 'busy' ? i.busy : i.block),
       zone,
-    ).map((p): Placed<Item> => {
+    ),
+    [timed, zone],
+  );
+  const byDay = useMemo(() => {
+    const positioned = placed.map((p): Placed<Item> => {
       const moved = pending[p.key];
       return moved ? { ...p, date: moved.date, from: moved.from, to: moved.from + (p.to - p.from) } : p;
     });
-    return new Map(days.map((d) => [d, sideBySide(placed.filter((p) => p.date === d))]));
-  }, [timed, zone, days, pending]);
+    return new Map(days.map((d) => [d, sideBySide(positioned.filter((p) => p.date === d))]));
+  }, [placed, days, pending]);
 
   const visibleBookings = useMemo(() => [
     ...[...byDay.values()].flatMap(slots => slots.flatMap(({ item }) => item.kind === 'booking' ? [item.booking] : [])),
     ...[...allDay.values()].flatMap(items => items.flatMap(item => item.kind === 'booking' ? [item.booking] : [])),
   ], [byDay, allDay]);
   const nameOf = useBookingNames(visibleBookings);
+  const staffLine = useStaffLines([...byDay.values()].some((slots) => slots.some((slot) => slot.item.kind === 'booking' && slot.item.booking.userIds.length > 0 && linesOf(slot) > 3)));
+  const names = useMemo(() => new Map(calendars.map((c) => [c.id, c.name])), [calendars]);
 
   const nowAt = wallClock(now, zone);
   const nowIndex = days.indexOf(nowAt.date);
@@ -140,7 +150,10 @@ export function TimeGrid({ days, bookings, busy, blocks = [], onOpenBlock, calen
     return { key: d.key, dayIndex, from };
   };
   const { handlers, clickEndsDrag, touching } = useBookingDrag<Origin>({
-    onMove: (d) => setDrag(landing(d)),
+    onMove: (d) => {
+      const next = landing(d);
+      setDrag((old) => old?.key === next.key && old.dayIndex === next.dayIndex && old.from === next.from ? old : next);
+    },
     onCancel: () => setDrag(null),
     onDrop: (d) => {
       const target = landing(d);
@@ -170,13 +183,10 @@ export function TimeGrid({ days, bookings, busy, blocks = [], onOpenBlock, calen
           const isToday = date === today;
           const countWords = count ? t('calendars.grid.dayCount', { count: format.number(count) }) : t('calendars.grid.dayFree');
           const body = (
-            <>
-              <span className={cn('flex max-w-full overflow-hidden', days.length > 1 ? 'flex-col sm:flex-row sm:items-baseline sm:gap-1.5' : 'items-baseline gap-1.5')}>
-                <span className={cn('text-small', isToday ? 'text-text-accent' : 'text-text-muted')}>{words.weekday(date)}</span>
-                <span className={cn('text-title-sm', isToday ? 'text-text-accent' : 'text-text')}>{words.dayNumber(date)}</span>
-              </span>
-              <span className={cn('max-w-full truncate text-caption text-text-muted', days.length > 1 && 'max-sm:hidden')}>{countWords}</span>
-            </>
+            <span className={cn('flex max-w-full overflow-hidden', days.length > 1 ? 'flex-col sm:flex-row sm:items-baseline sm:gap-1.5' : 'items-baseline gap-1.5')}>
+              <span className={cn('text-small', isToday ? 'text-text-accent' : 'text-text-muted')}>{words.weekday(date)}</span>
+              <span className={cn('text-title-sm', isToday ? 'text-text-accent' : 'text-text')}>{words.dayNumber(date)}</span>
+            </span>
           );
           const look = cn(
             'relative flex h-14 min-w-0 flex-1 flex-col items-start justify-center overflow-hidden border-s border-border px-1.5 text-start sm:px-3',
@@ -259,15 +269,16 @@ export function TimeGrid({ days, bookings, busy, blocks = [], onOpenBlock, calen
                     slot={slot}
                     booking={slot.item.booking}
                     name={nameOf(slot.item.booking)}
-                    calendar={calendars.find((c) => c.id === (slot.item.kind === 'booking' ? slot.item.booking.calendarId : ''))?.name ?? ''}
+                    calendar={names.get(slot.item.booking.calendarId) ?? ''}
+                    staffLine={staffLine}
                     seatsLeft={seatsLeft?.get(`${slot.item.booking.calendarId} ${slot.item.booking.start}`) ?? null}
                     width={columnWidth * slot.width}
                     dragging={drag?.key === slot.key}
                     touching={touching === slot.key}
-                    drag={handlers(slot.key, { dayIndex, from: slot.from, length: slot.to - slot.from })}
-                    onOpen={() => {
-                      if (!clickEndsDrag(slot.key)) onOpen(slot.key);
-                    }}
+                    dayIndex={dayIndex}
+                    handlers={handlers}
+                    clickEndsDrag={clickEndsDrag}
+                    onOpen={onOpen}
                   />
                 ),
               )}
@@ -289,7 +300,7 @@ export function TimeGrid({ days, bookings, busy, blocks = [], onOpenBlock, calen
 
 function DropShadow({ drag, byDay }: { drag: { key: string; from: number }; byDay: Map<string, Slotted<Item>[]> }) {
   const words = useCalendarWords();
-  const slot = [...byDay.values()].flat().find((s) => s.key === drag.key);
+  const slot = useMemo(() => [...byDay.values()].flat().find((s) => s.key === drag.key), [byDay, drag.key]);
   if (!slot) return null;
   const length = slot.to - slot.from;
   return (
@@ -375,19 +386,22 @@ interface BookingBlockProps {
   width: number;
   dragging: boolean;
   touching: boolean;
-  drag: DragHandlers;
-  onOpen: () => void;
+  dayIndex: number;
+  handlers: (key: string, origin: Origin) => DragHandlers;
+  clickEndsDrag: (key: string) => boolean;
+  onOpen: (key: string) => void;
+  staffLine: (ids: readonly string[]) => string;
   seatsLeft?: number | null;
 }
 
-const linesIn = (height: number) => Math.max(1, Math.floor((height - 8) / 18));
+const linesOf = ({ from, to, coveredFrom }: Slotted<Item>) => bookingLines((coveredFrom ?? to) - from);
 
-function BookingBlock({ words, slot, booking, name, calendar, width, dragging, touching, drag, onOpen, seatsLeft = null }: BookingBlockProps) {
+const BookingBlock = memo(function BookingBlock({ words, slot, booking, name, calendar, width, dragging, touching, dayIndex, handlers, clickEndsDrag, onOpen, staffLine, seatsLeft = null }: BookingBlockProps) {
   const { t, format } = useApp();
-  const staff = useStaffLine(booking.userIds);
   const look = lookOf(booking.status);
   const height = ((slot.to - slot.from) / 60) * HOUR - 2;
-  const lines = linesIn(slot.coveredFrom === null ? height : ((slot.coveredFrom - slot.from) / 60) * HOUR - 2);
+  const lines = linesOf(slot);
+  const staff = lines > 3 ? staffLine(booking.userIds) : '';
   const narrow = width < 120;
   const range = words.timeRange(booking.start, booking.end);
   const room = width - 4 - (narrow ? 10 : 16);
@@ -421,9 +435,9 @@ function BookingBlock({ words, slot, booking, name, calendar, width, dragging, t
       aria-label={label}
       onClick={(event) => {
         event.stopPropagation();
-        onOpen();
+        if (!clickEndsDrag(slot.key)) onOpen(slot.key);
       }}
-      {...drag}
+      {...handlers(slot.key, { dayIndex, from: slot.from, length: slot.to - slot.from })}
       data-testid="booking-event"
       data-status={booking.status}
     >
@@ -452,4 +466,4 @@ function BookingBlock({ words, slot, booking, name, calendar, width, dragging, t
       )}
     </button>
   );
-}
+});

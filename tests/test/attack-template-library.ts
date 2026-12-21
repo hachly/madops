@@ -290,7 +290,7 @@ export async function dashboardsFromEveryTemplate(h: Harness): Promise<void> {
       if (names.some((n) => n.startsWith('Kestrel overview'))) broken.push("the New dashboard library in Harbor's Acme shows Kestrel's dashboard template");
       if (pick === 'Business overview') {
         const card = ((await page.getByTestId('template-Business overview').first().innerText().catch(() => '')) || '').replace(/\s+/g, ' ');
-        if (!card.includes('New contacts, Won revenue')) broken.push(`the Business overview card does not preview its widgets' titles: "${card}"`);
+        if (!card.includes('New Contacts, Won revenue')) broken.push(`the Business overview card does not preview its widgets' titles: "${card}"`);
         if (/(^|[^,]), ,|,\s*,|undefined|null/.test(card)) broken.push(`the Business overview card previews an empty or missing title: "${card}"`);
       }
       await choose(page, 'template', pick);

@@ -5,14 +5,14 @@
 export { cn } from './cn.ts';
 export { isApple, matchesShortcut, shortcutLabel, type KeyLike } from './keys.ts';
 export { avatarSlot, initials } from './theme/avatar.ts';
-export { brandStyleSheet, checkBrandColours, contrastRatio, readableAccentText, type BrandColours, type BrandProblem, type BrandThemeColours, type Theme } from './theme/brand.ts';
+export { brandStyleSheet, checkBrandColours, chosenAccent, contrastRatio, readableAccentText, type BrandColours, type BrandProblem, type BrandThemeColours, type Theme } from './theme/brand.ts';
 export { colourNames, defaultDensity, density, typeStyleNames } from './tokens.generated.ts';
 
 export { Button, buttonStyles, type ButtonProps } from './components/button.tsx';
 export { AiComposer, ModelPicker, type AiComposerProps, type ComposerChip, type ComposerText, type ModelOption, type ModelPickerProps } from './components/ai.tsx';
 export { appendWords, useDictation, type DictationState, type RecordedAudio } from './recorder.ts';
 export { Avatar, Badge, badgeStyles, BrandLogo, BrandMark, Icon, Input, Kbd, Label, Mono, Separator, type AvatarProps, type BrandLogoProps, type BrandMarkProps, type IconProps } from './components/basics.tsx';
-export { Checkbox, Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue, Switch } from './components/controls.tsx';
+export { Checkbox, RowCheckbox, Select, SelectContent, SelectGroup, SelectItem, SelectTrigger, SelectValue, Switch } from './components/controls.tsx';
 export {
   BulkBar,
   Card,

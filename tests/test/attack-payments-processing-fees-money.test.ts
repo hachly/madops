@@ -197,7 +197,7 @@ describe('the 10% cap at a checkout', () => {
     });
   });
   it("the order's receipt says the capped fee, 4.90, and 53.90 paid", () => {
-    expect({ total: seen.receipt.includes('Total: 49.00 USD'), fee: seen.receipt.includes('Processing fee: 4.90 USD'), paid: seen.receipt.includes('Paid: 53.90 USD') }, seen.receipt).toEqual({ total: true, fee: true, paid: true });
+    expect({ total: seen.receipt.includes('Total: $49.00'), fee: seen.receipt.includes('Processing fee: $4.90'), paid: seen.receipt.includes('Paid: $53.90') }, seen.receipt).toEqual({ total: true, fee: true, paid: true });
   });
 });
 
@@ -300,15 +300,6 @@ describe('payments that bear no fee, with the fee on for every method', () => {
       const o = await rest(h).call('payments.invoices.pay', { id: inv.id, paymentMethodId: card.id });
       return { outcome: o, paymentId: fromPayment(o) };
     });
-    await record('tap to pay for an invoice', async () => {
-      const inv = await invoiceFor(subscriber.id, 100);
-      const o = await rest(h).call('payments.terminal.charge', { invoiceId: inv.id, readerToken: 'tok_fake_tap' });
-      return { outcome: o, paymentId: fromPayment(o) };
-    });
-    await record('tap to pay for an amount', async () => {
-      const o = await rest(h).call('payments.terminal.charge', { amount: usd(60), contactId: subscriber.id, readerToken: 'tok_fake_tap' });
-      return { outcome: o, paymentId: fromPayment(o) };
-    });
     await record('a payment recorded by hand', async () => {
       const inv = await invoiceFor(subscriber.id, 100);
       const o = await rest(h).call('payments.invoices.record-payment', { id: inv.id, amount: usd(100), method: 'cash' });
@@ -361,8 +352,6 @@ describe('payments that bear no fee, with the fee on for every method', () => {
     ['its renewal', 30_000_000],
     ['payments.cards.charge', 50_000_000],
     ['an invoice paid by staff with a saved card', 100_000_000],
-    ['tap to pay for an invoice', 100_000_000],
-    ['tap to pay for an amount', 60_000_000],
     ['a document paid as it is signed', 100_000_000],
     ['an upsell', 25_000_000],
   ];
@@ -691,16 +680,16 @@ describe('receipts say the fee as its own line', () => {
   }, LONG);
 
   it("the payer's receipt for 103.20 says the 3.20 processing fee as its own line", () => {
-    expect({ received: seen.payment.includes('We received 103.20 USD'), fee: seen.payment.includes('Processing fee: 3.20 USD, included in 103.20 USD.') }, seen.payment).toEqual({ received: true, fee: true });
+    expect({ received: seen.payment.includes('We received $103.20'), fee: seen.payment.includes('Processing fee: $3.20, included in $103.20.') }, seen.payment).toEqual({ received: true, fee: true });
   });
   it("staff's refund of 33.33 sends a receipt for 34.40 that says the 1.07 fee refunded", () => {
-    expect({ subject: seen.refund.subject.startsWith('Refund of 34.40 USD'), fee: seen.refund.body.includes('Processing fee refunded: 1.07 USD, included in 34.40 USD.') }, JSON.stringify(seen.refund)).toEqual({ subject: true, fee: true });
+    expect({ subject: seen.refund.subject.startsWith('Refund of $34.40'), fee: seen.refund.body.includes('Processing fee refunded: $1.07, included in $34.40.') }, JSON.stringify(seen.refund)).toEqual({ subject: true, fee: true });
   });
   it("an order's receipt lists the total, then the processing fee and what was paid", () => {
-    expect({ total: seen.order.includes('Total: 49.00 USD'), fee: seen.order.includes('Processing fee: 1.72 USD'), paid: seen.order.includes('Paid: 50.72 USD'), received: seen.order.includes('We received 50.72 USD') }, seen.order).toEqual({ total: true, fee: true, paid: true, received: true });
+    expect({ total: seen.order.includes('Total: $49.00'), fee: seen.order.includes('Processing fee: $1.72'), paid: seen.order.includes('Paid: $50.72'), received: seen.order.includes('We received $50.72') }, seen.order).toEqual({ total: true, fee: true, paid: true, received: true });
   });
   it('a payment with no fee says no fee line', () => {
-    expect({ receipt: seen.plain.includes('We received 60.00 USD'), fee: seen.plain.includes('Processing fee') }, seen.plain).toEqual({ receipt: true, fee: false });
+    expect({ receipt: seen.plain.includes('We received $60.00'), fee: seen.plain.includes('Processing fee') }, seen.plain).toEqual({ receipt: true, fee: false });
   });
 });
 

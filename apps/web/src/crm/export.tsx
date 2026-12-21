@@ -7,6 +7,7 @@ import { Download } from 'lucide-react';
 import { useState } from 'react';
 import { useApi } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
+import { matchingIds } from '../records/list/bulk-actions.tsx';
 import { isLinkedKey } from '../records/list/linked-fields.ts';
 import type { BulkContext } from '../records/list/record-list.tsx';
 import type { RecordKindConfig } from '../records/types.ts';
@@ -37,10 +38,11 @@ export function ExportButton({ kind, bulk, lead, allowed }: ExportButtonProps) {
   if (!tools) return null;
 
   const run = async () => {
-    const selection = bulk.selection();
-    if (!selection) return;
+    const chosen = bulk.selection();
+    if (!chosen) return;
     setBusy(true);
     try {
+      const selection = 'matching' in chosen ? { ids: await matchingIds(api, kind, chosen) } : chosen;
       const columns = [...new Set([...lead, ...bulk.columns.filter((key) => allowed(key) && (!isLinkedKey(key) || (tools.linked !== undefined && key.startsWith(tools.linked))))])];
       let job = await api.callNamed<ExportJob>(tools.start, { selection, columns });
       while (job.status !== 'finished') {

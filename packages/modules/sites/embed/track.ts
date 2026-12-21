@@ -35,6 +35,7 @@ async function start(): Promise<void> {
   const script = ownScript('data-site-key');
   if (script === null) return;
   const { key, base } = script;
+  const capture = document.currentScript?.getAttribute('data-capture') !== 'off';
   const marked = window as unknown as { __psTrack?: Record<string, true> };
   if (marked.__psTrack?.[key]) return;
   marked.__psTrack = { ...marked.__psTrack, [key]: true };
@@ -55,9 +56,9 @@ async function start(): Promise<void> {
   const api = await apiOf(base, key);
   if (api === null) return;
   const TOKEN = `ps-track:${key}`;
-  const CHOICE = `ps-track-choice:${key}`;
+  const CHOICE = key.startsWith('trk_') ? `ps-track-choice:${key}` : `ps-consent:${key}`;
   const call = visitorCaller(api, `ps-track-session:${key}`, { keep: () => stored(TOKEN) !== null });
-  const device = () => stored(TOKEN) ?? stored(CHOICE);
+  const device = () => stored(CHOICE) ?? stored(TOKEN);
   let chain: Promise<void> = Promise.resolve();
   const then = (work: () => Promise<void>) => {
     chain = chain.then(work).catch(() => undefined);
@@ -144,11 +145,11 @@ async function start(): Promise<void> {
   }
   window.addEventListener('popstate', () => void record());
 
-  document.addEventListener(
+  if (capture) document.addEventListener(
     'submit',
     (event) => {
       const form = event.target;
-      if (!(form instanceof HTMLFormElement)) return;
+      if (!(form instanceof HTMLFormElement) || form.hasAttribute('data-ps-form') || form.querySelector('input[name="_revision"]')) return;
       const fields: Record<string, string> = {};
       for (const element of Array.from(form.elements)) {
         if (!(element instanceof HTMLInputElement || element instanceof HTMLSelectElement || element instanceof HTMLTextAreaElement)) continue;

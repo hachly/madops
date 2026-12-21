@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { isBuiltInRole, type RoleRef, type Source, type WorkflowAiStep, type WorkflowIdentity } from '@mados/roles';
-import { isPrincipalKind, isUuid, newId, type Principal, type PrincipalKind } from '@mados/shared';
+import { isPrincipalKind, isUuid, newId, type PrincipalKind } from '@mados/shared';
 import type pg from 'pg';
 import { checkout } from './checkout.ts';
 import { compile, WorkflowDefinition, type Program, type WorkflowDefinitionInput } from './definition.ts';
@@ -37,10 +37,6 @@ export interface PublishInput {
 export interface SystemPublishInput extends PublishInput {
   accountId: string;
   subAccountId: string | null;
-}
-
-interface Queryable {
-  query: pg.ClientBase['query'];
 }
 
 function isPool(target: pg.Pool | pg.ClientBase): target is pg.Pool {
@@ -94,23 +90,6 @@ export async function publishWorkflowVersion(target: pg.Pool | pg.ClientBase, in
   } finally {
     done();
   }
-}
-
-export async function unpublishWorkflow(tx: Queryable, workflowId: string): Promise<boolean> {
-  const { rows } = await tx.query<{ ok: boolean }>('SELECT engine.unpublish_workflow($1) AS ok', [workflowId]);
-  return rows[0]?.ok === true;
-}
-
-export async function keptPublisher(tx: Queryable, workflowId: string): Promise<Pick<PublishInput, 'publisherRole' | 'publisherUserId' | 'publisherGrant'> | null> {
-  const { rows } = await tx.query<{ publisher_role: unknown; publisher_user_id: string | null }>(
-    `SELECT publisher_role, publisher_user_id FROM engine.workflow_version
-      WHERE account_id = tenancy.account_id() AND sub_account_id = tenancy.sub_account_id() AND workflow_id = $1 AND retired_at IS NULL
-      ORDER BY version DESC LIMIT 1`,
-    [workflowId],
-  );
-  const row = rows[0];
-  if (!row) return null;
-  return { publisherRole: roleRef(row.publisher_role), publisherUserId: row.publisher_user_id, publisherGrant: publisherGrantOf(row.publisher_role) };
 }
 
 interface VersionRow {
@@ -222,13 +201,6 @@ export class WorkflowVersions {
     this.#cache.set(version.id, version);
     return version;
   }
-}
-
-export function stepPrincipal(version: WorkflowVersion, stepIndex: number, onBehalfOf: string | null = null): Principal {
-  const step = version.program.steps[stepIndex];
-  const behalf = onBehalfOf === null ? {} : { onBehalfOf };
-  if (step?.kind === 'tool' && step.agent) return { kind: 'workflow-ai-step', id: `${version.workflowId}/${step.id}`, ...behalf };
-  return { kind: 'workflow', id: version.workflowId, ...behalf };
 }
 
 function actsHere(version: WorkflowVersion, subAccountId: string | null): boolean {

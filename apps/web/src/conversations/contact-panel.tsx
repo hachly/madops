@@ -6,6 +6,7 @@ import { Badge, Button, Card, FieldRow, Icon, Mono, Notice, Select, SelectConten
 import { Link } from '@tanstack/react-router';
 import { ExternalLink, LifeBuoy, UserRound } from 'lucide-react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useAllowed } from '../api/boot.ts';
 import { useApp } from '../app-context.tsx';
 import { ContactGlance } from '../crm/record-cards.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
@@ -22,7 +23,8 @@ function TicketCard({ conversation }: { conversation: Conversation }) {
   const { t, format } = useApp();
   const api = useApi();
   const change = useChange();
-  const ticket = useToolQuery('tickets.get', conversation.openTicketId ? { id: conversation.openTicketId } : null);
+  const { allowed } = useAllowed(['tickets.get', 'tickets.create', 'tickets.update']);
+  const ticket = useToolQuery('tickets.get', conversation.openTicketId && allowed?.has('tickets.get') ? { id: conversation.openTicketId } : null);
   const refresh = () => api.cache.invalidate('tickets.get', ...CONVERSATION_READS);
 
   const open = () =>
@@ -40,6 +42,7 @@ function TicketCard({ conversation }: { conversation: Conversation }) {
   };
 
   if (!conversation.openTicketId) {
+    if (!allowed?.has('tickets.create')) return null;
     return (
       <div className="flex border-b border-border px-3 py-1.5" data-testid="ticket-card">
         <Button size="sm" variant="ghost" className="w-fit text-text-muted pointer-coarse:h-control" onClick={open} data-testid="ticket-open">
@@ -49,6 +52,7 @@ function TicketCard({ conversation }: { conversation: Conversation }) {
       </div>
     );
   }
+  if (!allowed?.has('tickets.get')) return null;
   const row = ticket.data;
   const due = (target: Ticket['sla']['response'], label: MessageKey) =>
     target.dueAt ? (
@@ -69,7 +73,7 @@ function TicketCard({ conversation }: { conversation: Conversation }) {
         ) : (
           <>
             <FieldRow label={t('conversations.ticket.status')} htmlFor="ticket-status">
-              <Select value={row.status} onValueChange={(status) => update({ status: status as TicketStatus }, t('conversations.ticket.statusChanged'))}>
+              <Select disabled={!allowed.has('tickets.update')} value={row.status} onValueChange={(status) => update({ status: status as TicketStatus }, t('conversations.ticket.statusChanged'))}>
                 <SelectTrigger id="ticket-status" data-testid="ticket-status">
                   <SelectValue />
                 </SelectTrigger>
@@ -83,7 +87,7 @@ function TicketCard({ conversation }: { conversation: Conversation }) {
               </Select>
             </FieldRow>
             <FieldRow label={t('conversations.ticket.priority')} htmlFor="ticket-priority">
-              <Select value={row.priority} onValueChange={(priority) => update({ priority: priority as Priority }, t('conversations.ticket.priorityChanged'))}>
+              <Select disabled={!allowed.has('tickets.update')} value={row.priority} onValueChange={(priority) => update({ priority: priority as Priority }, t('conversations.ticket.priorityChanged'))}>
                 <SelectTrigger id="ticket-priority" data-testid="ticket-priority">
                   <SelectValue />
                 </SelectTrigger>

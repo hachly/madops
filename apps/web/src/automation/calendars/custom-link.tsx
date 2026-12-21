@@ -18,21 +18,20 @@ export function CustomLinkField({ id, value, onChange, error }: { id: string; va
   const { t } = useApp();
   return (
     <FieldRow label={t('calendars.customLink.label')} htmlFor={id} error={error}>
-      <div className="flex min-w-0 items-center gap-2">
-        <span className="shrink-0 font-mono text-mono-small text-text-muted">{`${window.location.host}/book/`}</span>
+      <div className="flex min-w-0 flex-col gap-1 sm:flex-row sm:items-center sm:gap-2">
+        <span className="max-w-full truncate font-mono text-mono-small text-text-muted sm:max-w-64">{`${window.location.host}/book/`}</span>
         <Input
           id={id}
           value={value}
           onChange={(e) => onChange(e.target.value)}
           placeholder={t('calendars.customLink.placeholder')}
-          className="min-w-0 flex-1 font-mono text-mono-small"
+          className="w-full min-w-0 sm:flex-1 font-mono text-mono-small"
           aria-invalid={error ? true : undefined}
           data-testid={`${id}-input`}
           autoComplete="off"
           spellCheck={false}
         />
       </div>
-      <p className="pt-1 text-small text-text-muted">{t('calendars.customLink.hint')}</p>
     </FieldRow>
   );
 }

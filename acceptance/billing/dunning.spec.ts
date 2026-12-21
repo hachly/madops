@@ -105,7 +105,7 @@ export default {
     const message = refused(expect, outcome, 'forbidden', "Acme's Contacts while Harbor is suspended");
     mentions(expect, message, ['unavailable'], 'the message says the service is unavailable');
     const text = JSON.stringify(outcome).toLowerCase();
-    for (const word of ['invoice', 'plan', 'card', '299', '99 usd', 'launch', 'founding', '4242', 'agency', 'past due', 'suspended']) expect.ok(!text.includes(word), `and says nothing of Harbor's Plan, invoice, card or our prices ("${word}")`);
+    for (const word of ['invoice', 'plan', 'card', '199', '299', '99 usd', 'launch', 'founding', '4242', 'agency', 'past due', 'suspended']) expect.ok(!text.includes(word), `and says nothing of Harbor's Plan, invoice, card or our prices ("${word}")`);
   },
   'billing.dunning.ac5': async ({ h, expect }) => {
     const open = await suspended(h, expect);

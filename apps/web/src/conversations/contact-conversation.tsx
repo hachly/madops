@@ -5,28 +5,38 @@
 import { Button, EmptyState, Icon, Skeleton, Tooltip } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { ExternalLink, MessagesSquare, Phone, SquarePen } from 'lucide-react';
-import { Suspense, lazy, useCallback, useState } from 'react';
+import { Suspense, useCallback, useEffect, useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { useDial } from '../messaging/phone/dial.ts';
-import { ContactAvatar, ContactName } from './contact-name.tsx';
+import { deferred } from '../routes/deferred.ts';
+import { preloadable } from '../routes/intent.ts';
+import { useOpenConversation } from './open-screen.ts';
 import type { Message } from './types.ts';
 
-const Thread = lazy(async () => ({ default: (await import('./thread.tsx')).Thread }));
-const Composer = lazy(async () => ({ default: (await import('./composer.tsx')).Composer }));
-const NewMessageDialog = lazy(async () => ({ default: (await import('./new-message.tsx')).NewMessageDialog }));
+const replies = deferred(async () => {
+  const [{ Thread }, { Composer }] = await Promise.all([import('./thread.tsx'), import('./composer.tsx')]);
+  return { Thread, Composer };
+});
+const { View: NewMessageDialog, prepare: prepareNewMessage } = preloadable(async () => (await import('./new-message.tsx')).NewMessageDialog);
 
-function Open({ id }: { id: string }) {
-  const opened = useToolQuery('conversations.get', { id });
+function Open({ id, channel }: { id: string; channel: string }) {
+  const opened = useOpenConversation(id, channel, true);
+  const [parts, setParts] = useState(replies.current);
+  useEffect(() => {
+    if (parts) return;
+    void replies.read().then(setParts, (error: unknown) => setParts(() => { throw error; }));
+  }, [parts]);
   const [replyTo, setReplyTo] = useState<Message | null>(null);
   const [repliesWanted, setRepliesWanted] = useState(false);
   const done = useCallback(() => setReplyTo(null), []);
   const loading = <Skeleton className="m-3 h-40" />;
-  if (!opened.data) return loading;
+  if (!opened.data || !parts) return loading;
+  const { Thread, Composer } = parts;
   return (
     <Suspense fallback={loading}>
       <div className="flex min-h-0 flex-1 flex-col">
-        <Thread conversation={opened.data} onReply={setReplyTo} repliesWanted={repliesWanted} />
+        <Thread markWhenVisible conversation={opened.data} onReply={setReplyTo} repliesWanted={repliesWanted} />
         <Composer key={opened.data.id} conversation={opened.data} replyTo={replyTo} onReplyDone={done} onRepliesWanted={setRepliesWanted} />
       </div>
     </Suspense>
@@ -36,45 +46,44 @@ function Open({ id }: { id: string }) {
 export function ContactConversation({ contactId, subAccountId }: { contactId: string; subAccountId: string }) {
   const { t } = useApp();
   const dial = useDial();
-  const [writing, setWriting] = useState(false);
+  const [writing, setWriting] = useState<boolean>();
+  useEffect(prepareNewMessage, []);
   const latest = useToolQuery('conversations.list', { filter: { contactId }, limit: 1 });
-  const id = latest.data?.conversations[0]?.id ?? null;
+  const current = latest.data?.conversations[0];
+  const id = current?.id;
   return (
     <section aria-label={t('conversations.contact.conversation')} className="flex min-h-0 flex-1 flex-col overflow-hidden" data-testid="contact-conversation">
-      <div className="flex h-11 shrink-0 items-end justify-between gap-2 border-b border-border px-4">
-        <span className="-mb-px inline-flex h-full items-center gap-1.5 border-b-2 border-text px-1 text-body-medium text-text">
+      <div className="flex min-h-11 shrink-0 items-end justify-between gap-2 border-b border-border px-4">
+        <span className="-mb-px inline-flex min-h-11 items-center gap-1.5 border-b-2 border-text px-1 text-body-medium text-text">
           <Icon icon={MessagesSquare} size="sm" />
           {t('conversations.contact.tab')}
         </span>
-        {id ? (
-          <Button asChild variant="ghost" size="sm" className="mb-1.5">
-            <Link to="/s/$subAccountId/conversations/$conversationId" params={{ subAccountId, conversationId: id }} data-testid="contact-conversation-open">
-              <Icon icon={ExternalLink} size="sm" />
-              {t('conversations.contact.openInInbox')}
-            </Link>
-          </Button>
-        ) : null}
-      </div>
-      <div className="flex h-14 shrink-0 items-center gap-3 border-b border-border px-4">
-        <ContactAvatar contactId={contactId} size={32} />
-        <ContactName contactId={contactId} className="min-w-0 flex-1 truncate text-heading text-text" />
-        <Tooltip label={t('conversations.callContact')}>
-          <Button size="icon-sm" variant="ghost" className="max-sm:pointer-coarse:size-control" aria-label={t('conversations.callContact')} onClick={() => dial({ contactId })} data-testid="contact-conversation-call">
-            <Icon icon={Phone} size="sm" />
-          </Button>
-        </Tooltip>
+        <span className="mb-1.5 flex items-center gap-1">
+          {id ? (
+            <Button asChild variant="ghost" size="sm">
+              <Link to="/s/$subAccountId/conversations/$conversationId" params={{ subAccountId, conversationId: id }} aria-label={t('conversations.contact.openInInbox')} data-testid="contact-conversation-open">
+                <Icon icon={ExternalLink} size="sm" />
+                <span className="hidden sm:inline">{t('conversations.contact.openInInbox')}</span>
+              </Link>
+            </Button>
+          ) : null}
+          <Tooltip label={t('conversations.callContact')}>
+            <Button size="icon-sm" variant="ghost" className="max-sm:pointer-coarse:size-control" aria-label={t('conversations.callContact')} onClick={() => dial({ contactId })} data-testid="contact-conversation-call">
+              <Icon icon={Phone} size="sm" />
+            </Button>
+          </Tooltip>
+        </span>
       </div>
       {latest.error ? <p className="p-3 text-small text-danger">{latest.error.message}</p> : null}
       {!latest.data ? (
         <Skeleton className="m-3 h-24" />
-      ) : id ? (
-        <Open id={id} />
+      ) : current ? (
+        <Open key={current.id} id={current.id} channel={current.channel} />
       ) : (
         <div className="flex flex-1 items-center justify-center">
           <EmptyState
             icon={MessagesSquare}
             title={t('conversations.contact.none')}
-            description={t('conversations.contact.noneDescription')}
             action={
               <Button variant="primary" onClick={() => setWriting(true)} data-testid="contact-conversation-new">
                 <Icon icon={SquarePen} size="sm" />
@@ -84,9 +93,11 @@ export function ContactConversation({ contactId, subAccountId }: { contactId: st
           />
         </div>
       )}
-      <Suspense fallback={null}>
-        <NewMessageDialog open={writing} contactId={contactId} subAccountId={subAccountId} stay onClose={() => setWriting(false)} />
-      </Suspense>
+      {writing !== undefined ? (
+        <Suspense fallback={null}>
+          <NewMessageDialog open={writing} contactId={contactId} subAccountId={subAccountId} stay onClose={() => setWriting(false)} />
+        </Suspense>
+      ) : null}
     </section>
   );
 }

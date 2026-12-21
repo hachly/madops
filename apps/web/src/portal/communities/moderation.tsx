@@ -60,10 +60,7 @@ function RulesCard({ community }: { community: Community }) {
           <div key={r.id} className="flex flex-col gap-2 rounded-md border border-border p-3" data-testid="rule-row">
             <div className="flex items-center gap-2">
               <span className="min-w-0 flex-1 text-body-medium text-text">{t(r.kind === 'words' ? 'portal.moderation.wordsRule' : 'portal.moderation.linksRule')}</span>
-              <label className="flex items-center gap-2 text-small text-text-muted" htmlFor={`rule-on-${r.id}`}>
-                {t(r.on ? 'portal.moderation.on' : 'portal.moderation.off')}
-                <Switch id={`rule-on-${r.id}`} checked={r.on} onCheckedChange={(on) => set(r.id, { on })} />
-              </label>
+              <Switch id={`rule-on-${r.id}`} aria-label={t(r.kind === 'words' ? 'portal.moderation.wordsRule' : 'portal.moderation.linksRule')} checked={r.on} onCheckedChange={(on) => set(r.id, { on })} />
               <Button size="icon-sm" variant="ghost" aria-label={t('portal.moderation.removeRule')} onClick={() => setRules(rules.filter((x) => x.id !== r.id))}>
                 <Icon icon={Trash2} size="sm" />
               </Button>
@@ -181,7 +178,7 @@ export function ReportsList({ communityId }: { communityId?: string }) {
     void act({ tool: 'memberships.reports.decide', input: { id: r.id, action }, done: () => t(`portal.report.done.${action}` as MessageKey), refresh: ['memberships.reports.list', 'memberships.posts.list', ...COMMUNITY_READS] });
   return (
     <Card
-      title={t('portal.part.reports')}
+      title={communityId ? t('portal.part.reports') : <span className="sr-only">{t('portal.part.reports')}</span>}
       data-testid="reports-list"
       actions={
         <Select value={status} onValueChange={(v) => setStatus(v as typeof status)}>

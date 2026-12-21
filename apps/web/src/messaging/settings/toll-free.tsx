@@ -102,7 +102,7 @@ function TollFreeDialog({ number, onClose }: { number: PhoneNumber; onClose: () 
   );
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent title={t(fixing ? 'messaging.tollFree.fixTitle' : 'messaging.tollFree.title', { number: displayPhone(number.number) })} description={t('messaging.tollFree.hint')} closeLabel={t('shell.close')}>
+      <DialogContent title={t(fixing ? 'messaging.tollFree.fixTitle' : 'messaging.tollFree.title', { number: displayPhone(number.number) })} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3" data-testid="toll-free-form">
           {fixing && number.tollFree?.rejectionReason ? <Notice tone="danger" title={t('messaging.tollFree.rejected')} description={<ProviderText message={number.tollFree.rejectionReason} />} /> : null}
           <FieldRow label={t('messaging.phone.useCase')} htmlFor="toll-free-use">

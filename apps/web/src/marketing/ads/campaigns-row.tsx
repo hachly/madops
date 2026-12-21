@@ -11,7 +11,7 @@ import { useApp } from '../../app-context.tsx';
 import { useAct } from '../../money/common.tsx';
 import { SaveAsTemplateDialog } from '../../shared/templates/save-as-template.tsx';
 import { AD_READS, DeliveryChip, useAdCan, useAdMoney, useNetworkLabel, useObjectiveLabel, type AdCampaignRow } from './common.tsx';
-import { NetworkMark, WithHint, useFigureText, useFigureWords, type AdPeriod, type FigureKey } from './campaigns-parts.tsx';
+import { NetworkMark, useFigureText, useFigureWords, type AdPeriod, type FigureKey } from './campaigns-parts.tsx';
 
 const STRIP: readonly FigureKey[] = ['spend', 'leads', 'clicks', 'costPerLead', 'ctr', 'cpc', 'results', 'impressions', 'cpm'];
 
@@ -120,9 +120,7 @@ function FigureStrip({ campaign: c, period }: { campaign: AdCampaignRow; period:
       <dl className="grid grid-cols-3 gap-x-6 gap-y-3 sm:grid-cols-5 xl:grid-cols-9">
         {STRIP.map((key) => (
           <div key={key} className="flex min-w-24 flex-col gap-0.5" data-figure={key}>
-            <dt className="text-small whitespace-nowrap text-text-secondary">
-              <WithHint label={words.label(key)} hint={words.hint(key)} />
-            </dt>
+            <dt className="text-small whitespace-nowrap text-text-secondary">{words.label(key)}</dt>
             <dd className="text-body-strong text-text tabular-nums">{text(c.figures, c.currency, key)}</dd>
           </div>
         ))}
@@ -228,7 +226,6 @@ function TemplateDialog({ campaign: c, onClose }: { campaign: AdCampaignRow; onC
     <SaveAsTemplateDialog
       open
       onClose={onClose}
-      type="ad"
       defaultName={c.name}
       tool="ad-templates.create"
       input={(name) => ({ adCampaignId: c.id, name, ...(category.trim() ? { category: category.trim() } : {}), ...(tagList.length ? { tags: tagList } : {}) })}

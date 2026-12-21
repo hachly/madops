@@ -28,17 +28,20 @@ export const iconOfKind = (kind: string): LucideIcon => kindIcons[kind] ?? Circl
 
 const PHONE = /^\+?[\d\s().-]{7,}$/;
 
-export function useRecordSearch(query: string, delayMs = 150): { hits: RecordHit[]; searching: boolean } {
+export function useRecordSearch(query: string): { hits: RecordHit[]; searching: boolean } {
   const api = useOptionalApi();
   const [hits, setHits] = useState<RecordHit[]>([]);
   const [searching, setSearching] = useState(false);
   const latest = useRef(0);
+  const previous = useRef('');
 
   useEffect(() => {
     const q = query.trim();
+    const delayMs = Math.abs(query.length - previous.current.length) > 1 ? 0 : q.length <= 1 ? 150 : 110;
+    previous.current = query;
     const ask = ++latest.current;
     if (!api || q.length === 0) {
-      setHits([]);
+      setHits(hits => hits.length ? [] : hits);
       setSearching(false);
       return;
     }
@@ -68,7 +71,7 @@ export function useRecordSearch(query: string, delayMs = 150): { hits: RecordHit
       });
     }, delayMs);
     return () => window.clearTimeout(timer);
-  }, [api, query, delayMs]);
+  }, [api, query]);
 
   return { hits, searching };
 }

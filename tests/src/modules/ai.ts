@@ -3,13 +3,13 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomUUID } from 'node:crypto';
-import { createAiSwitches } from '@mados/account';
-import { AGENT_OWN_TOOLS, MODEL_SEAM, ROOMS_RECEIVE, ROOMS_SEAM, createAgentRunner, createAi, createLiveAgentSource, relayModelPort, relayRoomsEvents, relayRoomsPort, roomSipLogin, type AgentRunner, type RoomsPort } from '@mados/ai';
-import { createWalletPricing } from '@mados/wallet';
+import { AGENT_OWN_TOOLS, MODEL_SEAM, ROOMS_RECEIVE, ROOMS_SEAM, createLiveAgentSource, relayModelPort, relayRoomsEvents, relayRoomsPort, type ModelPort, type ModelRequest, type RoomsPort, type SearchPort, type vertexGroundedSearch } from '@mados/ai';
 import { either } from '@mados/platform-module';
 import { harnessRelayLink } from '../relay-link.ts';
+import { bridgeMethods, bridged } from '../rust-server.ts';
 import { textingNumber } from '../texting-number.ts';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 const LOGO_PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==';
 
@@ -59,7 +59,7 @@ function scripted(context: ObjectMakerContext, answers: Parameters<ObjectMakerCo
 export default defineHarnessModule({
   name: 'ai',
   after: ['records', 'wallet'],
-  compose({ pools, now, fakes, catalog, runtime, onError, options, harness }) {
+  compose({ pools, now, fakes, catalog, onError, options, harness, rust }) {
     servePage(fakes.http, 'www.cleaning.example');
     fakes.relay.serve(MODEL_SEAM, fakes.ai.provider);
     const ours = { provider: fakes.ai.provider.provider, regions: fakes.ai.provider.regions };
@@ -78,46 +78,84 @@ export default defineHarnessModule({
       });
     };
     const rooms = options.relay?.rooms ? relayedRooms() : fakes.roomsProvider;
-    const ai = createAi({
-      hedgeAfterMs: null,
-      provider: options.relay?.ai ? throughRelay : either(link, 'ai', throughLink, fakes.ai.provider),
-      ownProviders: fakes.ai.ownProviders(),
-      pricing: createWalletPricing({ migrator: pools.migrator, now }),
-      switches: createAiSwitches(pools.migrator),
-      runtime,
-      mcpServers: fakes.mcp.servers,
-      mcp: fakes.mcp.port,
-      search: fakes.search.provider,
-      catalog,
-      migrator: pools.migrator,
-      browsers: fakes.browsers.port,
-      network: fakes.http,
-      onError: (error) => onError('ai.computer-use (task)', error),
-      rooms,
-      roomLogin: (room) => roomSipLogin(ROOM_SIP_KEY, room),
-      pools: { app: pools.app },
-    });
-    const start = (): AgentRunner => createAgentRunner({ migrator: pools.migrator, runtime, pollMs: 50, onError: (error) => onError('ai.agents (runner)', error) });
-    let runner = start();
+    const provider = options.relay?.ai ? throughRelay : either(link, 'ai', throughLink, fakes.ai.provider);
+    const add = (route: string, handler: Parameters<typeof rust.bridge>[1]) => rust.bridge(route, handler);
+    const model = (prefix: string, port: ModelPort) => {
+      add(`${prefix}/info`, bridged(() => ({ provider: port.provider, regions: port.regions })));
+      add(`${prefix}/generate`, (body, signal) => bridged((request) => port.generate({ ...(request as ModelRequest), ...(signal ? { signal } : {}) }))(body));
+      bridgeMethods(add, prefix, port, ['checkKey']);
+    };
+    model('fakes/ai/model', provider);
+    for (const [name, port] of Object.entries(fakes.ai.ownProviders())) model(`fakes/ai/own/${name}`, port);
+    const search = fakes.search.provider as SearchPort | ReturnType<typeof vertexGroundedSearch>;
+    add('fakes/ai/search/info', bridged(() => ({ provider: search.provider, grounded: 'answer' in search })));
+    add(
+      'fakes/ai/search/answer',
+      bridged(async (query, timeoutMs) => {
+        if (!('answer' in search)) throw new Error('The search provider has no answer method.');
+        let usage: unknown;
+        const answer = await search.answer(String(query), AbortSignal.timeout(Number(timeoutMs)), (measured) => {
+          usage = measured;
+        });
+        return [answer, usage];
+      }),
+    );
+    bridgeMethods(add, 'fakes/ai/search', fakes.search.provider, ['search']);
+    add('fakes/ai/mcp/servers', bridged(() => fakes.mcp.servers));
+    bridgeMethods(add, 'fakes/ai/mcp', fakes.mcp.port, ['listTools', 'call', 'checkKey']);
+    add('fakes/ai/http/lookup', bridged((host) => fakes.http.lookup(String(host))));
+    add(
+      'fakes/ai/http/send',
+      bridged(async (address, asked) => {
+        const sent = asked as { url: string; method: string; headers: [string, string][]; bodyBase64: string | null };
+        const request = new Request(sent.url, { method: sent.method, headers: sent.headers, ...(sent.bodyBase64 === null ? {} : { body: Buffer.from(sent.bodyBase64, 'base64') }) });
+        const response = await fakes.http.send(String(address), request);
+        return { status: response.status, statusText: response.statusText, headers: [...response.headers], bodyBase64: Buffer.from(await response.arrayBuffer()).toString('base64') };
+      }),
+    );
+    const roomsAt = rooms as unknown as Record<string, unknown>;
+    add('fakes/ai/rooms/info', bridged(() => ({ provider: rooms.provider, url: typeof roomsAt['url'] === 'string' ? roomsAt['url'] : null })));
+    add('fakes/ai/rooms/has', bridged((method) => typeof roomsAt[String(method)] === 'function'));
+    bridgeMethods(add, 'fakes/ai/rooms', rooms, ['project', 'createRoom', 'sipAddress', 'token', 'say', 'invite', 'canDial', 'remove', 'recording', 'close', 'enginesOff', 'elevenVoices', 'voiceSample', 'signal', 'agentsIn', 'rejoin']);
+    const browserSessions = new Map<string, Awaited<ReturnType<typeof fakes.browsers.port.open>>>();
+    const browserSession = (id: unknown) => {
+      const found = browserSessions.get(String(id));
+      if (!found) throw new Error(`no browser session ${String(id)}`);
+      return found;
+    };
+    add(
+      'fakes/ai/browsers/open',
+      bridged(async (taskId, proxyId) => {
+        const session = await fakes.browsers.port.open({
+          taskId: String(taskId),
+          proxy: async (request) => {
+            const body = request.body === null ? null : Buffer.from(await request.arrayBuffer()).toString('base64');
+            const said = (await rust.server().hook('ai', 'browser-proxy', { proxyId, url: request.url, method: request.method, headers: [...request.headers], bodyBase64: body })) as {
+              status: number;
+              statusText: string;
+              headers: [string, string][];
+              bodyBase64: string;
+            } | null;
+            if (said === null) return null;
+            const headers = new Headers();
+            for (const [name, value] of said.headers) headers.append(name, value);
+            const empty = said.status === 101 || said.status === 204 || said.status === 205 || said.status === 304;
+            return new Response(empty ? null : Buffer.from(said.bodyBase64, 'base64'), { status: said.status, statusText: said.statusText, headers });
+          },
+        });
+        browserSessions.set(session.id, session);
+        return { id: session.id };
+      }),
+    );
+    add('fakes/ai/browsers/act', bridged((id, action) => browserSession(id).act(action as Parameters<ReturnType<typeof browserSession>['act']>[0])));
+    add('fakes/ai/browsers/close', bridged((id) => browserSession(id).close()));
     return {
-      tools: ai.tools,
-      undoTargets: ai.undoTargets,
+      tools: moduleTools('ai'),
       exampleFills: {
         'ai.own-keys.connect': ({ input, fakes: given }) => Promise.resolve({ apiKey: given.ai.ownKey(String(input['provider'])) }),
         'knowledge-bases.crawl.start': ({ fakes: given }) => Promise.resolve({ url: site(given) }),
       },
-      drain: () => ai.drain(),
-      close: async () => {
-        await runner.stop();
-        await Promise.race([ai.drain(), new Promise<void>((resolve) => setTimeout(resolve, 5_000))]);
-      },
       principals: { sources: { liveAgents: createLiveAgentSource({ migrator: pools.migrator }) }, liveAgentOwnTools: AGENT_OWN_TOOLS },
-      settle: () => runner.drain(),
-      advance: () => ai.computerTasks.sweep(),
-      async restart() {
-        await runner.stop();
-        runner = start();
-      },
       webhooks: { [fakes.roomsProvider.provider]: 'live-ai-agents.rooms.receive' },
       ...(options.relay?.rooms
         ? {

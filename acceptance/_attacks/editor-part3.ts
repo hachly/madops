@@ -229,7 +229,7 @@ const checks: AttackChecks = {
       ['border width 21', { border: { width: 21, style: 'solid' } }],
       ['lineHeight 9', { lineHeight: 9 }],
       ['radius as words', { radius: '12px' }],
-      ['an unknown key', { background: '#ff0000' }],
+      ['an unknown key', { shadow: '0 2px 8px #0003' }],
       ['a list', [1, 2, 3, 4]],
       ['padding as words', { padding: ['1px', '2px', '3px', '4px'] }],
     ];

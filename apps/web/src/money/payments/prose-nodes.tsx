@@ -232,11 +232,3 @@ export const MergeChips = Extension.create({
     ];
   },
 });
-
-export function RoleChip({ roles, role }: { roles: readonly string[]; role: string }) {
-  return (
-    <span className={cn('inline-flex min-w-0 max-w-full items-center rounded-full px-2 py-0.5 text-small-medium', roleColour(roles, role))} data-testid="role-chip">
-      <span className="truncate">{role}</span>
-    </span>
-  );
-}

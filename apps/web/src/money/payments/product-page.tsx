@@ -346,10 +346,7 @@ function ProductEditor({ subAccountId, product }: { subAccountId: string; produc
                 <Input id="product-collection" value={more.collection} placeholder={t('money.productPage.collectionExample')} onChange={(e) => setMoreOf('collection')(e.target.value)} data-testid="product-collection" />
               </FieldRow>
               <FieldRow label={t('money.productPage.taxCode')} htmlFor="product-tax-code" error={field('taxCode')}>
-                <div className="flex flex-col gap-1">
-                  <Input id="product-tax-code" className="font-mono" value={more.taxCode} placeholder={t('money.productPage.taxCodeExample')} onChange={(e) => setMoreOf('taxCode')(e.target.value)} data-testid="product-tax-code" />
-                  <p className="text-small text-text-muted">{t('money.productPage.taxCodeHint')}</p>
-                </div>
+                <Input id="product-tax-code" className="font-mono" value={more.taxCode} placeholder={t('money.productPage.taxCodeExample')} onChange={(e) => setMoreOf('taxCode')(e.target.value)} data-testid="product-tax-code" />
               </FieldRow>
               <MediaPicker open={picking} onOpenChange={setPicking} accept="image/*" onPick={(files) => (files[0] ? setMoreOf('imageUrl')(files[0].url) : undefined)} />
             </EditorGroup>
@@ -361,7 +358,7 @@ function ProductEditor({ subAccountId, product }: { subAccountId: string; produc
           icon: Globe,
           unsaved: seoChanged && !saved,
           content: (
-            <EditorGroup description={t('money.productPage.seoHint')}>
+            <EditorGroup>
               <FieldRow label={t('money.productPage.seoTitle')} htmlFor="product-seo-title" error={field('seo.title')}>
                 <Input id="product-seo-title" value={more.seoTitle} placeholder={name.trim()} onChange={(e) => setMoreOf('seoTitle')(e.target.value)} data-testid="product-seo-title" />
               </FieldRow>
@@ -369,10 +366,7 @@ function ProductEditor({ subAccountId, product }: { subAccountId: string; produc
                 <Textarea id="product-seo-description" rows={3} value={more.seoDescription} onChange={(e) => setMoreOf('seoDescription')(e.target.value)} data-testid="product-seo-description" />
               </FieldRow>
               <FieldRow label={t('money.productPage.handle')} htmlFor="product-handle" error={field('seo.handle')}>
-                <div className="flex flex-col gap-1">
-                  <Input id="product-handle" className="font-mono" value={more.handle} placeholder={t('money.productPage.handleExample')} onChange={(e) => setMoreOf('handle')(e.target.value)} data-testid="product-handle" />
-                  <p className="text-small text-text-muted">{t('money.productPage.handleHint')}</p>
-                </div>
+                <Input id="product-handle" className="font-mono" value={more.handle} placeholder={t('money.productPage.handleExample')} onChange={(e) => setMoreOf('handle')(e.target.value)} data-testid="product-handle" />
               </FieldRow>
             </EditorGroup>
           ),
@@ -383,7 +377,7 @@ function ProductEditor({ subAccountId, product }: { subAccountId: string; produc
           icon: Tags,
           unsaved: pricingChanged && !saved,
           content: (
-            <EditorGroup description={t('money.productPage.pricingHint')}>
+            <EditorGroup>
               {currency
                 ? prices.map((p, i) => (
                     <div key={p.key} className="flex flex-col gap-3 rounded-md border border-border p-3" data-testid={`product-price-${i}`}>
@@ -446,7 +440,7 @@ function ProductEditor({ subAccountId, product }: { subAccountId: string; produc
           unsaved: (variantsTouched || backordersChanged) && !saved,
           content: (
             <>
-              <EditorGroup title={t('money.productPage.options')} description={t('money.productPage.optionsHint')}>
+              <EditorGroup title={t('money.productPage.options')}>
                 {options.map((o, i) => (
                   <div key={o.key} className="flex flex-wrap items-end gap-3" data-testid={`product-option-${i}`}>
                     <FieldRow label={t('money.productPage.optionName')} htmlFor={`option-name-${i}`}>
@@ -467,7 +461,7 @@ function ProductEditor({ subAccountId, product }: { subAccountId: string; produc
                 </Button>
               </EditorGroup>
               {rows.length > 0 && currency ? (
-                <EditorGroup title={t('money.productPage.variantList')} description={t('money.productPage.variantListHint')}>
+                <EditorGroup>
                   <Table data-testid="product-variants">
                     <TableHeader>
                       <TableRow>
@@ -507,7 +501,6 @@ function ProductEditor({ subAccountId, product }: { subAccountId: string; produc
               ) : null}
               <EditorGroup
                 title={t('money.productPage.backorders')}
-                description={t('money.productPage.backordersHint')}
                 aside={
                   <span className="flex items-center gap-2">
                     <Label htmlFor="product-backorders" className="sr-only">

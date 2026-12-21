@@ -20,12 +20,9 @@ export function Versions({ project }: { project: Project }) {
   const list = useToolQuery('sites.versions.list', { projectId: project.id, limit: 100 });
   return (
     <section className="flex max-w-3xl flex-col gap-3" data-testid="versions" aria-labelledby="versions-title">
-      <div className="flex flex-col gap-0.5">
-        <h2 id="versions-title" className="text-title-sm text-text">
-          {t('sites.versions.title')}
-        </h2>
-        <p className="text-body text-text-muted">{t('sites.versions.description')}</p>
-      </div>
+      <h2 id="versions-title" className="text-title-sm text-text">
+        {t('sites.versions.title')}
+      </h2>
       {list.error && !list.data ? <ReadNotice title={t('sites.list.readError')} error={list.error} /> : null}
       {!list.data && !list.error ? (
         <div className="flex flex-col gap-2" aria-busy="true">

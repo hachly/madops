@@ -288,6 +288,48 @@
       "when": 1799203600000,
       "tag": "0041_unproven_domains_hold_nothing",
       "breakpoints": false
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1799203700000,
+      "tag": "0042_static_hosting",
+      "breakpoints": false
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1799203800000,
+      "tag": "0043_upload_domain_checks",
+      "breakpoints": false
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1799203900000,
+      "tag": "0044_suspension_tenancy",
+      "breakpoints": false
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1799204400000,
+      "tag": "0045_page_comments",
+      "breakpoints": false
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1799205000000,
+      "tag": "0046_site_work",
+      "breakpoints": false
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1799205600000,
+      "tag": "0047_page_reviews",
+      "breakpoints": false
     }
   ]
 }

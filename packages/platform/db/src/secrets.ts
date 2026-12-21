@@ -155,14 +155,6 @@ let configured: SecretsConfig | undefined;
 const cache = new Map<string, { key: Buffer; until: number }>();
 const CACHE_LIMIT = 10_000;
 
-export function configureSecrets(config: SecretsConfig): void {
-  const ids = [...config.masters, ...(config.retired ?? [])].map((m) => m.id);
-  if (config.masters.length === 0) throw new Error('the secrets store needs at least one master key');
-  if (new Set(ids).size !== ids.length) throw new Error('two master keys share an id');
-  configured = config;
-  cache.clear();
-}
-
 function settings(): SecretsConfig {
   configured ??= secretsConfigFromEnv();
   if (process.env['NODE_ENV'] === 'production' && configured.masters.some((m) => m.id === DEVELOPMENT_KEY_ID)) {

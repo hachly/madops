@@ -21,7 +21,7 @@ export interface ColumnsSheetProps {
 }
 
 export function ColumnsSheet({ subAccountId, groups, shown, nameLabel, labelOf, canAddField, onApply }: ColumnsSheetProps) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const [open, setOpen] = useState(false);
   const [keys, setKeys] = useState<string[]>([...shown]);
   const [query, setQuery] = useState('');
@@ -61,7 +61,7 @@ export function ColumnsSheet({ subAccountId, groups, shown, nameLabel, labelOf, 
       <SheetTrigger asChild>
         <Button variant="ghost" className="text-small-medium" data-testid="columns-button">
           <Icon icon={Columns3} size="sm" />
-          {t('records.columns.count', { shown: format.number(shown.length + 1), total: format.number(all.length + 1) })}
+          {t('records.columns.button')}
         </Button>
       </SheetTrigger>
       <SheetContent title={t('records.columns.button')} closeLabel={t('shell.close')} className="w-100" data-testid="columns-drawer">

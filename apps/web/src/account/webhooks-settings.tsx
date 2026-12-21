@@ -57,7 +57,6 @@ export function WebhooksSection() {
     <SettingsSection width="form" data-testid="settings-webhooks">
       <SectionHeader
         title={t('settings.section.webhooks')}
-        description={t('webhooks.description')}
         actions={
           <Button variant="primary" onClick={() => setAdding(true)} data-testid="webhook-add-open">
             <Icon icon={Plus} size="sm" />
@@ -71,7 +70,7 @@ export function WebhooksSection() {
         {(data) =>
           data.subscriptions.length === 0 ? (
             <SettingsCard>
-              <EmptyState icon={Webhook} title={t('webhooks.empty')} description={t('webhooks.emptyDescription')} />
+              <EmptyState icon={Webhook} title={t('webhooks.empty')} />
             </SettingsCard>
           ) : (
             <ul className="flex flex-col gap-6" data-testid="webhooks">
@@ -81,7 +80,7 @@ export function WebhooksSection() {
                     title={
                       <span className="inline-flex flex-wrap items-center gap-2">
                         {appName(s.appId) ?? t('webhooks.addedHere')}
-                        {s.status === 'failing' ? <Badge tone="danger">{t('webhooks.failing')}</Badge> : <Badge tone="success">{t('webhooks.active')}</Badge>}
+                        {s.status === 'failing' ? <Badge tone="danger">{t('webhooks.failing')}</Badge> : null}
                       </span>
                     }
                     aside={
@@ -144,7 +143,6 @@ function AddDialog({ onClose, onAdded }: { onClose: () => void; onAdded: (secret
       onClose={onClose}
       testId="webhook-add"
       title={t('webhooks.add')}
-      description={t('webhooks.addDescription')}
       submit={t('webhooks.addSubmit')}
       disabled={!url.trim() || events.length === 0}
       fields={['url', 'events']}
@@ -200,7 +198,7 @@ function DeliveriesSheet({ subscription, onClose }: { subscription: Subscription
         <Loaded query={deliveries} rows={4}>
           {(data) =>
             data.deliveries.length === 0 ? (
-              <EmptyState icon={Webhook} title={t('webhooks.noDeliveries')} description={t('webhooks.noDeliveriesDescription')} />
+              <EmptyState icon={Webhook} title={t('webhooks.noDeliveries')} />
             ) : (
               <div className="flex flex-col gap-3">
                 <ul className="flex flex-col divide-y divide-border" data-testid="webhook-delivery-list">

@@ -128,9 +128,9 @@ function boundsOf(schema: JsonSchema): { min: number; max: number } {
 }
 
 export async function numberBounds(ctx: CheckContext): Promise<void> {
-  const { probe, plan } = ctx;
+  const { h, probe, plan } = ctx;
   const { tool } = plan;
-  const root = inputJsonSchema(tool);
+  const root = await h.rust.harness('input-schema', { name: tool.name }) as JsonSchema;
   const owner = probe.owner(plan).driver('rest');
   await property(ctx, inputArbitrary(tool), async (raw) => {
     const integers = leaves(root, raw, root).filter((leaf) => typeof leaf.value === 'number' && typesOf(leaf.schema).includes('integer'));

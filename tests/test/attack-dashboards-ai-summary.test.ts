@@ -419,7 +419,7 @@ describe('a replay after what the viewer reads changed', () => {
     }
   }
 
-  const figuresMoved = /^forbidden: This summary was written from figures you can no longer read as they were .* Nothing was charged\. Ask again with a new operation id/;
+  const figuresMoved = /^forbidden: The dashboard, your Role or its figures changed since this summary was written\. Nothing was charged\. Ask again with a new operation id/;
   const changes: [Change, string, RegExp][] = [
     ['share', 'her share of the dashboard was taken back', /^not_found: /],
     ['role-no-opportunities', 'her Role lost Opportunities', figuresMoved],

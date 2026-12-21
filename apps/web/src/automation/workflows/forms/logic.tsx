@@ -35,7 +35,6 @@ export function GoalForm({ step, set, readOnly }: FormProps) {
         words={(w) => t(`automation.goal.${w}` as MessageKey)}
         onChange={(w) => set({ whenUnmet: w }, false)}
       />
-      <p className="text-caption text-text-muted">{t('automation.panel.goal.hint')}</p>
     </>
   );
 }
@@ -57,7 +56,7 @@ export function GotoForm({ step, definition, set, readOnly }: FormProps) {
 
 export function RouterForm({ step, set, readOnly }: FormProps) {
   const { t } = useApp();
-  return <TextField label={t('automation.panel.routerValue')} value={str(step['value'])} hint={t('automation.panel.mergeHint')} merge={false} readOnly={readOnly} onChange={(value, soon) => set({ value }, soon)} />;
+  return <TextField label={t('automation.panel.routerValue')} value={str(step['value'])} merge={false} readOnly={readOnly} onChange={(value, soon) => set({ value }, soon)} />;
 }
 
 const FORMATTER_OPS = ['text.upper', 'text.lower', 'text.trim', 'text.split', 'date.format', 'number.round', 'number.add', 'number.subtract', 'number.multiply', 'number.divide', 'list.join', 'list.count'] as const;
@@ -109,11 +108,10 @@ export function FormatterForm({ step, set, readOnly }: FormProps) {
         label={t('automation.panel.formatterOutput')}
         value={str(step['output'])}
         merge={false}
-        hint={t('automation.panel.formatterOutputHint', { field: `{{steps.${step.id}.${str(step['output']) || 'result'}}}` })}
         readOnly={readOnly}
         onChange={(output, soon) => set({ output }, soon)}
       />
-      <Field label={t('automation.panel.formatterWriteTo')} hint={t('automation.panel.formatterWriteToHint')}>
+      <Field label={t('automation.panel.formatterWriteTo')}>
         {(id) => (
           <Combobox
             id={id}

@@ -122,10 +122,12 @@ async function analyticsEmpty(h: Harness, expect: Expect): Promise<void> {
     await page.waitForURL(/\/settings\/ticket-sla$/, { timeout: 15_000 }).catch(() => undefined);
     expect.ok(/\/settings\/ticket-sla$/.test(new URL(page.url()).pathname), `the notice's link opens Settings › Ticket SLA: ${page.url()}`);
     expect.ok(await visible(page.getByTestId('sla-conversation'), 10_000), 'where the target is set');
-    const tab = page.getByTestId('module-tab-conversations-analytics');
+    const tab = page.getByTestId('module-tab-money-conversation-report');
+    await page.goto((await h.browser()).path('Acme', 'reporting'));
+    const shown = await visible(tab, 5_000) || (await page.getByTestId('module-tab-more').click().then(() => visible(page?.getByTestId('module-page-money-conversation-report') as Locator, 5_000), () => false));
+    expect.ok(shown, `Reporting's tab row offers the Conversation report: '${await page.getByTestId('module-header').innerText().catch(() => '')}'`);
     await page.goto((await h.browser()).path('Acme', 'conversations'));
-    const shown = await visible(tab, 5_000) || (await page.getByTestId('module-tab-more').click().then(() => visible(page?.getByTestId('module-page-conversations-analytics') as Locator, 5_000), () => false));
-    expect.ok(shown, `the Conversations tab row offers Analytics: '${await page.getByTestId('module-header').innerText().catch(() => '')}'`);
+    expect.ok(!(await visible(page.getByTestId('module-tab-conversations-analytics'), 2_000)), `the Conversations tab row keeps to conversation work: '${await page.getByTestId('module-header').innerText().catch(() => '')}'`);
   } finally {
     await closing(page);
   }

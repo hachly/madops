@@ -45,9 +45,9 @@ function SenderNameCard({ current, readOnly }: { current: { id: string; name: st
   };
   const unchanged = name.trim() === '' || name.trim() === current?.name;
   return (
-    <SettingsCard title={t('messaging.abroad.senderName.title')} description={t('messaging.abroad.senderName.description')} data-testid="sender-name">
+    <SettingsCard title={t('messaging.abroad.senderName.title')} data-testid="sender-name">
       <SettingsCardBody className="flex flex-col gap-3">
-        <Notice tone="info" title={t('messaging.abroad.senderName.oneWay')} description={t('messaging.abroad.senderName.oneWayDetail')} data-testid="sender-name-one-way" />
+        <Notice tone="info" title={t('messaging.abroad.senderName.oneWay')} data-testid="sender-name-one-way" />
         <SettingsField label={t('messaging.abroad.senderName.label')} htmlFor="sender-name-input" hint={t('messaging.abroad.senderName.hint')} error={problem ?? undefined}>
           <div className="flex flex-wrap items-center gap-2">
             <Input id="sender-name-input" className="w-48 font-mono" maxLength={11} value={name} disabled={readOnly || busy} placeholder={t('messaging.abroad.senderName.placeholder')} onChange={(e) => setName(e.target.value)} data-testid="sender-name-input" />
@@ -80,7 +80,7 @@ function HowItGoes({ country }: { country: Country }) {
     <span className="flex flex-wrap items-center gap-1.5 text-small text-text">
       <Icon icon={Send} size="sm" />
       {t(`messaging.abroad.how.${country.route.how}` as MessageKey, { name: country.route.name })}
-      <Badge tone={country.route.replies ? 'success' : 'neutral'}>{country.route.replies ? t('messaging.abroad.replies') : t('messaging.abroad.noReplies')}</Badge>
+      {country.route.replies ? null : <Badge>{t('messaging.abroad.noReplies')}</Badge>}
       {country.route.shownAsIs ? null : <Badge tone="warning">{t('messaging.abroad.replaced')}</Badge>}
     </span>
   );
@@ -136,7 +136,7 @@ export function TextingCountriesSection() {
   const reached = countries.filter((c) => c.route !== null).length;
   return (
     <SettingsSection>
-      <SectionHeader title={t('settings.section.texting-countries')} description={t('settings.section.texting-countries.description')} />
+      <SectionHeader title={t('settings.section.texting-countries')} />
       <ReadOnlyNotice />
       {list.error ? <ReadError error={list.error} onRetry={() => void list.refresh()} /> : null}
       {data === undefined ? <Skeleton className="h-24" /> : <SenderNameCard key={data.senderName?.name ?? 'none'} current={data.senderName} readOnly={readOnly} />}

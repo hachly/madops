@@ -17,8 +17,8 @@ it('lets a first agency discover account creation from the public root and keeps
       await create.waitFor({ timeout: 5_000 });
       await create.click();
       expect(new URL(page.url()).hostname).toBe(NEUTRAL_HOST);
-      await page.getByRole('heading', { name: 'Start your workspace' }).waitFor();
-      await page.getByTestId('sign-up-summary').waitFor();
+      await page.getByRole('heading', { name: 'Create your Account' }).waitFor();
+      await page.getByTestId('sign-up-email').waitFor();
     } finally { await page.context().close(); }
     const host = h.world.brand('Harbor Digital').host;
     const branded = await browser.page({ host });

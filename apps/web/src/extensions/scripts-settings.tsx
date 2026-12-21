@@ -101,7 +101,6 @@ function ScriptDialog({ script, onClose }: { script: Script | 'new' | null; onCl
     <Dialog open={script !== null} onOpenChange={(next) => (next ? null : onClose())}>
       <DialogContent
         title={current ? t('scripts.settings.newVersion', { name: current.name }) : t('scripts.settings.new')}
-        description={t('scripts.settings.dialogDescription')}
         closeLabel={t('shell.close')}
         className="sm:max-w-2xl"
         data-testid="script-dialog"
@@ -148,7 +147,6 @@ function ScriptDialog({ script, onClose }: { script: Script | 'new' | null; onCl
               <Switch id="script-draft" checked={draft} onCheckedChange={setDraft} data-testid="script-draft" />
             </div>
           ) : null}
-          <p className="text-small text-text-muted">{t('scripts.settings.approvalNote')}</p>
           <div className="flex justify-end gap-2 pt-2">
             <Button variant="ghost" onClick={onClose}>
               {t('records.cancel')}
@@ -197,7 +195,6 @@ export function AccountScriptsSection() {
     <div className="flex flex-col gap-4" data-testid="settings-account-scripts">
       <SectionHeader
         title={t('settings.section.account-scripts')}
-        description={t('settings.section.account-scripts.description')}
         actions={
           <Button variant="primary" onClick={() => setEditing('new')} data-testid="new-script">
             <Icon icon={Plus} size="sm" />
@@ -215,7 +212,7 @@ export function AccountScriptsSection() {
       {query.loading ? (
         <Skeleton className="h-24 w-full rounded-md" />
       ) : scripts.length === 0 ? (
-        <EmptyState icon={Code2} title={t('scripts.settings.none')} description={t('scripts.settings.noneDescription')} className="rounded-md border border-border" />
+        <EmptyState icon={Code2} title={t('scripts.settings.none')} className="rounded-md border border-border" />
       ) : (
         scripts.map((script) => (
           <Card
@@ -276,7 +273,7 @@ export function SubAccountScriptsSection() {
   const scripts = query.data?.scripts ?? [];
   return (
     <div className="flex flex-col gap-4" data-testid="settings-scripts">
-      <SectionHeader title={t('settings.section.scripts')} description={t('settings.section.scripts.description')} />
+      <SectionHeader title={t('settings.section.scripts')} />
       {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       {query.loading ? (
         <Skeleton className="h-24 w-full rounded-md" />
@@ -291,11 +288,10 @@ export function SubAccountScriptsSection() {
                 <span className="flex flex-wrap items-center gap-2">
                   <span className="text-body-medium text-text">{script.name}</span>
                   <Badge tone={script.runsHere ? 'success' : 'neutral'}>{script.runsHere ? t('scripts.settings.runsHere') : t('scripts.settings.notHere')}</Badge>
-                  <span className="text-small text-text-muted">{t('scripts.settings.setByAccount')}</span>
                 </span>
-                {running ? (
+                {running && (running.hosts.length || running.scopes.length) ? (
                   <span className="text-small text-text-secondary">
-                    {[running.hosts.length ? t('scripts.settings.hostsList', { hosts: running.hosts.join(', ') }) : t('scripts.settings.noHosts'), running.scopes.length ? t('scripts.settings.scopesList', { scopes: running.scopes.join(', ') }) : t('scripts.settings.noScopes')].join(' · ')}
+                    {[running.hosts.length ? t('scripts.settings.hostsList', { hosts: running.hosts.join(', ') }) : null, running.scopes.length ? t('scripts.settings.scopesList', { scopes: running.scopes.join(', ') }) : null].filter(Boolean).join(' · ')}
                   </span>
                 ) : null}
               </li>

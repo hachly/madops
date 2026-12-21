@@ -614,7 +614,7 @@ function draw(host: HTMLElement, first: Shown, mode: Mode): Drawn {
       if (sum !== null) body.append(el('div', { class: 'top' }, sum));
     }
     if (none) {
-      body.append(el('p', { class: 'empty' }, d.reviewType === 'videos' ? 'No videos yet.' : 'No reviews yet.'));
+      body.append(el('p', { class: 'empty' }, d.reviewType === 'videos' ? 'No videos yet' : 'No reviews yet'));
       const end = footer(null);
       if (end !== null) body.append(end);
       return;

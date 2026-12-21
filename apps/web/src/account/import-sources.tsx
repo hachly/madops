@@ -31,7 +31,6 @@ export function CrmImportsCard() {
   return (
     <SettingsCard
       title={t('imports.crm.title')}
-      description={t('imports.crm.description')}
       data-testid="import-crm"
       aside={
         connecting || (listed.data?.connections.length ?? 0) === 0 ? undefined : (
@@ -135,7 +134,7 @@ function ConnectForm({ available, onDone, canClose }: { available: readonly Avai
       </SettingsField>
       {chosen?.businessId ? (
         <SettingsField label={t('imports.crm.businessId')} htmlFor="import-crm-business" error={error?.fieldMessage('businessId') ?? null}>
-          <Input id="import-crm-business" value={businessId} onChange={(e) => setBusinessId(e.target.value)} placeholder={t('imports.crm.businessIdHint')} data-testid="import-crm-business" />
+          <Input id="import-crm-business" value={businessId} onChange={(e) => setBusinessId(e.target.value)} data-testid="import-crm-business" />
         </SettingsField>
       ) : null}
       {chosen?.parentId ? (
@@ -164,7 +163,6 @@ function ConnectForm({ available, onDone, canClose }: { available: readonly Avai
           </Button>
         ) : null}
       </div>
-      <p className="text-small text-text-muted">{t('imports.crm.safe')}</p>
     </div>
   );
 }
@@ -275,7 +273,6 @@ function PlanForm({ connection, onStarted }: { connection: Connection; onStarted
             rows={p.customValues.map((x) => ({ sourceId: x.sourceId, name: x.name, detail: x.value, action: act('value', x.sourceId, x.action), canMatch: x.customValueId !== null, matchLabel: t('imports.crm.keepOurs'), onChange: setAct('value', x.sourceId) }))}
           />
           {error ? <Notice tone="danger" title={t('account.refused')} description={error.message} data-testid="import-crm-start-refused" /> : null}
-          <p className="text-small text-text-muted">{t('imports.crm.startNote')}</p>
           <div>
             <Button variant="primary" disabled={busy || left.length === p.kinds.length} onClick={() => void start(p)} data-testid="import-crm-start">
               {t('imports.crm.start')}

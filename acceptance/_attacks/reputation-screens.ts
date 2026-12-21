@@ -3,39 +3,12 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import type { AttackChecks } from '../../tests/src/acceptance/attacks.ts';
-import type { Bindings, Feature, Step } from '../../tests/src/acceptance/types.ts';
 import { boot } from '../../tests/src/boot.ts';
 import type { Outcome } from '../../tests/src/drivers.ts';
 import { done } from '../reputation/helpers.ts';
 import { LinkSettingsGet, LinkSettingsSet } from '../reputation/support-b.ts';
-import collectorsBound, { failing as collectorsFailing } from '../reputation/collectors.spec.ts';
-import startBound, { failing as startFailing } from '../reputation/get-started.spec.ts';
-import requestsBound, { failing as requestsFailing } from '../reputation/requests.spec.ts';
-import linkBound, { failing as linkFailing } from '../reputation/review-link.spec.ts';
-import pageBound, { failing as pageFailing } from '../reputation/review-page.spec.ts';
-import gridBound, { failing as gridFailing } from '../reputation/sources-grid.spec.ts';
-import designBound, { failing as designFailing } from '../reputation/widget-design.spec.ts';
-
-function parked(bindings: Bindings, key: string): AttackChecks[string] {
-  return async ({ h, expect }) => {
-    const run = bindings[key];
-    if (!run) throw new Error(`the parked binding of ${key} is gone`);
-    const at = key.lastIndexOf('.');
-    h.currentStep = key;
-    await run({ h, expect, feature: { id: key.slice(0, at) } as Feature, step: { id: key.slice(at + 1) } as Step });
-  };
-}
-
-const grid: Bindings = { ...gridBound, ...gridFailing };
-const design: Bindings = { ...designBound, ...designFailing };
-const link: Bindings = { ...linkBound, ...linkFailing };
-const page: Bindings = { ...pageBound, ...pageFailing };
-const start: Bindings = { ...startBound, ...startFailing };
-const collectors: Bindings = { ...collectorsBound, ...collectorsFailing };
-const requests: Bindings = { ...requestsBound, ...requestsFailing };
 
 const checks: AttackChecks = {
-  'Review sites with no site to connect says so': parked(grid, 'reputation.review-sources.grid.ac5'),
   async 'with no review site the tools say none can be connected and a custom link still shows'({ expect }) {
     const h = await boot({ engine: true, reviewSites: 'none' });
     try {
@@ -71,19 +44,6 @@ const checks: AttackChecks = {
       await h.close();
     }
   },
-  'a preview of sample reviews is marked': parked(design, 'reputation.widget.design.ac12'),
-  'a widget of hand-added reviews alone with none added says it shows none': parked(design, 'reputation.widget.design.ac13'),
-  'Review link starts on the review page': parked(link, 'reputation.review-link.ac8'),
-  'Review balancing waits for two review sites': parked(link, 'reputation.review-link.ac9'),
-  'the review page names the business': parked(page, 'reputation.review-request.page.ac7'),
-  'the review page with no site says nothing of sites': parked(page, 'reputation.review-request.page.ac8'),
-  'a review page is published from the start': parked(page, 'reputation.review-request.page.ac9'),
-  'a draft review page is not found signed out': parked(page, 'reputation.review-request.page.ac10'),
-  'every setup row opens its step': parked(start, 'reputation.get-started.ac8'),
-  'every video get-started row opens its step': parked(collectors, 'reputation.video-collector.ac11'),
-  'the send dialog has one channel choice': parked(requests, 'reputation.review-request.send.ac10'),
-  'no phone is never ready for texts': parked(requests, 'reputation.review-request.send.ac11'),
-  'a draft review page is warned of in the send dialog': parked(requests, 'reputation.review-request.send.ac12'),
 };
 
 export default checks;

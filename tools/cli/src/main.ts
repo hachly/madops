@@ -135,7 +135,7 @@ function caller(settings: Settings): (tool: string, changes: boolean, input: unk
       } catch (error) {
         if (attempt < RETRIES) continue;
         const cause = (error as { cause?: { code?: string; message?: string } }).cause;
-        throw new Error(`Could not reach ${settings.url} (${cause?.code ?? cause?.message ?? (error as Error).message}). Check the address (--url, MADOS_URL or mados login).`, { cause: error });
+        throw new Error(`Could not reach ${settings.url} (${cause?.code ?? cause?.message ?? (error as Error).message}). Check the address (--url, MADOS_URL or madops login).`, { cause: error });
       }
       const text = await response.text();
       let payload: { data?: unknown; operation?: { id: string; replayed: boolean; note?: string; entryId?: string } | null; error?: unknown } | undefined;
@@ -147,7 +147,7 @@ function caller(settings: Settings): (tool: string, changes: boolean, input: unk
       const busy = response.status === 409 && (payload?.error as { code?: unknown } | undefined)?.code === 'operation_in_progress';
       if ((RETRY_STATUSES.has(response.status) || busy) && attempt < RETRIES) continue;
       if (payload === undefined || typeof payload !== 'object') {
-        throw new Error(`${settings.url} answered ${response.status} with something other than the API's answer. Check the address is the app's own (--url, MADOS_URL or mados login).`);
+        throw new Error(`${settings.url} answered ${response.status} with something other than the API's answer. Check the address is the app's own (--url, MADOS_URL or madops login).`);
       }
       if (!response.ok || payload.error) throw refused(payload.error ?? { code: 'internal', message: `The server answered ${response.status}.` });
       return { data: payload.data, operation: payload.operation ?? null };
@@ -175,7 +175,7 @@ async function fetchManifest(settings: Settings): Promise<CliManifest> {
   } catch (error) {
     const body = (error as { error?: { code?: string; message?: string } }).error;
     if (body?.code === 'unauthenticated' || body?.code === 'credential') {
-      throw new Stop(`${body.message ?? 'The key was refused.'}\nCheck the key (--key, MADOS_API_KEY or mados login).`, 1);
+      throw new Stop(`${body.message ?? 'The key was refused.'}\nCheck the key (--key, MADOS_API_KEY or madops login).`, 1);
     }
     throw new Stop(`Could not read the commands from ${settings.url}: ${body?.message ?? (error as Error).message}`, 1);
   }
@@ -199,15 +199,15 @@ async function loadManifest(settings: Settings, refresh: boolean): Promise<{ man
   return { manifest: await fetchManifest(settings), fresh: true };
 }
 
-const USAGE = `Usage: mados [--url <address>] [--key <key>] [--refresh] <command words> [flags]
+const USAGE = `Usage: madops [--url <address>] [--key <key>] [--refresh] <command words> [flags]
 
-  mados login [--url <address>] [--key <key>] [--sub-account <id>]   keep the address and key
-  mados logout                                                         forget them
-  mados help [<command words>]                                         the commands
-  mados <command words> --help                                         one command's flags
+  madops login [--url <address>] [--key <key>] [--sub-account <id>]   keep the address and key
+  madops logout                                                         forget them
+  madops help [<command words>]                                         the commands
+  madops <command words> --help                                         one command's flags
 
 Where and as whom, first found: --url and --key (before the command words), MADOS_URL and
-MADOS_API_KEY, then what mados login kept. MADOS_SUB_ACCOUNT, or login's --sub-account, is the
+MADOS_API_KEY, then what madops login kept. MADOS_SUB_ACCOUNT, or login's --sub-account, is the
 Sub-account commands act in unless one gives --sub-account. --refresh reads the commands from
 the server again.
 
@@ -222,13 +222,13 @@ function listing(manifest: CliManifest, words: readonly string[]): string | null
     const groups = new Map<string, number>();
     for (const command of under) groups.set(command.words[0] ?? '', (groups.get(command.words[0] ?? '') ?? 0) + 1);
     const names = [...groups.entries()].sort(([a], [b]) => a.localeCompare(b));
-    return `Commands (${under.length}), by their first word; mados help <word> lists them:\n${names.map(([name, count]) => `  ${name} (${count})`).join('\n')}`;
+    return `Commands (${under.length}), by their first word; madops help <word> lists them:\n${names.map(([name, count]) => `  ${name} (${count})`).join('\n')}`;
   }
   const lines = under
     .map((command) => [command.words.join(' '), command.title] as const)
     .sort(([a], [b]) => a.localeCompare(b))
-    .map(([name, title]) => `  mados ${name}  ${title}`);
-  return `Commands under "${prefix}":\n${lines.join('\n')}\nmados <command> --help shows its flags.`;
+    .map(([name, title]) => `  madops ${name}  ${title}`);
+  return `Commands under "${prefix}":\n${lines.join('\n')}\nmadops <command> --help shows its flags.`;
 }
 
 async function settingsFrom(flags: { url?: string; key?: string }): Promise<Settings> {
@@ -237,7 +237,7 @@ async function settingsFrom(flags: { url?: string; key?: string }): Promise<Sett
   const url = flags.url ?? env['MADOS_URL'] ?? saved.url;
   const key = flags.key ?? env['MADOS_API_KEY'] ?? saved.key;
   if (!url || !key) {
-    throw new Stop(`${!url ? 'No address' : 'No key'} to call. Run mados login, or set MADOS_URL and MADOS_API_KEY (a key from Settings, API keys).`, 2);
+    throw new Stop(`${!url ? 'No address' : 'No key'} to call. Run madops login, or set MADOS_URL and MADOS_API_KEY (a key from Settings, API keys).`, 2);
   }
   const subAccountId = env['MADOS_SUB_ACCOUNT'] ?? saved.subAccountId;
   return { url: apiUrl(url), key, ...(subAccountId ? { subAccountId } : {}) };
@@ -263,7 +263,7 @@ async function login(args: readonly string[], globals: { url?: string; key?: str
   const saved = await savedSettings();
   const url = values.url ?? globals.url ?? process.env['MADOS_URL'] ?? ((await ask(`The app's address${saved.url ? ` (${saved.url})` : ''}: `)) || saved.url);
   const key = values.key ?? globals.key ?? process.env['MADOS_API_KEY'] ?? (await ask('Your key (Settings, API keys): '));
-  if (!url || !key) throw new Stop('mados login needs the address and a key: give --url and --key, or answer when asked.', 2);
+  if (!url || !key) throw new Stop('madops login needs the address and a key: give --url and --key, or answer when asked.', 2);
   const subAccountId = values['sub-account'] ?? saved.subAccountId;
   const settings: Settings = { url: apiUrl(url), key, ...(subAccountId ? { subAccountId } : {}) };
   const manifest = await fetchManifest(settings);
@@ -286,7 +286,7 @@ async function overview(globals: { url?: string; key?: string }, refresh: boolea
   try {
     settings = await settingsFrom(globals);
   } catch {
-    io.out('\nRun mados login to see the commands.');
+    io.out('\nRun madops login to see the commands.');
     return 0;
   }
   const { manifest } = await loadManifest(settings, refresh);
@@ -327,7 +327,7 @@ async function main(argv: readonly string[]): Promise<number> {
       io.out(list);
       return 0;
     }
-    io.err(`Unknown command "${words.join(' ')}".${list === null ? '' : `\n${list}`}\nmados help lists the commands.`);
+    io.err(`Unknown command "${words.join(' ')}".${list === null ? '' : `\n${list}`}\nmadops help lists the commands.`);
     return 2;
   }
 

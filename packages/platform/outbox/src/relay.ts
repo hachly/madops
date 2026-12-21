@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import type { Client, Pool } from 'pg';
+import type { Client, Pool, PoolClient } from 'pg';
+import { changeVersion } from './actions.ts';
 import { parseSnapshot, rangeStart, xipLiteral, type RowPosition, type Snapshot } from './snapshot.ts';
 import type { JsonObject, OutboxEvent } from './types.ts';
 
@@ -12,7 +13,9 @@ export interface RelayOptions {
   name: string;
   connect: () => Promise<Client>;
   publish: Publish;
+  wakeOnChanges?: readonly Pool[];
   batchSize?: number;
+  changesOnly?: boolean;
   idleMs?: number;
   maxIdleMs?: number;
   retryMs?: number;
@@ -45,7 +48,9 @@ interface Session {
 
 const BEGINNING = '3:3:';
 
-const POLL_SQL = `WITH t AS MATERIALIZED (SELECT coalesce($3::text::pg_snapshot, pg_current_snapshot()) AS s)
+function pollSql(changesOnly: boolean): string {
+  const filter = changesOnly ? "AND o.kind = 'change'" : '';
+  return `WITH t AS MATERIALIZED (SELECT coalesce($3::text::pg_snapshot, pg_current_snapshot()) AS s)
 SELECT (SELECT s FROM t)::text AS target,
   u.txid::text AS txid, u.seq::text AS seq, u.event_id, u.account_id, u.sub_account_id, u.kind,
   u.record_kind, u.record_id, u.record_version::text AS record_version, u.tombstone, u.event_type,
@@ -54,15 +59,16 @@ FROM t LEFT JOIN LATERAL (
   SELECT * FROM (
     (SELECT o.* FROM outbox_events o
       WHERE o.txid = ANY($1::text::xid8[]) AND (o.txid, o.seq) > ($4::text::xid8, $5::bigint)
-        AND pg_visible_in_snapshot(o.txid, t.s)
+        ${filter} AND pg_visible_in_snapshot(o.txid, t.s)
       ORDER BY o.txid, o.seq LIMIT $6)
     UNION ALL
     (SELECT o.* FROM outbox_events o
       WHERE (o.txid, o.seq) > ($2::text::xid8, $7::bigint) AND o.txid < pg_snapshot_xmax(t.s)
-        AND pg_visible_in_snapshot(o.txid, t.s)
+        ${filter} AND pg_visible_in_snapshot(o.txid, t.s)
       ORDER BY o.txid, o.seq LIMIT $6)
   ) v ORDER BY v.txid, v.seq LIMIT $6
 ) u ON true`;
+}
 
 interface PollRow {
   target: string;
@@ -93,12 +99,23 @@ export class SnapshotRelay {
   readonly name: string;
   readonly #options: RelayOptions;
   readonly #batchSize: number;
+  readonly #poll: string;
   #session: Session | null = null;
   #standby: Client | null = null;
   #loop: Promise<void> | null = null;
   #stopping = false;
   #quit = new AbortController();
   #passes = 0;
+  #idle = false;
+  #changed = false;
+  readonly #seen = new WeakMap<PoolClient, number>();
+  readonly #released = (_error: Error, client: PoolClient): void => {
+    const version = changeVersion(client);
+    if (version === 0 || version === this.#seen.get(client)) return;
+    this.#seen.set(client, version);
+    this.#changed = true;
+    if (this.#idle) this.wake();
+  };
   #wake: (() => void) | null = null;
   #waiters: { after: number; resolve: () => void }[] = [];
 
@@ -106,18 +123,20 @@ export class SnapshotRelay {
     this.name = options.name;
     this.#options = options;
     this.#batchSize = options.batchSize ?? 1000;
+    this.#poll = pollSql(options.changesOnly === true);
     if (!Number.isInteger(this.#batchSize) || this.#batchSize < 1) throw new Error('batchSize must be a positive integer');
   }
 
   async pollOnce(): Promise<PollResult> {
     const session = this.#session ?? (await this.#open());
     if (!session) return { state: 'standby' };
+    if (this.#options.beforePoll) await this.#options.beforePoll(this.#quit.signal);
     const { position } = session;
 
     let rows: PollRow[];
     try {
       const start = rangeStart(position.base, position.after);
-      const result = await session.client.query<PollRow>(POLL_SQL, [
+      const result = await session.client.query<PollRow>(this.#poll, [
         xipLiteral(position.base),
         start.txid.toString(),
         position.target,
@@ -173,6 +192,7 @@ export class SnapshotRelay {
     this.#stopping = false;
     if (this.#quit.signal.aborted) this.#quit = new AbortController();
     running.add(this);
+    for (const pool of this.#options.wakeOnChanges ?? []) pool.on('release', this.#released);
     this.#loop = this.#runLoop();
   }
 
@@ -182,7 +202,10 @@ export class SnapshotRelay {
 
   async settle(): Promise<void> {
     if (!this.#running()) return;
+    const signal = this.#quit.signal;
     await this.#hook(this.#options.beforeSettle);
+    // stop() may already have released all waiters while the hook was running.
+    if (signal.aborted) return;
     const after = this.#passes;
     await new Promise<void>((resolve) => {
       this.#waiters.push({ after, resolve });
@@ -198,6 +221,7 @@ export class SnapshotRelay {
   async stop(): Promise<void> {
     const loop = this.#loop;
     this.#stopping = true;
+    for (const pool of this.#options.wakeOnChanges ?? []) pool.off('release', this.#released);
     this.#quit.abort();
     this.#wake?.();
     for (const waiter of this.#waiters.splice(0)) waiter.resolve();
@@ -215,6 +239,7 @@ export class SnapshotRelay {
     let failures = 0;
     let quiet = idleMs;
     while (!this.#stopping) {
+      this.#changed = false;
       const pass = ++this.#passes;
       let pause = idleMs;
       try {
@@ -238,7 +263,11 @@ export class SnapshotRelay {
         if (waiter.after < pass) waiter.resolve();
         else this.#waiters.push(waiter);
       }
-      if (!this.#stopping && this.#waiters.length === 0) await this.#pause(pause);
+      if (!this.#stopping && this.#waiters.length === 0) {
+        this.#idle = pause > idleMs && failures === 0 && this.#session !== null;
+        await this.#pause(this.#idle && this.#changed ? idleMs : pause);
+        this.#idle = false;
+      }
     }
   }
 
@@ -246,7 +275,6 @@ export class SnapshotRelay {
     let published = false;
     for (;;) {
       if (this.#stopping) return published ? 'published' : 'nothing';
-      await this.#options.beforePoll?.(this.#quit.signal);
       const polled = await this.pollOnce();
       if (polled.state === 'published' && polled.count > 0) published = true;
       if (polled.state === 'standby' || polled.caughtUp) {

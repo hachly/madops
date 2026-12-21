@@ -2,22 +2,22 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { randomBytes, randomUUID } from 'node:crypto';
-import { createCodeRuntime } from '@mados/code-runtime';
-import { findProviderConnection } from '@mados/db';
-import { createSignIn } from '@mados/networks';
-import { postgresFileStore } from '@mados/records';
-import { GIT_CALLBACK_PATH, REVIEW_PATHS, TRACK_PATHS, createSites } from '@mados/sites';
+import { randomUUID } from 'node:crypto';
+import { PROJECT_SHAPE } from '@mados/sites';
+import { DRAWING_METHODS, createDrawing } from '@mados/sites/drawing';
+import type { CodeRunResult } from '@mados/code-runtime';
 import { EDGE_SEAM, NO_EDGE, relayEdge, type EdgeProvider } from '@mados/edge';
 import { GIT_PROVIDER } from '../fakes-git.ts';
 import { harnessRelayLink } from '../relay-link.ts';
+import { bridged, bridgeMethods } from '../rust-server.ts';
 import { defineHarnessModule } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 import { signInConfirmation } from '../seed.ts';
 
 export default defineHarnessModule({
   name: 'sites',
   after: ['records'],
-  compose({ db, pools, now, fakes, runtime, options, onError, harness }) {
+  compose({ pools, now, fakes, options, onError, harness, rust }) {
     const pairs = new Map<string, string>();
     const waiting = async (call: (tool: string, input: unknown) => Promise<Record<string, unknown>>, subAccountId: string | null): Promise<{ id: string; checkoutId: string }> => {
       const form = await call('sites.forms.create', { name: `Maker form ${randomUUID().slice(0, 8)}`, fields: [{ key: 'email', label: 'Email', type: 'email' }] });
@@ -32,7 +32,6 @@ export default defineHarnessModule({
       pairs.set(made.checkoutId, made.id);
       return made;
     };
-    const codeRuntime = createCodeRuntime({ network: fakes.http });
     const webinars = new Map<string, string>();
     const webinar = async (call: (tool: string, input: unknown) => Promise<Record<string, unknown>>): Promise<{ webinarId: string; sessionId: string }> => {
       const made = await call('sites.webinars.create', { name: `Maker webinar ${randomUUID().slice(0, 8)}`, sessions: [{ startsAt: new Date(now() + 7 * 86_400_000).toISOString(), recurrence: null, mode: 'live' }] });
@@ -59,6 +58,8 @@ export default defineHarnessModule({
       pages.set(pageId, projectId);
       return { projectId, pageId };
     };
+    const workProjects = new Map<string, string>();
+    const threadProjects = new Map<string, string>();
     const livePages = new Map<string, string>();
     const liveSite = async (call: (tool: string, input: unknown) => Promise<Record<string, unknown>>): Promise<{ projectId: string; pageId: string }> => {
       const made = await website(call);
@@ -67,7 +68,7 @@ export default defineHarnessModule({
       livePages.set(made.pageId, made.projectId);
       return made;
     };
-    const gitSignIn = createSignIn({ key: randomBytes(32), hookBase: 'https://hooks.mados.test', now, purpose: 'git', path: GIT_CALLBACK_PATH, confirmation: signInConfirmation(pools.migrator) });
+    const confirmation = signInConfirmation(pools.migrator);
     function throughRelay(): EdgeProvider {
       fakes.relay.serve(EDGE_SEAM, fakes.edge.provider);
       const link = harnessRelayLink({ pools, fakes, options, onError, now });
@@ -77,28 +78,34 @@ export default defineHarnessModule({
       });
       return new Proxy(NO_EDGE, { get: (target, name) => Reflect.get(viaRelay.target?.() === null ? target : viaRelay, name) as unknown });
     }
-    const sites = createSites({
-      ...(options.turnstile ? { turnstile: options.turnstile } : {}),
-      db,
-      pools,
-      now,
-      codeRuntime,
-      network: fakes.http,
-      edge: options.relay?.edge ? throughRelay() : fakes.edge.provider,
-      dns: (type, name) => fakes.dns.lookup(type, name),
-      ...(options.sites?.redirectAddress === null ? {} : { redirectAddress: options.sites?.redirectAddress ?? '192.0.2.80' }),
-      files: postgresFileStore(pools.migrator),
-      runtime,
-      rooms: fakes.roomsProvider,
-      roomsUrl: 'wss://rooms.harness.example',
-      git: { name: GIT_PROVIDER, provider: fakes.git.provider },
-      findConnection: (provider, ref) => findProviderConnection(pools.app, provider, ref),
-      gitSignIn,
-    });
-    const { sites: published, previews, editors, forms, domains } = sites.hosts;
+    const edge = options.relay?.edge ? throughRelay() : fakes.edge.provider;
+    const redirectAddress = options.sites?.redirectAddress === undefined ? '192.0.2.80' : options.sites.redirectAddress;
+    const add = (route: string, handler: Parameters<typeof rust.bridge>[1]) => rust.bridge(route, handler);
+    const drawing = createDrawing(async (run) => (await rust.server().hook('sites', 'code-run', run)) as CodeRunResult);
+    bridgeMethods(add, 'render/sites', drawing, DRAWING_METHODS);
+    bridgeMethods(add, 'fakes/edge', edge, ['bind', 'unbind', 'suspend']);
+    add('fakes/edge/redirectAddress', () => Promise.resolve(redirectAddress));
+    add('fakes/dns/lookup', bridged((type, name) => fakes.dns.lookup(type as Parameters<typeof fakes.dns.lookup>[0], name as string)));
+    bridgeMethods(add, 'fakes/rooms', fakes.roomsProvider, ['createRoom', 'token', 'recording', 'close']);
+    const git = fakes.git.provider;
+    add('fakes/git/confirmation', (ask) => confirmation(ask as Parameters<typeof confirmation>[0]));
+    bridgeMethods(add, 'fakes/git', git, ['exchange', 'create', 'report', 'revoke', 'approvalUrl']);
+    add('fakes/git/read', bridged((token, repository, ref) => git.read(token as string, repository as string, ref as string, PROJECT_SHAPE)));
+    add('fakes/git/write', bridged((token, repository, branch, files, message, parent) => git.write(token as string, repository as string, branch as string, files as Record<string, string>, message as string, parent as string | null, PROJECT_SHAPE)));
+    add('fakes/git/signingSecret', bridged(() => git.signingSecret));
+    add('fakes/http/lookup', bridged((host) => fakes.http.lookup(host as string)));
+    add(
+      'fakes/http/send',
+      bridged(async (address, asked) => {
+        const sent = asked as { url: string; method: string; headers: [string, string][]; body: string | null };
+        const response = await fakes.http.send(address as string, new Request(sent.url, { method: sent.method, headers: sent.headers, ...(sent.body === null ? {} : { body: Buffer.from(sent.body, 'base64') }) }));
+        const headers: [string, string][] = [];
+        response.headers.forEach((value, key) => headers.push([key, value]));
+        return { status: response.status, statusText: response.statusText, headers, body: Buffer.from(await response.arrayBuffer()).toString('base64') };
+      }),
+    );
     return {
-      tools: sites.tools,
-      undoTargets: sites.undoTargets,
+      tools: moduleTools('sites'),
       undoStateReaders: {
         'sites.tracking.update': async (session) => {
           const settings = await session.driver('rest').call('sites.tracking.settings.get', {});
@@ -106,8 +113,6 @@ export default defineHarnessModule({
           return (settings.data as { consent: unknown }).consent;
         },
       },
-      fileOwners: sites.fileOwners,
-      principals: { scopedCredentials: sites.scopedCredentials, sources: { apps: sites.principals.apps } },
       webhooks: { [GIT_PROVIDER]: 'sites.git.events.receive' },
       exampleFills: {
         'sites.schema.generate': async ({ call, fakes: given }) => {
@@ -132,6 +137,30 @@ export default defineHarnessModule({
           given.ai.answer([answer]);
           return { projectId: project['id'], pageId, version: project['version'], request: 'Add a section saying we are open on Saturdays', picked: ['0'] };
         },
+        'sites.work.edit': () => Promise.resolve({
+          operations: [{ op: 'append', target: 'page', value: { type: 'heading', props: { text: 'Open on Saturdays' } } }],
+        }),
+        'sites.work.component': () => Promise.resolve({ name: 'Greeting' }),
+        'sites.canvas.edit': async ({ call, input }) => ({
+          expectedVersion: (await call('sites.canvas.read', { projectId: input['projectId'], pageId: input['pageId'] }))['revision'],
+          operations: [{ op: 'append', target: 'page', value: { type: 'heading', props: { text: 'Open on Saturdays' } } }],
+        }),
+        'sites.comments.write': async ({ call, input }) => {
+          const scope = { projectId: input['projectId'], pageId: input['pageId'] };
+          const canvas = await call('sites.canvas.read', scope);
+          const target = (canvas['elements'] as { id: string }[])[0]?.id;
+          const { thread } = await call('sites.comments.write', { ...scope, expectedVersion: canvas['revision'], target, body: 'Can this say we bake every morning?' });
+          return { threadId: (thread as { id: string }).id };
+        },
+        'sites.reviews.share': async ({ call, input }) => ({
+          expectedVersion: (await call('sites.canvas.read', { projectId: input['projectId'], pageId: input['pageId'] }))['revision'],
+        }),
+        'sites.work.control': async ({ call, input }) => {
+          const work = { projectId: input['projectId'], workId: input['workId'] };
+          await call('sites.work.edit', { ...work, expectedRevision: 0, operations: [{ op: 'append', target: 'page', value: { type: 'heading', props: { text: 'Our opening hours' } } }] });
+          await call('sites.work.check', { ...work, expectedRevision: 1 });
+          return {};
+        },
         'sites.studio.runs.get': async ({ call }) => studioRun(call),
         'sites.studio.runs.discard': async ({ call }) => studioRun(call),
         'sites.store.update': async ({ call }) => {
@@ -144,16 +173,6 @@ export default defineHarnessModule({
           return { code: url.searchParams.get('code') ?? '', state: String(asked['state']) };
         },
       },
-      routes: [
-        { path: `${GIT_CALLBACK_PATH}/:network`, fetch: (request) => gitSignIn.callback(request) },
-        { path: '*', host: (host) => published.matches(host), fetch: (request) => published.fetch(request) },
-        { path: '*', host: (host) => previews.matches(host), fetch: (request) => previews.fetch(request) },
-        { path: '*', host: (host) => editors.matches(host), fetch: (request) => editors.fetch(request) },
-        { path: '*', host: (host) => forms.matches(host), fetch: (request) => forms.fetch(request) },
-        { path: '*', host: (host) => fakes.edge.routes(host) || domains.matches(host), fetch: (request) => domains.fetch(request) },
-        ...REVIEW_PATHS.map((path) => ({ path, fetch: (request: Request) => sites.reviews.fetch(request) })),
-        ...TRACK_PATHS.map((path) => ({ path, fetch: (request: Request) => sites.tracking.fetch(request) })),
-      ],
       makers: {
         'sites.store:project': async ({ call }) => String((await call('sites.projects.create', { type: 'store', name: `Maker store ${randomUUID().slice(0, 8)}` }))['id']),
         'sites.blog:project': async ({ call }) => String((await call('sites.projects.create', { type: 'blog', name: `Maker blog ${randomUUID().slice(0, 8)}` }))['id']),
@@ -204,6 +223,35 @@ export default defineHarnessModule({
           );
           return id;
         },
+        'sites.work:project': async ({ call, made }) => pages.get(String(made['pageId'])) ?? workProjects.get(String(made['workId'])) ?? (await website(call)).projectId,
+        'sites.work:page': async ({ call, made }) => pages.get(String(made['projectId'])) ?? (await website(call)).pageId,
+        'sites.work:work': async ({ call, made }) => {
+          const projectId = typeof made['projectId'] === 'string' ? made['projectId'] : (await website(call)).projectId;
+          const pageId = pages.get(projectId);
+          if (!pageId) throw new Error('The Site has no home page');
+          const { work } = await call('sites.work.open', { projectId, pageId, expectedVersion: 1 });
+          const { id } = work as { id: string };
+          workProjects.set(id, projectId);
+          return id;
+        },
+        'sites.canvas:project': async ({ call, made }) => pages.get(String(made['pageId'])) ?? (await website(call)).projectId,
+        'sites.canvas:page': async ({ call, made }) => pages.get(String(made['projectId'])) ?? (await website(call)).pageId,
+        'sites.reviews:project': async ({ call, made }) => pages.get(String(made['pageId'])) ?? (await website(call)).projectId,
+        'sites.reviews:page': async ({ call, made }) => pages.get(String(made['projectId'])) ?? (await website(call)).pageId,
+        'sites.comments:project': async ({ call, made }) => pages.get(String(made['pageId'])) ?? threadProjects.get(String(made['threadId'])) ?? (await website(call)).projectId,
+        'sites.comments:page': async ({ call, made }) => pages.get(String(made['projectId'])) ?? (await website(call)).pageId,
+        'sites.comments:thread': async ({ call, made }) => {
+          const projectId = typeof made['projectId'] === 'string' ? made['projectId'] : (await website(call)).projectId;
+          const pageId = pages.get(projectId);
+          if (!pageId) throw new Error('The Site has no home page');
+          const canvas = await call('sites.canvas.read', { projectId, pageId });
+          const target = (canvas['elements'] as { id: string }[])[0]?.id;
+          if (!target) throw new Error('The home page has nothing to comment on');
+          const { thread } = await call('sites.comments.write', { projectId, pageId, expectedVersion: canvas['revision'], target, body: 'Can this say we bake every morning?' });
+          const { id } = thread as { id: string };
+          threadProjects.set(id, projectId);
+          return id;
+        },
         'sites.blocks:project': async ({ call, made }) => pages.get(String(made['pageId'])) ?? (await website(call)).projectId,
         'sites.blocks:page': async ({ call, made }) => pages.get(String(made['projectId'])) ?? (await website(call)).pageId,
         'sites.split-tests:project': async ({ call, made }) => livePages.get(String(made['pageId'])) ?? (await liveSite(call)).projectId,
@@ -214,7 +262,6 @@ export default defineHarnessModule({
         'sites.submissions.payment:submission': async ({ call, subAccountId, made }) => pairs.get(String(made['checkoutId'])) ?? (await waiting(call, subAccountId)).id,
         'sites.submissions.payment:checkout': async ({ call, subAccountId, made }) => pairs.get(String(made['submissionId'])) ?? (await waiting(call, subAccountId)).checkoutId,
       },
-      close: () => codeRuntime.close(),
     };
   },
 });

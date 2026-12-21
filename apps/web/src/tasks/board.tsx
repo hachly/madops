@@ -37,7 +37,7 @@ export function TaskBoard({ projectId, subAccountId }: { projectId: string; subA
   const { t, format } = useApp();
   const api = useApi();
   const change = useChange();
-  const { toggle } = useTaskDone();
+  const { toggle, canEdit, canToggle } = useTaskDone();
   const [limit, setLimit] = useState(PAGE);
   const [over, setOver] = useState<string | null>(null);
   const [said, setSaid] = useState('');
@@ -124,19 +124,19 @@ export function TaskBoard({ projectId, subAccountId }: { projectId: string; subA
                     {cards.map((task) => (
                       <li
                         key={task.id}
-                        draggable
+                        draggable={canEdit === true}
                         onDragStart={(event) => {
                           event.dataTransfer.setData('text/plain', task.id);
                           event.dataTransfer.effectAllowed = 'move';
                           dragging.current = task;
                         }}
-                        className="flex cursor-grab flex-col gap-1.5 rounded-md border border-border bg-surface p-2.5 active:cursor-grabbing"
+                        className={cn('flex flex-col gap-1.5 rounded-md border border-border bg-surface p-2.5', canEdit && 'cursor-grab active:cursor-grabbing')}
                         data-testid="task-card"
                         data-title={task.title}
                       >
                         <div className="flex items-start justify-between gap-1">
                           <span className="flex min-w-0 items-center gap-1">
-                            <TaskToggle task={task} onToggle={(one) => void toggle(one)} />
+                            {canToggle(task) ? <TaskToggle task={task} onToggle={(one) => void toggle(one)} /> : null}
                             <Link
                               to="/s/$subAccountId/tasks/$recordId"
                               params={{ subAccountId, recordId: task.id }}
@@ -145,23 +145,25 @@ export function TaskBoard({ projectId, subAccountId }: { projectId: string; subA
                               {task.title}
                             </Link>
                           </span>
-                          <Menu>
-                            <MenuTrigger asChild>
-                              <Button variant="ghost" size="icon-sm" aria-label={t('tasks.board.move', { title: task.title ?? '' })} data-testid="task-card-move">
-                                <Icon icon={ArrowRightLeft} size="sm" />
-                              </Button>
-                            </MenuTrigger>
-                            <MenuContent>
-                              <MenuLabel>{t('tasks.board.moveTo')}</MenuLabel>
-                              {columns
-                                .filter((s) => s.id !== task.statusId)
-                                .map((s) => (
-                                  <MenuItem key={s.id} onSelect={() => moveTo(task, s)}>
-                                    {s.name}
-                                  </MenuItem>
-                                ))}
-                            </MenuContent>
-                          </Menu>
+                          {canEdit ? (
+                            <Menu>
+                              <MenuTrigger asChild>
+                                <Button variant="ghost" size="icon-sm" aria-label={t('tasks.board.move', { title: task.title ?? '' })} data-testid="task-card-move">
+                                  <Icon icon={ArrowRightLeft} size="sm" />
+                                </Button>
+                              </MenuTrigger>
+                              <MenuContent>
+                                <MenuLabel>{t('tasks.board.moveTo')}</MenuLabel>
+                                {columns
+                                  .filter((s) => s.id !== task.statusId)
+                                  .map((s) => (
+                                    <MenuItem key={s.id} onSelect={() => moveTo(task, s)}>
+                                      {s.name}
+                                    </MenuItem>
+                                  ))}
+                              </MenuContent>
+                            </Menu>
+                          ) : null}
                         </div>
                         <div className="flex items-center justify-between gap-2 text-small text-text-secondary">
                           {task.dueAt ? <DueValue at={task.dueAt} overdue={task.overdue === true} /> : <span />}

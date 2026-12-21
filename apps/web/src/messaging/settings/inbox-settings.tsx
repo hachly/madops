@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Mono, Notice, Skeleton, Switch, Textarea } from '@mados/ui';
-import { BookOpen, Copy, MessageCircle, Pencil, Plus, Trash2, Unplug, MailCheck } from 'lucide-react';
-import { Link, useParams } from '@tanstack/react-router';
+import { Badge, Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Notice, Skeleton, Switch, Textarea } from '@mados/ui';
+import { BookOpen, MessageCircle, Pencil, Plus, Trash2, MailCheck } from 'lucide-react';
+import { Navigate, useParams } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
@@ -13,78 +13,13 @@ import { MergeFieldPicker, UnknownMergeFields, useMergeCheck, withMergeField } f
 import { textareaAdapter, WriteWithAi } from '../../shared/write-with-ai.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsCardBody, SettingsField, SettingsList, SettingsSection, SettingsToggle } from '../../settings/section.tsx';
-import { useToast } from '../../shell/toasts.tsx';
 import type { Snippet } from '../../conversations/types.ts';
 import { CreateFooter } from '../../shared/create-dialog.tsx';
 
-const CHAT_READS = ['channel-accounts.list', 'channels.list'] as const;
 
 export function LiveChatSection() {
-  const { t } = useApp();
-  const toast = useToast();
-  const { refused } = useSettingsAccess();
-  const { change } = useSettingsChange();
-  const list = useToolQuery('channel-accounts.list', { channel: 'live-chat' });
   const { subAccountId } = useParams({ strict: false });
-  const readOnly = refused !== null;
-  const widgets = list.data?.channelAccounts ?? [];
-  const copy = (key: string) =>
-    void navigator.clipboard.writeText(key).then(
-      () => toast({ message: t('messaging.chat.copied') }),
-      () => toast({ message: t('messaging.chat.copyFailed'), tone: 'danger' }),
-    );
-  return (
-    <SettingsSection width="form" data-testid="settings-live-chat">
-      <SectionHeader title={t('settings.section.live-chat')} description={t('settings.section.live-chat.description')} />
-      <ReadOnlyNotice />
-      {list.error ? <ReadError error={list.error} onRetry={() => void list.refresh()} /> : null}
-      <SettingsList
-        toolbar={
-          <>
-            <p className="min-w-0 flex-1 text-small text-text-muted">{t('messaging.chat.builderHint')}</p>
-            {subAccountId ? (
-              <Button asChild variant="primary">
-                <Link to="/s/$subAccountId/sites/chat-widgets" params={{ subAccountId }} search={{ new: true }} data-testid="widget-add">
-                  <Icon icon={Plus} size="sm" />
-                  {t('messaging.chat.add')}
-                </Link>
-              </Button>
-            ) : null}
-          </>
-        }
-        footer={widgets.length ? <p className="text-small text-text-muted">{t('messaging.chat.keyHint')}</p> : null}
-      >
-        {list.loading ? (
-          <Skeleton className="m-4 h-16" />
-        ) : widgets.length === 0 ? (
-          <EmptyState icon={MessageCircle} title={t('messaging.chat.none')} description={t('messaging.chat.noneDescription')} />
-        ) : (
-          <ul className="flex flex-col divide-y divide-border" aria-label={t('settings.section.live-chat')}>
-            {widgets.map((w) => (
-              <li key={w.id} className="flex flex-wrap items-center gap-3 px-4 py-3" data-testid="chat-widget">
-                <span className="min-w-0 flex-1 basis-40 truncate text-body-medium text-text">{w.name}</span>
-                <span className="flex min-w-0 items-center gap-1">
-                  <Mono className="break-all rounded-md bg-surface-subtle px-2 py-1 text-mono-meta">{w.address ?? ''}</Mono>
-                  <Button size="icon-sm" variant="ghost" aria-label={t('messaging.chat.copy')} onClick={() => copy(w.address ?? '')}>
-                    <Icon icon={Copy} size="sm" />
-                  </Button>
-                </span>
-                <Button
-                  size="sm"
-                  variant="danger"
-                  disabled={readOnly}
-                  onClick={() => void change({ tool: 'channel-accounts.disconnect', input: { id: w.id }, done: () => t('messaging.channels.disconnected', { name: w.name }), refresh: CHAT_READS })}
-                >
-                  <Icon icon={Unplug} size="sm" />
-                  {t('messaging.channels.disconnect')}
-                </Button>
-              </li>
-            ))}
-          </ul>
-        )}
-      </SettingsList>
-    </SettingsSection>
-  );
+  return subAccountId ? <Navigate to="/s/$subAccountId/sites/chat-widgets" params={{ subAccountId }} replace /> : null;
 }
 
 export function HelpCentreSection() {
@@ -98,14 +33,13 @@ export function HelpCentreSection() {
   const centre = read.data;
   return (
     <SettingsSection width="form" data-testid="settings-help-centre">
-      <SectionHeader title={t('settings.section.help-centre')} description={t('settings.section.help-centre.description')} />
+      <SectionHeader title={t('settings.section.help-centre')} />
       <ReadOnlyNotice />
       {read.error ? <ReadError error={read.error} onRetry={() => void read.refresh()} /> : null}
       {!centre ? (
         read.error ? null : <Skeleton className="h-16 w-full" />
       ) : (
         <SettingsCard
-          title={t('messaging.helpCentre.title')}
           aside={
             centre.url ? (
               <span className="flex min-w-0 items-center gap-2 text-small">
@@ -113,7 +47,6 @@ export function HelpCentreSection() {
                 <a href={centre.url} target="_blank" rel="noreferrer" className="truncate text-text-accent hover:underline">
                   {centre.url}
                 </a>
-                {centre.public ? <Badge tone="success">{t('messaging.helpCentre.live')}</Badge> : null}
               </span>
             ) : null
           }
@@ -134,7 +67,7 @@ export function HelpCentreSection() {
             <SettingsToggle
               htmlFor="centre-public"
               label={t('messaging.helpCentre.public')}
-              hint={centre.public ? t('messaging.helpCentre.publicHint') : t('messaging.helpCentre.privateHint')}
+              hint={centre.public ? undefined : t('messaging.helpCentre.privateHint')}
               control={
                 <Switch
                   id="centre-public"
@@ -188,7 +121,7 @@ function SnippetDialog({ snippet, onClose }: { snippet: Snippet | 'new' | null; 
   };
   return (
     <Dialog open onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent title={existing ? t('messaging.snippets.edit') : t('messaging.snippets.new')} description={t('messaging.snippets.mergeHint')} closeLabel={t('shell.close')}>
+      <DialogContent title={existing ? t('messaging.snippets.edit') : t('messaging.snippets.new')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3">
           <FieldRow label={t('messaging.snippets.name')} htmlFor="snippet-name">
             <Input id="snippet-name" value={name} onChange={(e) => setName(e.target.value)} data-testid="snippet-name" />
@@ -202,10 +135,7 @@ function SnippetDialog({ snippet, onClose }: { snippet: Snippet | 'new' | null; 
             </datalist>
           </FieldRow>
           <FieldRow label={t('messaging.snippets.subject')} htmlFor="snippet-subject">
-            <div className="flex flex-col gap-1">
-              <Input id="snippet-subject" value={subject} onChange={(e) => setSubject(e.target.value)} data-testid="snippet-subject" />
-              <span className="text-caption text-text-muted">{t('messaging.snippets.subjectHint')}</span>
-            </div>
+            <Input id="snippet-subject" value={subject} onChange={(e) => setSubject(e.target.value)} data-testid="snippet-subject" />
           </FieldRow>
           <FieldRow label={t('messaging.snippets.body')} htmlFor="snippet-body">
             <div className="flex flex-col gap-1">
@@ -237,7 +167,6 @@ export function SnippetsSection() {
     <SettingsSection width="form" data-testid="settings-snippets">
       <SectionHeader
         title={t('settings.section.snippets')}
-        description={t('settings.section.snippets.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setEditing('new')} data-testid="snippet-new">
             <Icon icon={Plus} size="sm" />
@@ -251,7 +180,7 @@ export function SnippetsSection() {
       {list.loading ? (
         <Skeleton className="m-4 h-16" />
       ) : snippets.length === 0 ? (
-        <EmptyState icon={MessageCircle} title={t('messaging.snippets.none')} description={t('messaging.snippets.noneDescription')} />
+        <EmptyState icon={MessageCircle} title={t('messaging.snippets.none')} />
       ) : (
         <ul className="flex flex-col divide-y divide-border" aria-label={t('settings.section.snippets')}>
           {snippets.map((s) => (

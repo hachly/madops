@@ -46,6 +46,8 @@ export interface Definition {
   settings: WorkflowSettings;
 }
 
+export const STATUS_TONE = { draft: 'neutral', published: 'success', paused: 'warning', unpublished: 'neutral' } as const;
+
 export type WorkflowStatus = 'draft' | 'published' | 'paused' | 'unpublished';
 
 export interface VersionSummary {

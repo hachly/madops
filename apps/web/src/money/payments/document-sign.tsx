@@ -13,7 +13,7 @@ import { tokenizeCard, useFieldsHeight } from '../../shared/card-fields.ts';
 import { errorOf, useLocalDate } from '../common.tsx';
 import { PdfView } from '../pdf-view.tsx';
 import { BankCheckFrame, bankCheckOver } from './bank-check.tsx';
-import { VisitorPage } from './visitor-page.tsx';
+import { VisitorPage, pageBusiness } from './visitor-page.tsx';
 import { DeclineForm, ProseSigning, SignedNotice, stillToSign, type SignInput } from './document-signing.tsx';
 import { SignaturePad } from './signature-pad.tsx';
 import { downloadPdf } from './prose.ts';
@@ -60,6 +60,11 @@ export function DocumentSignScreen() {
       live = false;
     };
   }, [token]);
+
+  const business = page?.business ?? '';
+  useEffect(() => {
+    if (business) document.title = business;
+  }, [business]);
 
   const signature: Signature | null = mode === 'typed' ? (typed.trim() ? { kind: 'typed', value: typed.trim() } : null) : drawn ? { kind: 'drawn', value: drawn } : null;
 
@@ -123,7 +128,7 @@ export function DocumentSignScreen() {
 
   const standing = () => {
     if (!page || !doc || !you) return null;
-    if (outcome?.kind === 'declined') return <Notice tone="info" title={t('money.documentSign.declined')} description={t('money.documentSign.declinedYou', { business: page.business })} />;
+    if (outcome?.kind === 'declined') return <Notice tone="info" title={t('money.documentSign.declined')} />;
     if (outcome?.kind === 'signed')
       return (
         <Notice
@@ -137,10 +142,9 @@ export function DocumentSignScreen() {
     if (doc.status === 'completed')
       return (
         <div className="flex flex-col gap-3">
-          <Notice tone="success" title={t('money.documentSign.completed')} description={t('money.documentSign.completedDescription')} />
+          <Notice tone="success" title={t('money.documentSign.completed')} />
           {page.payUrl ? (
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <p className="text-body text-text-muted">{t('money.documentSign.invoice', { business: page.business })}</p>
+            <div className="flex flex-wrap items-center justify-end gap-2">
               <Button variant="primary" asChild>
                 <a href={page.payUrl}>{t('money.documentSign.payInvoice')}</a>
               </Button>
@@ -148,7 +152,7 @@ export function DocumentSignScreen() {
           ) : null}
         </div>
       );
-    if (you.status === 'declined') return <Notice tone="info" title={t('money.documentSign.declined')} description={t('money.documentSign.declinedYou', { business: page.business })} />;
+    if (you.status === 'declined') return <Notice tone="info" title={t('money.documentSign.declined')} />;
     if (doc.status === 'declined') return <Notice tone="info" title={t('money.documentSign.declined')} description={t('money.documentSign.declinedOther')} />;
     if (doc.status === 'withdrawn') return <Notice tone="warning" title={t('money.documentSign.withdrawn', { business: page.business })} {...(doc.withdrawReason ? { description: doc.withdrawReason } : {})} />;
     if (doc.status === 'expired') return <Notice tone="warning" title={t('money.documentSign.expired', { date: localDate(doc.expiresOn) })} />;
@@ -156,7 +160,7 @@ export function DocumentSignScreen() {
     if (page.closed !== null) return <Notice tone="warning" title={page.closed} />;
     if (you.role === 'viewer') return <Notice tone="info" title={t('money.documentSign.viewer')} />;
     if (canPay) return <Notice tone="warning" title={t('money.documentSign.awaitingPayment')} description={t('money.documentSign.payAgain')} />;
-    if (you.status === 'signed') return <Notice tone="success" title={t(approver ? 'money.documentSign.approved' : 'money.documentSign.signed')} description={t('money.documentSign.youSigned')} />;
+    if (you.status === 'signed') return <Notice tone="success" title={t(approver ? 'money.documentSign.approved' : 'money.documentSign.signed')} description={t('money.documentSign.signedDescription')} />;
     if (!you.yourTurn) return <Notice tone="info" title={t('money.documentSign.notYourTurn')} />;
     return null;
   };
@@ -173,7 +177,7 @@ export function DocumentSignScreen() {
         <h3 id="document-payment" className="text-body-medium text-text">
           {t('money.documentSign.payment')}
         </h3>
-        <p className="text-small text-text-muted">{t('money.documentSign.paymentDescription', { business: page.business })}</p>
+        <p className="text-small text-text-muted">{t('money.documentSign.paymentDescription')}</p>
         <iframe ref={frame} allow="payment" title={t('money.checkout.fields')} src={fieldsUrl} className="h-40 w-full rounded-sm border border-border" />
       </section>
     ) : null;
@@ -187,10 +191,9 @@ export function DocumentSignScreen() {
       }
       if (doc.status === 'completed')
         return (
-          <SignedNotice title={t('money.documentSign.completed')} description={t('money.signing.completedBelow')} waiting={[]} pdf={page.pdfBase64} name={doc.title}>
+          <SignedNotice title={t('money.documentSign.completed')} waiting={[]} pdf={page.pdfBase64} name={doc.title}>
             {page.payUrl ? (
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-                <p className="text-body text-text-muted">{t('money.documentSign.invoice', { business: page.business })}</p>
+              <div className="flex flex-wrap items-center justify-end gap-2 border-t border-border pt-4">
                 <Button variant="primary" className="min-h-11 md:min-h-0" asChild>
                   <a href={page.payUrl}>{t('money.documentSign.payInvoice')}</a>
                 </Button>
@@ -199,7 +202,7 @@ export function DocumentSignScreen() {
           </SignedNotice>
         );
       if (you.status === 'signed' && !canPay && doc.status !== 'declined' && doc.status !== 'withdrawn' && doc.status !== 'expired')
-        return <SignedNotice title={signedTitle} description={t('money.documentSign.youSigned')} waiting={waiting} pdf={null} name={doc.title} />;
+        return <SignedNotice title={signedTitle} description={t('money.documentSign.signedDescription')} waiting={waiting} pdf={null} name={doc.title} />;
       return standing();
     };
     return (
@@ -221,7 +224,7 @@ export function DocumentSignScreen() {
               {done()}
               {check ? (
                 <div className="flex flex-col gap-3">
-                  <Notice tone="info" title={t('money.check.title')} description={t('money.check.description')} />
+                  <Notice tone="info" title={t('money.check.title')} />
                   <BankCheckFrame url={check} title={t('money.check.title')} frame={checkFrame} />
                 </div>
               ) : null}
@@ -249,7 +252,7 @@ export function DocumentSignScreen() {
   }
 
   return (
-    <VisitorPage title={doc ? doc.title : t('money.documentSign.heading')} width="3xl" testId="document-sign" theme={page?.theme}>
+    <VisitorPage title={doc ? doc.title : t('money.documentSign.heading')} width="3xl" testId="document-sign" theme={page?.theme} business={pageBusiness(page)}>
       <div className="flex flex-col gap-4">
         {failure ? (
           failure.code === 'not_found' || failure.code === 'unauthenticated' ? (
@@ -261,14 +264,11 @@ export function DocumentSignScreen() {
           <p className="text-body text-text-muted">{t('money.documentSign.loading')}</p>
         ) : (
           <>
-            <p className="text-body text-text-muted">
-              {t('money.documentSign.from', { business: page.business })} {canSign ? t('money.documentSign.readFirst') : null}
-            </p>
             {standing()}
             {page.pdfBase64 ? <PdfView base64={page.pdfBase64} label={doc.title} /> : <Notice tone="info" title={t('money.documentSign.noPdf')} />}
             {check ? (
               <div className="flex flex-col gap-3">
-                <Notice tone="info" title={t('money.check.title')} description={t('money.check.description')} />
+                <Notice tone="info" title={t('money.check.title')} />
                 <BankCheckFrame url={check} title={t('money.check.title')} frame={checkFrame} />
               </div>
             ) : null}
@@ -319,7 +319,7 @@ export function DocumentSignScreen() {
                         <Input id="document-typed" value={typed} maxLength={200} autoComplete="name" onChange={(e) => setTyped(e.target.value)} disabled={busy} data-testid="document-typed" />
                       </div>
                     ) : (
-                      <SignaturePad label={t('money.documentSign.drawLabel')} hint={t('money.documentSign.drawHint')} clearLabel={t('money.documentSign.clear')} disabled={busy} onChange={setDrawn} />
+                      <SignaturePad label={t('money.documentSign.drawLabel')} clearLabel={t('money.documentSign.clear')} disabled={busy} onChange={setDrawn} />
                     )}
                   </section>
                 ) : null}
@@ -328,7 +328,6 @@ export function DocumentSignScreen() {
                     <h3 id="document-payment" className="text-body-medium text-text">
                       {t('money.documentSign.payment')}
                     </h3>
-                    <p className="text-body text-text-muted">{t('money.documentSign.paymentDescription', { business: page.business })}</p>
                     <iframe ref={frame} allow="payment" title={t('money.checkout.fields')} src={fieldsUrl} className="h-40 w-full rounded-sm border border-border" />
                   </section>
                 ) : null}

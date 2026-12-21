@@ -152,7 +152,13 @@ export function createRelay(options: RelayOptions): Relay {
       if (earlier === 'different') return refusal(422, 'This id was used for a different call.');
       if (earlier === 'running') return refusal(409, 'An earlier call with this id has not finished.');
       if (earlier !== 'run') return Response.json(earlier);
-      const refused = await options.guard?.(install, call);
+      let refused;
+      try {
+        refused = await options.guard?.(install, call);
+      } catch (error) {
+        await answers.forget(install.id, id);
+        throw error;
+      }
       if (refused) {
         await answers.forget(install.id, id);
         return refusal(refused.status, refused.reason, refused.code ?? (refused.status === 402 ? 'balance' : undefined));

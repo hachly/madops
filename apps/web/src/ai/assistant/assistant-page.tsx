@@ -19,7 +19,7 @@ export function AssistantSettingsSection() {
   const { t } = useApp();
   return (
     <div className="flex flex-col gap-4" data-testid="assistant-page">
-      <SectionHeader title={t('settings.section.assistant')} description={t('ai.assistant.description')} />
+      <SectionHeader title={t('settings.section.assistant')} />
       <div className="flex min-w-0 max-w-180 flex-col gap-4">
         <Projects />
         <MemoryCard />
@@ -68,7 +68,6 @@ function Projects() {
         </Button>
       }
     >
-      <p className="px-3 pt-3 text-body text-text-muted">{t('ai.assistant.projects.description')}</p>
       {!projects.data ? <Skeleton className="m-3 h-row" /> : null}
       {projects.data && projects.data.projects.length === 0 ? <p className="p-3 text-body text-text-muted">{t('ai.assistant.projects.none')}</p> : null}
       <ul className="flex flex-col divide-y divide-border">
@@ -117,7 +116,7 @@ function ProjectEditor({ project }: { project: Project }) {
             {t('ai.assistant.projects.sharedBy')} <PersonName userId={project.ownerId} />
           </p>
         ) : null}
-        <Field label={t('ai.assistant.projects.instructions')} htmlFor={`project-${project.id}-instructions`} hint={t('ai.assistant.projects.instructionsHint')}>
+        <Field label={t('ai.assistant.projects.instructions')} htmlFor={`project-${project.id}-instructions`}>
           <Textarea id={`project-${project.id}-instructions`} rows={5} value={instructions} onChange={(e) => setInstructions(e.target.value)} disabled={!mine} />
         </Field>
         <Field label={t('ai.assistant.projects.files')}>

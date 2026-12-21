@@ -9,9 +9,7 @@ import { ReadNotice } from '../../settings/access.tsx';
 import { DateInput } from './date-input.tsx';
 import type { Slot } from './types.ts';
 
-export function today(timeZone: string, at: Date = new Date()): string {
-  return new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(at);
-}
+export { today } from './initial-range.ts';
 
 export function SlotPicker({ calendarId, date, onDate, value, onPick }: { calendarId: string | null; date: string; onDate: (d: string) => void; value: Slot | null; onPick: (s: Slot) => void }) {
   const { t, prefs, format } = useApp();

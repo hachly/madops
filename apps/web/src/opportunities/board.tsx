@@ -5,8 +5,10 @@
 import { Avatar, Button, cn, EmptyState, Icon, Menu, MenuContent, MenuItem, MenuLabel, MenuSeparator, MenuTrigger, Notice, Skeleton, Tag, Tooltip } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import { CalendarDays, ChevronLeft, ChevronRight, MoreHorizontal, Plus, Target, Trash2, UserPlus } from 'lucide-react';
-import { useMemo, useRef, useState, type DragEvent } from 'react';
-import { ReadCache, useApi, useToolQuery } from '../api/api-context.tsx';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState, type DragEvent } from 'react';
+import { ReadCache, useApi, useCachedToolRead, type Api } from '../api/api-context.tsx';
+import { ToolCallError } from '../api/tools.ts';
+import type { ToolInput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
 import { addMicros } from '../i18n/format.ts';
 import { useChange } from '../records/page/side-cards.tsx';
@@ -28,8 +30,44 @@ function colourOf(stage: object): string | null {
   return 'color' in stage && typeof stage.color === 'string' ? stage.color : null;
 }
 
-function columnInput(pipelineId: string, stageId: string, filter: Filter | undefined, sort: readonly Sort[], limit: number, smartListId: string | null = null) {
-  return { pipelineId, stageId, ...(filter ? { filter } : {}), ...(smartListId ? { smartListId } : {}), ...(sort.length ? { sort: [...sort] } : {}), columns: [SMART_TAGS_COLUMN], limit };
+function columnInput(pipelineId: string, stageId: string, filter: Filter | undefined, sort: readonly Sort[], limit: number, smartListId: string | null, totals: boolean) {
+  return { pipelineId, stageId, ...(filter ? { filter } : {}), ...(smartListId ? { smartListId } : {}), ...(sort.length ? { sort: [...sort] } : {}), columns: [SMART_TAGS_COLUMN], limit, ...(totals ? {} : { count: false, stageTotals: false }) };
+}
+
+const MAX_PAGE = 500;
+const olderServers = new WeakSet<ReadCache>();
+
+async function columnPage({ call, cache }: Api, input: ToolInput<'opportunities.list'>) {
+  if (input.stageTotals !== false) return call('opportunities.list', input);
+  if (!olderServers.has(cache)) {
+    try {
+      return await call('opportunities.list', input);
+    } catch (error) {
+      if (!(error instanceof ToolCallError && error.code === 'invalid_input' && error.body.fields?.length === 1 && error.body.fields[0]?.path === 'stageTotals')) throw error;
+      olderServers.add(cache);
+    }
+  }
+  const previous = { ...input };
+  delete previous.stageTotals;
+  return call('opportunities.list', previous);
+}
+
+function useColumn(input: ReturnType<typeof columnInput> | null, refreshOnJoin = true) {
+  const api = useApi();
+  const read = useCallback(async (asked: ReturnType<typeof columnInput>) => {
+    const first = await columnPage(api, { ...asked, limit: Math.min(asked.limit, MAX_PAGE) });
+    if (asked.limit <= MAX_PAGE || !first.cursor) return first;
+    const opportunities = [...first.opportunities];
+    let cursor: string | null = first.cursor;
+    while (cursor && opportunities.length < asked.limit) {
+      const limit = Math.min(MAX_PAGE, asked.limit - opportunities.length);
+      const next: typeof first = await columnPage(api, { ...asked, limit, cursor, count: false, stageTotals: false });
+      for (const opportunity of next.opportunities) opportunities.push(opportunity);
+      cursor = next.cursor;
+    }
+    return { ...first, opportunities, cursor };
+  }, [api]);
+  return useCachedToolRead('opportunities.list', input, read, refreshOnJoin);
 }
 
 function shifted(data: OpportunityPage, column: string, card: Opportunity, from: string, to: string): OpportunityPage {
@@ -83,43 +121,57 @@ function useFolded(pipelineId: string): [ReadonlySet<string>, (stageId: string) 
   return [folded, toggle];
 }
 
+export function useBoardColumns(pipeline: Pipeline, filter: Filter | undefined, sort: readonly Sort[], smartListId: string | null) {
+  const [limits, setLimits] = useState<Record<string, number>>({});
+  const first = pipeline.stages[0];
+  const header = useColumn(first ? columnInput(pipeline.id, first.id, filter, sort, limits[first.id] ?? COLUMN_PAGE, smartListId, true) : null, false);
+  const { data, error } = header;
+  const columns = useMemo(
+    () => pipeline.stages.map((stage, i) => ({ stage, input: columnInput(pipeline.id, stage.id, filter, sort, limits[stage.id] ?? COLUMN_PAGE, smartListId, i === 0 || !!error) })),
+    [pipeline, filter, sort, limits, smartListId, error],
+  );
+  const { cache } = useApi();
+  const more = (id: string) => {
+    const input = columns.find(({ stage }) => stage.id === id)?.input;
+    if (!input) return;
+    const limit = input.limit + COLUMN_PAGE;
+    cache.extend(ReadCache.key('opportunities.list', input), ReadCache.key('opportunities.list', { ...input, limit }));
+    setLimits((old) => ({ ...old, [id]: limit }));
+  };
+  const count = data?.stages?.reduce((n, s) => n + s.count, 0) ?? data?.count;
+  return { columns, more, count, cardFields: data?.cardFields, stages: data?.stages };
+}
+
 export interface BoardProps {
   pipeline: Pipeline;
-  filter: Filter | undefined;
-  sort: readonly Sort[];
+  pages: ReturnType<typeof useBoardColumns>;
   subAccountId: string;
   fields: readonly FieldRef[];
   onOpen?: (id: string) => void;
   onAdd?: (stageId: string) => void;
-  smartListId?: string | null;
 }
 
-export function Board({ pipeline, filter, sort, subAccountId, fields, onOpen, onAdd, smartListId = null }: BoardProps) {
+export function Board({ pipeline, pages, subAccountId, fields, onOpen, onAdd }: BoardProps) {
   const { t } = useApp();
   const api = useApi();
-  const [limits, setLimits] = useState<Record<string, number>>({});
   const [lost, setLost] = useState<Opportunity | null>(null);
   const [over, setOver] = useState<string | null>(null);
   const [said, setSaid] = useState('');
   const [folded, fold] = useFolded(pipeline.id);
   const dragging = useRef<Opportunity | null>(null);
-  const inputs = useMemo(
-    () => new Map(pipeline.stages.map((s) => [s.id, columnInput(pipeline.id, s.id, filter, sort, limits[s.id] ?? COLUMN_PAGE, smartListId)])),
-    [pipeline, filter, sort, limits, smartListId],
-  );
   const { move, setStatus } = useOpportunityChanges(() => undefined);
   const [pending, setPending] = useState<readonly PendingMove[]>([]);
   const moves = useRef(0);
   const saving = useRef(new Map<string, Promise<number | null>>());
-  const shown = useRef(inputs);
-  shown.current = inputs;
+  const shown = useRef(pages.columns);
+  shown.current = pages.columns;
 
   const settle = (moved: PendingMove, saved: Opportunity | null) => {
     if (saved) {
-      for (const [column, input] of shown.current) {
+      for (const { stage, input } of shown.current) {
         const key = ReadCache.key('opportunities.list', input);
         const entry = api.cache.get<OpportunityPage>(key);
-        if (entry) api.cache.set(key, shifted(entry.data, column, { ...moved.card, version: saved.version }, moved.from, moved.to));
+        if (entry) api.cache.set(key, shifted(entry.data, stage.id, { ...moved.card, version: saved.version }, moved.from, moved.to));
       }
     }
     setPending((all) => all.filter((m) => m.seq !== moved.seq));
@@ -147,6 +199,16 @@ export function Board({ pipeline, filter, sort, subAccountId, fields, onOpen, on
     });
   };
 
+  const current = useRef({ moveTo, setStatus });
+  useLayoutEffect(() => {
+    current.current = { moveTo, setStatus };
+  });
+  const actions = useMemo<Pick<CardProps, 'onDragStart' | 'onMove' | 'setStatus'>>(() => ({
+    onDragStart: (card) => { dragging.current = card; },
+    onMove: (card, to) => current.current.moveTo(card, to),
+    setStatus: (card, status, reason, refused) => current.current.setStatus(card, status, reason, refused),
+  }), []);
+
   const onDrop = (event: DragEvent, stage: { id: string; name: string }) => {
     event.preventDefault();
     setOver(null);
@@ -160,13 +222,14 @@ export function Board({ pipeline, filter, sort, subAccountId, fields, onOpen, on
       <p role="status" aria-live="polite" className="sr-only" data-testid="board-announce">
         {said}
       </p>
-      {pipeline.stages.map((stage) => (
+      {pages.columns.map(({ stage, input }) => (
         <Column
           key={stage.id}
           onAdd={onAdd}
           stage={stage}
           pipeline={pipeline}
-          input={inputs.get(stage.id) ?? columnInput(pipeline.id, stage.id, filter, sort, COLUMN_PAGE, smartListId)}
+          input={input}
+          stages={pages.stages}
           subAccountId={subAccountId}
           fields={fields}
           {...(onOpen ? { onOpen } : {})}
@@ -180,12 +243,10 @@ export function Board({ pipeline, filter, sort, subAccountId, fields, onOpen, on
           }}
           onDragLeave={() => setOver((current) => (current === stage.id ? null : current))}
           onDrop={(event) => onDrop(event, stage)}
-          onDragStart={(card) => (dragging.current = card)}
-          onMove={moveTo}
+          {...actions}
           pending={pending}
           onLost={setLost}
-          setStatus={setStatus}
-          onMore={() => setLimits((l) => ({ ...l, [stage.id]: (l[stage.id] ?? COLUMN_PAGE) + COLUMN_PAGE }))}
+          onMore={() => pages.more(stage.id)}
         />
       ))}
       <LostDialog opportunity={lost} onClose={() => setLost(null)} setStatus={setStatus} />
@@ -199,6 +260,7 @@ interface ColumnProps {
   stage: Pipeline['stages'][number];
   pipeline: Pipeline;
   input: ReturnType<typeof columnInput>;
+  stages: StageTotal[] | undefined;
   subAccountId: string;
   fields: readonly FieldRef[];
   onOpen?: (id: string) => void;
@@ -216,14 +278,19 @@ interface ColumnProps {
   onMore: () => void;
 }
 
-function Column({ onAdd, stage, pipeline, input, subAccountId, fields, onOpen, folded, onFold, over, onDragOver, onDragLeave, onDrop, onDragStart, onMove, pending, onLost, setStatus, onMore }: ColumnProps) {
+function Column({ onAdd, stage, pipeline, input, stages, subAccountId, fields, onOpen, folded, onFold, over, onDragOver, onDragLeave, onDrop, onDragStart, onMove, pending, onLost, setStatus, onMore }: ColumnProps) {
   const { t, format } = useApp();
-  const page = useToolQuery('opportunities.list', input);
-  const data = page.data ? pending.reduce<OpportunityPage>((answer, m) => shifted(answer, stage.id, m.card, m.from, m.to), page.data) : undefined;
+  const page = useColumn(input);
+  const raw = page.data;
+  const current = raw && !raw.stages && stages ? { ...raw, stages } : raw;
+  const data = current ? pending.reduce<OpportunityPage>((answer, m) => shifted(answer, stage.id, m.card, m.from, m.to), current) : undefined;
   const total = data?.stages?.find((s) => s.stageId === stage.id);
+  const available = total?.count ?? data?.count ?? 0;
   const cards = data?.opportunities ?? [];
+  const team = usePeople(cards.length && !folded ? 'all' : 'none');
+  const today = new Date().toISOString().slice(0, 10);
   const chosen = page.data?.cardFields?.length ? page.data.cardFields : DEFAULT_CARD_FIELDS;
-  const count = total ? t('opportunities.count', { count: format.number(total.count) }) : null;
+  const count = total ? format.number(total.count) : null;
   const sum = total ? (
     total.total ? (
       <span className="text-caption-medium text-text tabular-nums" dir="ltr" data-testid="stage-total" data-micros={String(total.total.amountMicros)}>
@@ -286,11 +353,11 @@ function Column({ onAdd, stage, pipeline, input, subAccountId, fields, onOpen, f
             {page.loading ? <Skeleton className="h-24 w-full rounded-md" /> : null}
             {page.error ? <Notice tone="danger" title={t('records.list.error', { records: t('records.opportunity.many') })} description={page.error.message} /> : null}
             {cards.map((card) => (
-              <Card key={card.id} card={card} pipeline={pipeline} subAccountId={subAccountId} chosen={chosen} fields={fields} onOpen={onOpen} onDragStart={onDragStart} onMove={onMove} onLost={onLost} setStatus={setStatus} />
+              <Card key={card.id} card={card} team={team} today={today} pipeline={pipeline} subAccountId={subAccountId} chosen={chosen} fields={fields} onOpen={onOpen} onDragStart={onDragStart} onMove={onMove} onLost={onLost} setStatus={setStatus} />
             ))}
-            {data && cards.length < data.count ? (
+            {data && cards.length < available ? (
               <Button variant="ghost" size="sm" onClick={onMore}>
-                {t('opportunities.board.more', { count: format.number(data.count - cards.length) })}
+                {t('opportunities.board.more', { count: format.number(available - cards.length) })}
               </Button>
             ) : null}
           </ol>
@@ -301,6 +368,8 @@ function Column({ onAdd, stage, pipeline, input, subAccountId, fields, onOpen, f
 }
 
 interface CardProps {
+  team: ReturnType<typeof usePeople>;
+  today: string;
   card: Opportunity;
   pipeline: Pipeline;
   subAccountId: string;
@@ -313,10 +382,11 @@ interface CardProps {
   setStatus: ReturnType<typeof useOpportunityChanges>['setStatus'];
 }
 
-function Card({ card, pipeline, subAccountId, chosen, fields, onOpen, onDragStart, onMove, onLost, setStatus }: CardProps) {
+const Card = memo(function Card({ card, team, today, pipeline, subAccountId, chosen, fields, onOpen, onDragStart, onMove, onLost, setStatus }: CardProps) {
   const { t, format } = useApp();
   const api = useApi();
   const change = useChange();
+  const [actionsUsed, setActionsUsed] = useState(false);
   const remove = (opportunity: Opportunity) =>
     change({
       tool: 'opportunities.delete',
@@ -329,7 +399,6 @@ function Card({ card, pipeline, subAccountId, chosen, fields, onOpen, onDragStar
     .filter((key) => !PLACED.has(key))
     .map((key): FieldRef | CardCount | undefined => (isCardCount(key) ? (typeof card.fields[key] === 'number' ? key : undefined) : fields.find((ref) => ref.field.key === key)))
     .filter((line): line is FieldRef | CardCount => line !== undefined && (typeof line === 'string' || line.field.key === 'value' || !isEmpty(valueOf(card, line))));
-  const today = new Date().toISOString().slice(0, 10);
   const close = chosen.includes('expectedCloseDate') ? (card.expectedCloseDate ?? null) : null;
   const overdue = close !== null && card.status === 'open' && close < today;
   const tags = chosen.includes('tags') ? card.tags : [];
@@ -360,7 +429,7 @@ function Card({ card, pipeline, subAccountId, chosen, fields, onOpen, onDragStar
         >
           {card.name}
         </Link>
-        <OwnerButton card={card} />
+        <OwnerButton card={card} team={team} />
       </div>
       {lines.length ? (
         <dl className="flex flex-col gap-1">
@@ -372,7 +441,7 @@ function Card({ card, pipeline, subAccountId, chosen, fields, onOpen, onDragStar
               </div>
             ) : (
               <div key={ref.field.key} className="flex min-w-0 items-baseline gap-2">
-                <dt className="w-24 shrink-0 truncate text-caption text-text-muted">{labelOf(ref)}</dt>
+                <dt className={ref.field.key === 'value' ? 'sr-only' : 'w-24 shrink-0 truncate text-caption text-text-muted'}>{labelOf(ref)}</dt>
                 <dd className={cn('min-w-0 truncate', ref.field.key === 'value' ? 'text-body-medium text-text tabular-nums' : 'text-small text-text')} dir={ref.field.key === 'value' ? 'ltr' : undefined}>
                   {ref.field.key === 'value' ? (card.value ? format.micros(card.value.amountMicros, card.value.currency) : null) : <Value of={ref} row={card} />}
                 </dd>
@@ -398,53 +467,56 @@ function Card({ card, pipeline, subAccountId, chosen, fields, onOpen, onDragStar
           ))}
           {tags.length > 2 ? <span className="text-caption text-text-muted tabular-nums">{t('opportunities.card.moreTags', { count: String(tags.length - 2) })}</span> : null}
         </div>
-        <Menu>
+        <Menu onOpenChange={(open) => { if (open) setActionsUsed(true); }}>
           <MenuTrigger asChild>
             <Button variant="ghost" size="icon-sm" className="-me-1.5 shrink-0 text-text-muted" aria-label={t('opportunities.card.actions', { name: card.name })} data-testid="card-menu">
               <Icon icon={MoreHorizontal} size="sm" />
             </Button>
           </MenuTrigger>
-          <MenuContent>
-            <MenuLabel>{t('opportunities.card.moveTo')}</MenuLabel>
-            {pipeline.stages
-              .filter((s) => s.id !== card.stageId)
-              .map((s) => (
-                <MenuItem key={s.id} onSelect={() => onMove(card, s)} data-testid="card-move">
-                  {s.name}
-                </MenuItem>
-              ))}
-            <MenuSeparator />
-            {card.status === 'open' ? (
-              <>
-                <MenuItem onSelect={() => void setStatus(card, 'won')}>{t('opportunities.won')}</MenuItem>
-                <MenuItem onSelect={() => onLost(card)}>{t('opportunities.lost')}</MenuItem>
-                <MenuItem onSelect={() => void setStatus(card, 'abandoned')} data-testid="card-abandon">
-                  {t('opportunities.abandoned')}
-                </MenuItem>
-              </>
-            ) : (
-              <MenuItem onSelect={() => void setStatus(card, 'open')}>{t('opportunities.reopen')}</MenuItem>
-            )}
-            <IfMay tool="opportunities.delete">
+          {actionsUsed ? (
+            <MenuContent>
+              <MenuLabel>{t('opportunities.card.moveTo')}</MenuLabel>
+              {pipeline.stages
+                .filter((s) => s.id !== card.stageId)
+                .map((s) => (
+                  <MenuItem key={s.id} onSelect={() => onMove(card, s)} data-testid="card-move">
+                    {s.name}
+                  </MenuItem>
+                ))}
               <MenuSeparator />
-              <MenuItem className="text-danger" onSelect={() => void remove(card)} data-testid="card-delete">
-                <Icon icon={Trash2} size="sm" />
-                {t('opportunities.card.delete')}
-              </MenuItem>
-            </IfMay>
-          </MenuContent>
+              {card.status === 'open' ? (
+                <>
+                  <MenuItem onSelect={() => void setStatus(card, 'won')}>{t('opportunities.won')}</MenuItem>
+                  <MenuItem onSelect={() => onLost(card)}>{t('opportunities.lost')}</MenuItem>
+                  <MenuItem onSelect={() => void setStatus(card, 'abandoned')} data-testid="card-abandon">
+                    {t('opportunities.abandoned')}
+                  </MenuItem>
+                </>
+              ) : (
+                <MenuItem onSelect={() => void setStatus(card, 'open')}>{t('opportunities.reopen')}</MenuItem>
+              )}
+              <IfMay tool="opportunities.delete">
+                <MenuSeparator />
+                <MenuItem className="text-danger" onSelect={() => void remove(card)} data-testid="card-delete">
+                  <Icon icon={Trash2} size="sm" />
+                  {t('opportunities.card.delete')}
+                </MenuItem>
+              </IfMay>
+            </MenuContent>
+          ) : null}
         </Menu>
       </div>
     </li>
   );
-}
+});
 
-function OwnerButton({ card }: { card: Opportunity }) {
+function OwnerButton({ card, team }: Pick<CardProps, 'card' | 'team'>) {
+  const [used, setUsed] = useState(false);
   const { t } = useApp();
   const api = useApi();
   const { session } = api;
   const change = useChange();
-  const { people, byId } = usePeople();
+  const { people, byId } = team;
   const owner = card.ownerId ? byId(card.ownerId) : undefined;
   const ownerName = card.ownerId === null ? null : card.ownerId === session.userId ? t('shared.person.you') : (owner?.name ?? t('shared.person.someone'));
   const assign = (ownerId: string | null) =>
@@ -457,7 +529,7 @@ function OwnerButton({ card }: { card: Opportunity }) {
   const label = ownerName === null ? t('opportunities.card.assign', { name: card.name }) : t('opportunities.card.owner', { name: card.name, owner: ownerName });
 
   return (
-    <Menu>
+    <Menu onOpenChange={(open) => { if (open) setUsed(true); }}>
       <Tooltip label={ownerName ?? t('opportunities.card.noOwner')}>
         <MenuTrigger asChild>
           <button type="button" className="-me-1 -mt-0.5 inline-flex size-control-sm shrink-0 items-center justify-center rounded-full hover:bg-hover" aria-label={label} data-testid="card-owner">
@@ -471,23 +543,25 @@ function OwnerButton({ card }: { card: Opportunity }) {
           </button>
         </MenuTrigger>
       </Tooltip>
-      <MenuContent>
-        <MenuLabel>{t('records.field.owner')}</MenuLabel>
-        {people
-          .filter((p) => p.status === 'active')
-          .map((p) => (
-            <MenuItem key={p.id} onSelect={() => assign(p.id)} disabled={p.id === card.ownerId}>
-              <Avatar name={p.name} size={18} aria-hidden />
-              {p.id === session.userId ? t('shared.person.you') : p.name}
-            </MenuItem>
-          ))}
-        {card.ownerId ? (
-          <>
-            <MenuSeparator />
-            <MenuItem onSelect={() => assign(null)}>{t('opportunities.card.noOwner')}</MenuItem>
-          </>
-        ) : null}
-      </MenuContent>
+      {used ? (
+        <MenuContent>
+          <MenuLabel>{t('records.field.owner')}</MenuLabel>
+          {people
+            .filter((p) => p.status === 'active')
+            .map((p) => (
+              <MenuItem key={p.id} onSelect={() => assign(p.id)} disabled={p.id === card.ownerId}>
+                <Avatar name={p.name} size={18} aria-hidden />
+                {p.id === session.userId ? t('shared.person.you') : p.name}
+              </MenuItem>
+            ))}
+          {card.ownerId ? (
+            <>
+              <MenuSeparator />
+              <MenuItem onSelect={() => assign(null)}>{t('opportunities.card.noOwner')}</MenuItem>
+            </>
+          ) : null}
+        </MenuContent>
+      ) : null}
     </Menu>
   );
 }

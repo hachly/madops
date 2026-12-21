@@ -4,6 +4,7 @@
 
 import { displayPhone } from '@mados/shared/phone';
 import type { Translate } from '../i18n/translator.ts';
+import { customRecordRoute, recordRoutes } from './routes.ts';
 import type { Operator, RecordKindConfig, RecordRow, StandardField, StandardFieldType } from './types.ts';
 
 const text = (row: RecordRow, key: string) => (typeof row[key] === 'string' ? row[key] : '');
@@ -18,12 +19,11 @@ const sharedFields = (owner: boolean): StandardField[] => [
 export const contactKind: RecordKindConfig = {
   kind: 'contact',
   module: 'contacts',
-  route: '/s/$subAccountId/contacts/$recordId',
+  route: recordRoutes.contact,
   words: {
     one: 'records.contact.one',
     many: 'records.contact.many',
     empty: 'records.contact.empty',
-    emptyDescription: 'records.contact.emptyDescription',
     details: 'records.contact.details',
   },
   tools: {
@@ -34,7 +34,7 @@ export const contactKind: RecordKindConfig = {
     layout: { get: 'contacts.layout.get', set: 'contacts.layout.set' },
     create: 'contacts.create',
     export: { start: 'contacts.export.start', get: 'contacts.export.get' },
-    duplicates: { list: 'contacts.duplicates.list', dismiss: 'contacts.duplicates.dismiss', preview: 'contacts.merge.preview', apply: 'contacts.merge.apply' },
+    duplicates: { list: 'contacts.duplicates.list', dismiss: 'contacts.duplicates.dismiss', preview: 'contacts.merge.preview', apply: 'contacts.merge.apply', many: 'contacts.merge.many' },
   },
   rowsKey: 'contacts',
   standardFields: [
@@ -94,12 +94,11 @@ function ownFirstName(row: RecordRow): string {
 export const companyKind: RecordKindConfig = {
   kind: 'company',
   module: 'companies',
-  route: '/s/$subAccountId/companies/$recordId',
+  route: recordRoutes.company,
   words: {
     one: 'records.company.one',
     many: 'records.company.many',
     empty: 'records.company.empty',
-    emptyDescription: 'records.company.emptyDescription',
     details: 'records.company.details',
   },
   tools: {
@@ -144,12 +143,11 @@ export function customObjectKind(object: CustomObject): RecordKindConfig {
   return {
     kind: object.kind,
     module: 'objects',
-    route: '/s/$subAccountId/objects/$recordId',
+    route: customRecordRoute,
     words: {
       one: 'records.object.one',
       many: 'records.object.many',
       empty: 'records.object.empty',
-      emptyDescription: 'records.object.emptyDescription',
       details: 'records.object.details',
     },
     names: { one: object.singular, many: object.plural },
@@ -184,12 +182,11 @@ export function opportunityKind(pipelines: readonly PipelineRef[]): RecordKindCo
   return {
     kind: 'opportunity',
     module: 'opportunities',
-    route: '/s/$subAccountId/opportunities/$recordId',
+    route: recordRoutes.opportunity,
     words: {
       one: 'records.opportunity.one',
       many: 'records.opportunity.many',
       empty: 'records.opportunity.empty',
-      emptyDescription: 'records.opportunity.emptyDescription',
       details: 'records.opportunity.details',
     },
     tools: { list: 'opportunities.list', get: 'opportunities.get', update: 'opportunities.update', delete: 'opportunities.delete', export: { start: 'opportunities.export.start', get: 'opportunities.export.get', linked: 'linked.contact.' } },
@@ -257,12 +254,11 @@ export function taskKind(statuses: readonly string[], projects: readonly { id: s
   return {
     kind: 'task',
     module: 'tasks',
-    route: '/s/$subAccountId/tasks/$recordId',
+    route: recordRoutes.task,
     words: {
       one: 'records.task.one',
       many: 'records.task.many',
       empty: 'records.task.empty',
-      emptyDescription: 'records.task.emptyDescription',
       details: 'records.task.details',
     },
     tools: { list: 'tasks.list', get: 'tasks.get', update: 'tasks.update', delete: 'tasks.delete' },
@@ -314,12 +310,11 @@ export function taskKind(statuses: readonly string[], projects: readonly { id: s
 export const projectKind: RecordKindConfig = {
   kind: 'project',
   module: 'tasks',
-  route: '/s/$subAccountId/tasks/projects/$recordId',
+  route: recordRoutes.project,
   words: {
     one: 'records.project.one',
     many: 'records.project.many',
     empty: 'records.project.empty',
-    emptyDescription: 'records.project.emptyDescription',
     details: 'records.project.details',
   },
   tools: { list: 'projects.list', get: 'projects.get', update: 'projects.update', delete: 'projects.delete' },
@@ -336,23 +331,6 @@ export const projectKind: RecordKindConfig = {
   name: (row) => text(row, 'name'),
   headerFields: ['dueOn'],
 };
-
-export function routeOfKind(kind: string): RecordKindConfig['route'] | null {
-  switch (kind) {
-    case 'contact':
-      return contactKind.route;
-    case 'opportunity':
-      return '/s/$subAccountId/opportunities/$recordId';
-    case 'task':
-      return '/s/$subAccountId/tasks/$recordId';
-    case 'project':
-      return projectKind.route;
-    case 'company':
-      return '/s/$subAccountId/companies/$recordId';
-    default:
-      return kind.startsWith('custom:') ? '/s/$subAccountId/objects/$recordId' : null;
-  }
-}
 
 const TEXT_OPS: readonly Operator[] = ['is', 'is_not', 'contains', 'starts_with', 'empty', 'not_empty'];
 const NUMBER_OPS: readonly Operator[] = ['is', 'is_not', 'more_than', 'less_than', 'between', 'empty', 'not_empty'];

@@ -6,8 +6,6 @@ import { createHash, randomUUID } from 'node:crypto';
 import { CARD_FIELDS_CHECKED, CARD_FIELDS_ERROR, CARD_FIELDS_TOKEN, CARD_FIELDS_TOKENIZE, own } from '@mados/shared';
 import { share } from '@mados/shared/money';
 
-export { requirementPhrases, requirementWords } from './requirements.ts';
-
 export type PaymentMethodKind = 'card' | 'apple-pay' | 'google-pay' | 'bank-debit' | 'bank-transfer' | 'pay-later';
 
 export class ProviderRefusal extends Error {
@@ -19,33 +17,7 @@ export class ProviderRefusal extends Error {
   }
 }
 
-export type ProviderOutcome<T> = { outcome: 'done'; value: T } | { outcome: 'declined'; refusal: ProviderRefusal } | { outcome: 'unknown'; error: unknown };
-
-export const IDEMPOTENCY_WINDOW_MS = 23 * 3_600_000;
-
 export const PROVIDER_BUSY = 'rate_limited';
-
-export type MoneyGate = () => Promise<void>;
-
-let moneyGate: MoneyGate | null = null;
-
-export function holdMoneyCallsBy(gate: MoneyGate | null): void {
-  moneyGate = gate;
-}
-
-export async function askProvider<T>(ask: () => Promise<T>): Promise<ProviderOutcome<T>> {
-  if (moneyGate !== null) await moneyGate();
-  let unknown: unknown;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    try {
-      return { outcome: 'done', value: await ask() };
-    } catch (error) {
-      if (error instanceof ProviderRefusal) return { outcome: 'declined', refusal: error };
-      unknown ??= error;
-    }
-  }
-  return { outcome: 'unknown', error: unknown };
-}
 
 export interface ChargeRequest {
   providerAccountId: string;
@@ -97,13 +69,18 @@ export interface TaxAddress {
   postalCode: string | null;
 }
 
+export interface PaymentMatch {
+  customer: string | null;
+  amountMicros: number;
+  currency: string;
+}
+
 export interface PaymentProvider {
   readonly id: string;
   readonly title: string;
   readonly methods: readonly PaymentMethodKind[];
-  readonly tapToPay: boolean;
   offered?(): boolean;
-  connect(o: { accountId: string; subAccountId: string | null; label: string | null; country: string | null }): Promise<{ providerAccountId: string; onboardingUrl: string }>;
+  connect(o: { accountId: string; subAccountId: string | null; label: string | null; country: string | null; idempotencyKey?: string }): Promise<{ providerAccountId: string; onboardingUrl: string }>;
   readonly needsCountry?: boolean;
   countries?(): Promise<readonly string[] | null>;
   onboardingLink?(o: { providerAccountId: string }): Promise<{ onboardingUrl: string }>;
@@ -122,10 +99,10 @@ export interface PaymentProvider {
   reverseTax?(o: { paymentId: string; refundId: string; amountMicros: number; currency: string }): Promise<void>;
   checkTaxId?(o: { country: string; taxId: string }): Promise<string | null>;
   payout?(o: PayoutRequest): Promise<{ id: string; status: 'paid' | 'pending' }>;
-  findCharge?(o: { providerAccountId: string; idempotencyKey: string; paymentId?: string }): Promise<FoundCharge | null>;
+  findCharge?(o: PaymentMatch & { providerAccountId: string; idempotencyKey: string; paymentId?: string }): Promise<FoundCharge | null>;
   cancelCharge?(o: { providerAccountId: string; paymentId: string }): Promise<FoundCharge>;
   detachCard?(o: { providerAccountId: string; card: string }): Promise<void>;
-  findRefund?(o: { providerAccountId: string; paymentId: string; idempotencyKey: string }): Promise<FoundRefund | null>;
+  findRefund?(o: PaymentMatch & { providerAccountId: string; paymentId: string; idempotencyKey: string }): Promise<FoundRefund | null>;
   subscriptions?: SubscriptionCheckouts;
   listProducts?(o: { providerAccountId: string; cursor?: string; limit?: number }): Promise<{ products: ProviderProduct[]; cursor: string | null }>;
   chargeKeepsCard?: boolean;
@@ -220,19 +197,6 @@ export interface ProviderEvent {
   data: Record<string, unknown>;
 }
 
-export function parseEvent(rawBody: string): ProviderEvent | null {
-  let parsed: unknown;
-  try {
-    parsed = JSON.parse(rawBody);
-  } catch {
-    return null;
-  }
-  if (parsed === null || typeof parsed !== 'object') return null;
-  const { id, type, data } = parsed as Record<string, unknown>;
-  if (typeof id !== 'string' || id === '' || typeof type !== 'string' || type === '' || data === null || typeof data !== 'object' || Array.isArray(data)) return null;
-  return { id, type, data: data as Record<string, unknown> };
-}
-
 export interface FakePaymentsLike {
   charge(charge: { amountMicros: number; currency: string; customer: string; description: string; subAccountId?: string; idempotencyKey: string }): Promise<{ id: string }>;
   refund(chargeId: string, amountMicros: number, idempotencyKey?: string): Promise<{ id: string }>;
@@ -255,13 +219,6 @@ export const FAKE_SECRET = 'whsec_fake_provider_for_tests_only';
 
 export const FAKE_CURRENCIES: readonly string[] = ['USD', 'EUR', 'GBP', 'CAD', 'AUD', 'NZD', 'JPY', 'CHF', 'SEK', 'NOK', 'DKK', 'PLN', 'CZK', 'MXN', 'BRL', 'SGD', 'HKD', 'INR', 'ZAR', 'AED'];
 
-export const TAX_RATE_SAMPLE_MICROS = 10_000 * 1_000_000;
-
-export async function taxRateAt(provider: Pick<PaymentProvider, 'tax'>, o: { currency: string; address: TaxAddress | null; providerAccountId?: string | null }): Promise<number> {
-  if (!provider.tax) return 0;
-  return (await provider.tax({ amountMicros: TAX_RATE_SAMPLE_MICROS, currency: o.currency, address: o.address, ...(o.providerAccountId === undefined ? {} : { providerAccountId: o.providerAccountId }) })).rateBps;
-}
-
 export const FAKE_TAX_BPS = 800;
 
 interface FakeCard {
@@ -281,8 +238,6 @@ const FAKE_CARDS: Record<string, FakeCard> = {
   tok_fake_declined: { refuse: { code: 'card_declined', message: 'Your card was declined.' }, brand: 'visa', last4: '0002', expYear: 2030 },
   tok_fake_3ds_fails: { refuse: { code: 'authentication_failed', message: "Your bank's extra check failed, so the card was not charged." }, brand: 'visa', last4: '3155', expYear: 2030 },
   tok_fake_expired: { refuse: { code: 'expired_card', message: 'Your card has expired.' }, brand: 'visa', last4: '0069', expYear: 2020 },
-  tok_fake_tap: { brand: 'visa', last4: '4000', expYear: 2030 },
-  tok_fake_tap_declined: { refuse: { code: 'card_declined', message: 'The tapped card was declined.' }, brand: 'visa', last4: '0119', expYear: 2030 },
 };
 
 const FAKE_PM = /^fake_pm_([a-z]+)_(\d{4})(?:_(\d{2})_(\d{4}))?$/;
@@ -443,7 +398,6 @@ export function fakeProvider(
     id,
     title: options.title ?? 'Fake provider',
     methods: ['card', 'apple-pay', 'google-pay', 'bank-debit'],
-    tapToPay: id === 'fake',
     chargeKeepsCard: true,
     ...(options.countries === undefined ? {} : { countries: () => Promise.resolve(options.countries ?? null) }),
     connect(o) {

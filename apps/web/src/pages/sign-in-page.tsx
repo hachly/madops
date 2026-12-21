@@ -67,7 +67,7 @@ function StartSignIn({ next, handover, connect }: { next: string | null; handove
       ) : mode === 'unavailable' ? (
         <Notice title={t('signIn.unavailable')} description={t('signIn.unavailableDescription')} data-testid="sign-in-unavailable" />
       ) : (
-        <Notice tone="danger" title={t('signIn.failed')} description={t('signIn.failedDescription')} data-testid="sign-in-problem" />
+        <Notice tone="danger" title={t('signIn.failedDescription')} data-testid="sign-in-problem" />
       )}
     </SignInFrame>
   );
@@ -102,8 +102,8 @@ function DevSignIn({ next }: { next: string | null }) {
 
   return (
     <SignInFrame title={t('signIn.title')} testId="sign-in">
-      <Notice title={t('signIn.devTitle')} description={t('signIn.devDescription')} />
-      {problem ? <Notice tone="danger" title={t('signIn.problem')} description={problem} /> : null}
+      <Notice title={t('signIn.devTitle')} />
+      {problem ? <Notice tone="danger" title={problem} /> : null}
       <Card title={t('signIn.choose')}>
         {users === null && !problem ? (
           <div className="flex flex-col gap-3 p-3">

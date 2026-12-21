@@ -3,7 +3,8 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { createHmac } from 'node:crypto';
-import { createPermissionCheck, type AppInstall } from '@mados/roles';
+import { fixturePermissionCheck } from '../src/rust-permissions.ts';
+import { type AppInstall } from '@mados/roles';
 import { newId } from '@mados/shared';
 import type { PermissionCheck, TenantContext } from '@mados/tools';
 import { boot, defaultTools, type BootOptions, type Driver, type Harness, type Outcome } from '../src/index.ts';
@@ -42,7 +43,7 @@ function withApps(hooks: AppHooks, h: () => Harness | null): (inner: PermissionC
       if (request.tenant.principal.kind !== 'app') return inner.check(request);
       const harness = h();
       if (!harness) throw new Error('the harness is not booted');
-      made ??= createPermissionCheck({ db: harness.db, sources: { apps: { find: () => Promise.resolve(hooks.app) } } });
+      made ??= fixturePermissionCheck({ db: harness.db, sources: { apps: { find: () => Promise.resolve(hooks.app) } } });
       return made.check(request);
     },
   });

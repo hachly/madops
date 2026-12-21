@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Dialog, DialogContent, Icon, Mono, Notice, Switch } from '@mados/ui';
+import { Button, Dialog, DialogContent, Icon, Mono, Switch } from '@mados/ui';
 import { Copy } from 'lucide-react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
@@ -47,7 +47,6 @@ export function ShareDialog({ project, open, onClose }: { project: Project; open
             </Button>
           </div>
         ) : null}
-        <Notice tone="info" title={t('sites.share.never')} />
       </DialogContent>
     </Dialog>
   );

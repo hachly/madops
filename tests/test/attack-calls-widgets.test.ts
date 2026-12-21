@@ -185,7 +185,7 @@ async function drawnOf(page: BrowserPage, widget: Widget): Promise<Drawn> {
       values,
       names,
       points: series ? Number(series.getAttribute('data-points')) : null,
-      problem: all('[data-slot="notice"], [role="alert"]').length > 0 || /cannot show its figure/.test(el.innerText),
+      problem: all('[data-slot="notice"], [role="alert"]').length > 0 || /Can't show this figure/.test(el.innerText),
     };
   });
 }
@@ -492,7 +492,7 @@ describe('Reporting › the widget library’s Calls group', () => {
           contacts: figures.find((f) => f.widgetId === contactsWidget.id)?.result?.total.value ?? null,
           calls: figures.find((f) => f.widgetId === callsWidget.id)?.result ?? null,
           contactsTile: contactsTile.includes(written(newContacts, 'count')),
-          callsTileSays: /cannot show its figure/.test(callsTile),
+          callsTileSays: /Can't show this figure/.test(callsTile),
         }).toEqual({ answered: 'ok', contacts: newContacts, calls: null, contactsTile: true, callsTileSays: true });
       } finally {
         await page.context().close().catch(() => undefined);

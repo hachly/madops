@@ -6,6 +6,7 @@ import { Button, Card, EmptyState, Icon, Notice, PageHeader, Select, SelectConte
 import { CalendarCheck, Download } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useApi, useToolQuery, type Query } from '../../api/api-context.tsx';
+import { useMetric } from '../../api/metric-reads.ts';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
@@ -62,11 +63,11 @@ export function AppointmentReport({ search, go }: { search: ReportingSearch; go:
   const interval = span && 'from' in span ? intervalOf(span) : 'day';
   const tiles = TILES.map((tile) => {
     const filter = filterOf(search.calendar, tile.status);
-    return useToolQuery('metrics.query', base ? { ...base, metric: tile.metric, compare, interval, ...(filter ? { filter } : {}) } : null);
+    return useMetric(base ? { ...base, metric: tile.metric, compare, interval, ...(filter ? { filter } : {}) } : null, { immediate: tile === TILES[0] });
   });
   const charts = CHARTS.map((chart) => {
     const filter = filterOf(search.calendar, null);
-    return useToolQuery('metrics.query', base ? { ...base, metric: 'calendars.bookings', breakdowns: [chart.breakdown], ...(filter ? { filter } : {}) } : null);
+    return useMetric(base ? { ...base, metric: 'calendars.bookings', breakdowns: [chart.breakdown], ...(filter ? { filter } : {}) } : null);
   });
   const failed = [...tiles, ...charts].find((q) => q.error && q.data === undefined);
 
@@ -141,7 +142,7 @@ function ChartCard({ title, query, kind, testId }: { title: string; query: Query
   const result = query?.data as MetricResult | undefined;
   let body: ReactNode;
   if (result === undefined) body = query?.error ? null : <Skeleton className="h-40 w-full" />;
-  else if (result.rows.every((r) => !r.value)) body = <EmptyFigure metric="calendars.bookings" />;
+  else if (result.rows.every((r) => !r.value)) body = <EmptyFigure />;
   else body = <BreakdownChart result={result} caption={title} kind={kind} />;
   return (
     <Card title={title} className="min-h-64" data-testid={testId}>
@@ -198,7 +199,7 @@ function AppointmentTable({ from, to, zone, dateBy, calendar }: { from: string; 
       data-testid="appointment-report-table"
     >
       {first.data && first.data.bookings.length === 0 ? (
-        <EmptyState icon={CalendarCheck} title={t('money.appointments.noneTitle')} description={t('money.appointments.noneDescription')} data-testid="appointment-report-empty" />
+        <EmptyState icon={CalendarCheck} title={t('money.appointments.noneTitle')} data-testid="appointment-report-empty" />
       ) : (
         <div className="overflow-x-auto">
           <Table>

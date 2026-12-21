@@ -143,7 +143,7 @@ async function said(page: BrowserPage, a: Account) {
     over: await text('post-preview-over'),
     struck: (await struck.count()) ? await struck.first().textContent() : null,
     mediaLeft: await text('post-preview-media-left'),
-    needsMedia: (await card.getByText(/needs (?:a video|an image(?: or a video)?) before this version can be scheduled/).count()) > 0,
+    needsMedia: (await card.getByText(/ needs (?:a video|an image(?: or a video)?)$/).count()) > 0,
     media: await media.count(),
     faded,
     comment: await text('post-preview-comment'),
@@ -189,7 +189,7 @@ describe("the composer's preview follows each account's network", () => {
           console.log(`SOCIAL-PREVIEWS ${theme} ${width} ${JSON.stringify(seen)}`);
           expect(seen.social, `Fake Social: the post's words, the last 20 past 280 struck through and said; its two photos and video all go; no first comment (${theme}, ${width})`).toEqual({
             words: TEXT,
-            over: `20 characters over Fake Social's limit of 280 (struck through): this version cannot be scheduled until it is shorter.`,
+            over: `20 characters over Fake Social's limit of 280`,
             struck: OVER,
             mediaLeft: null,
             needsMedia: false,
@@ -211,7 +211,7 @@ describe("the composer's preview follows each account's network", () => {
             words: TEXT,
             over: null,
             struck: null,
-            mediaLeft: 'Fake Shorts takes no images: remove the faded ones before this version can be scheduled.',
+            mediaLeft: 'Fake Shorts takes no images: remove the faded ones',
             needsMedia: false,
             media: 3,
             faded: [0, 1],
@@ -221,7 +221,7 @@ describe("the composer's preview follows each account's network", () => {
             words: TEXT,
             over: null,
             struck: null,
-            mediaLeft: 'Fake Business Profile takes fewer images than this: remove the faded one before this version can be scheduled. Fake Business Profile takes no videos: remove the faded ones before this version can be scheduled.',
+            mediaLeft: 'Fake Business Profile takes fewer images: remove the faded one · Fake Business Profile takes no videos: remove the faded ones',
             needsMedia: false,
             media: 3,
             faded: [1, 2],
@@ -339,8 +339,8 @@ describe("a post's own first comment, by each account's network", () => {
         }
         console.log(`SOCIAL-PREVIEWS comment skips ${theme} ${width} ${JSON.stringify(shown)}`);
         expect(shown, `the composer names the accounts that go without the post's first comment (${theme}, ${width})`).toEqual({
-          'all four': `${social.name}, ${acct['fake-shorts'].name}, ${acct['fake-posts'].name} take no first comment, so their posts go without it.`,
-          two: `${social.name} takes no first comment, so its post goes without it.`,
+          'all four': `${social.name}, ${acct['fake-shorts'].name}, ${acct['fake-posts'].name} take no first comment`,
+          two: `${social.name} takes no first comment`,
         });
       }, LONG);
     }

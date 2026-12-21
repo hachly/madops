@@ -1166,7 +1166,7 @@ export async function replay(ctx: CheckContext): Promise<void> {
 }
 
 const WALLET_USAGE = 'wallet.usage';
-const USAGE_EVENT = 'usage.recorded';
+const USAGE_EVENTS = ['usage.recorded', 'usage.tokens.recorded'];
 const LANDS_WITHIN_MS = 15_000;
 
 interface UsageEventRow {
@@ -1177,8 +1177,8 @@ interface UsageEventRow {
 
 async function usageOf(h: Harness, accountId: string, entryIds: readonly string[]): Promise<UsageEventRow[]> {
   const { rows } = await h.pools.admin.query<UsageEventRow>(
-    `SELECT event_id, sub_account_id, data FROM outbox_events WHERE account_id = $1 AND activity_id = ANY ($2::uuid[]) AND kind = 'business' AND event_type = $3`,
-    [accountId, entryIds, USAGE_EVENT],
+    `SELECT event_id, sub_account_id, data FROM outbox_events WHERE account_id = $1 AND activity_id = ANY ($2::uuid[]) AND kind = 'business' AND event_type = ANY ($3::text[])`,
+    [accountId, entryIds, USAGE_EVENTS],
   );
   return rows;
 }

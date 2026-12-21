@@ -93,7 +93,7 @@ export interface TemplateKind {
   Preview?: TemplateKindPreview;
   Thumb?: TemplateKindThumb;
   category?: { of: (card: TemplateCard) => string | null; words: (category: string) => MessageKey };
-  words?: Partial<Record<'title' | 'column' | 'all' | 'search' | 'noMatch' | 'empty' | 'emptyLine', MessageKey>>;
+  words?: Partial<Record<'title' | 'column' | 'all' | 'search' | 'noMatch' | 'empty', MessageKey>>;
 }
 
 export const TEMPLATE_KINDS: Readonly<Record<TemplateType, TemplateKind>> = {
@@ -136,7 +136,6 @@ export const TEMPLATE_KINDS: Readonly<Record<TemplateType, TemplateKind>> = {
       column: 'templates.snapshot.column',
       all: 'templates.snapshot.all', search: 'templates.snapshot.search', noMatch: 'templates.snapshot.noMatch',
       empty: 'templates.snapshot.empty',
-      emptyLine: 'templates.snapshot.emptyLine',
     },
   },
 };

@@ -12,31 +12,8 @@ import { CLOSED_ADS, activeAd, adAccount, adInput, atNetwork, draftAd, fakeAds, 
 import type { Outcome } from '../../tests/src/drivers.ts';
 import { audience, campaign, campaignSender, delivered, jobIdOf, later, mailsTo, MINUTE, onceEach, opened, sentNow, settled, template as emailTemplate, untilJob, type Audience, type Sent } from '../marketing/email-sends.ts';
 import { ask, readyToAsk } from '../reputation/helpers.ts';
-import type { Bindings, Feature, Step } from '../../tests/src/acceptance/types.ts';
-import templatesBound, { failing as templatesFailing } from '../marketing/templates.spec.ts';
-import bulkBound, { failing as bulkFailing } from '../marketing/social-bulk.spec.ts';
-import emailBound, { failing as emailFailing } from '../marketing/email-campaigns.spec.ts';
-import resultsBound from '../marketing/email-results.spec.ts';
-import linksBound, { failing as linksFailing } from '../marketing/trigger-links.spec.ts';
-
-function parked(bindings: Bindings, key: string): AttackChecks[string] {
-  return async ({ h, expect }) => {
-    const run = bindings[key];
-    if (!run) throw new Error(`the parked binding of ${key} is gone`);
-    const at = key.lastIndexOf('.');
-    await run({ h, expect, feature: { id: key.slice(0, at) } as Feature, step: { id: key.slice(at + 1) } as Step });
-  };
-}
 
 const checks: AttackChecks = {
-  'a Campaign template is a Shared item whose copies follow a change': parked({ ...templatesBound, ...templatesFailing }, 'marketing.campaign.template.ac4'),
-  'importing posts needs create in Marketing': parked({ ...bulkBound, ...bulkFailing }, 'marketing.social.bulk.ac2'),
-  'a marketing Campaign needs the business postal address': parked({ ...emailBound, ...emailFailing }, 'marketing.email-campaign.create.ac5'),
-  'scheduling a flagged Campaign shows the spam findings': parked({ ...emailBound, ...emailFailing }, 'marketing.email-campaign.create.ac11'),
-  "a Campaign's totals stay after its events expire": parked(resultsBound, 'marketing.email-campaign.results.ac7'),
-  'three visitors of a trigger link count three clicks': parked({ ...linksBound, ...linksFailing }, 'marketing.trigger-link.create.ac6'),
-  "undoing a trigger link's new address sends clicks back": parked({ ...linksBound, ...linksFailing }, 'marketing.trigger-link.create.ac7'),
-
   'two sends of one Campaign at once email each Contact once': async ({ h, expect }) => {
     const to = await audience(h, expect, 20);
     const draft = await campaign(h, expect, to);
@@ -635,7 +612,6 @@ async function locksKept(h: Parameters<AttackChecks[string]>[0]['h'], tables: re
   const second = new Set(await sample());
   return [...new Set(first.filter((l) => second.has(l)).map((l) => l.slice(l.indexOf(' ') + 1)))].sort();
 }
-
 
 const DAY_MS = 86_400_000;
 const HOUR_MS = 3_600_000;

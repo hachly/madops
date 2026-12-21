@@ -10,23 +10,21 @@ import { useVoice, type Voice } from './voice.ts';
 import { useEffect, useRef, useState, type CSSProperties, type KeyboardEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { useApi, useToolQuery, type Api } from '../../api/api-context.tsx';
+import { ReadCache } from '../../api/read-cache.ts';
 import { useBootSession } from '../../api/boot.ts';
-import { examplePhone } from '@mados/shared/phone';
-import type { ToolName } from '../../api/tools.generated.ts';
+import { displayPhone, examplePhone, isE164 } from '@mados/shared/phone';
 import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
-import { mayShow, useMay } from '../../shared/may.tsx';
 import { PersonPicker } from '../../shared/people.tsx';
 import { useKeyboard } from '../../shell/keyboard.ts';
 import { useTopBarSlot } from '../../shell/slots.tsx';
 import { useToast } from '../../shell/toasts.tsx';
 import { ContactName } from '../../conversations/contact-name.tsx';
 import { CALL_READS, clock, isLive, numberLabel, otherParty, type Call } from './types.ts';
-import { displayPhone } from '@mados/shared/phone';
 
-const RING_POLL_MS = 2_500;
 const LIVE_POLL_MS = 1_500;
+const CALL_CHANGE = 'phone-call';
 const KEYS = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '*', '0', '#'] as const;
 const TAP = 'pointer-coarse:size-control';
 
@@ -407,40 +405,44 @@ function VoiceLine({ voice }: { voice: Voice }) {
   const words: MessageKey | null =
     voice.problem === 'microphone'
       ? 'phone.voice.microphone'
-      : voice.state === 'ready'
-        ? 'phone.voice.ready'
-        : voice.state === 'starting'
-          ? 'phone.voice.starting'
-          : voice.state === 'unavailable'
-            ? 'phone.voice.unavailable'
-            : voice.state === 'failed'
-              ? voice.failure === null
-                ? 'phone.voice.failed'
-                : 'phone.voice.failedWhy'
-              : null;
+      : voice.state === 'starting'
+        ? 'phone.voice.starting'
+        : voice.state === 'unavailable'
+          ? 'phone.voice.unavailable'
+          : voice.state === 'failed'
+            ? voice.failure === null
+              ? 'phone.voice.failed'
+              : 'phone.voice.failedWhy'
+            : null;
   if (!words) return null;
   const bad = voice.problem !== null || voice.state === 'failed' || voice.state === 'unavailable';
   return (
     <span className={cn('flex items-center gap-1.5 text-caption', bad ? 'text-danger' : 'text-text-muted')} data-testid="softphone-voice" data-state={voice.state}>
-      <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', bad ? 'bg-danger' : voice.state === 'ready' ? 'bg-success' : 'bg-text-muted')} />
+      <span aria-hidden className={cn('size-1.5 shrink-0 rounded-full', bad ? 'bg-danger' : 'bg-text-muted')} />
       {t(words, { why: voice.failure ?? '' })}
     </span>
   );
 }
 
-export function Softphone() {
-  const { may, probe } = useMay(PHONE_TOOLS);
-  return (
-    <>
-      {probe}
-      {may !== undefined && mayShow(may, 'calls.list') ? <PhoneFor /> : null}
-    </>
-  );
+function prepareNumbers(api: Api): void {
+  api.cache.prepare(ReadCache.key('phone-numbers.list', {}), () => api.call('phone-numbers.list', {}));
 }
 
-const PHONE_TOOLS: readonly ToolName[] = ['calls.list'];
+function useCanReceiveCalls() {
+  const { data, error, refresh } = useToolQuery('channel-accounts.list', { includeDisconnected: true });
+  useEffect(() => {
+    if (error?.code !== 'network' && error?.code !== 'internal') return;
+    const retry = window.setTimeout(() => void refresh(), 10_000);
+    return () => window.clearTimeout(retry);
+  }, [error, refresh]);
+  return data?.channelAccounts.some((account) => {
+    if (account.status === 'disconnected' || account.status === 'revoked') return false;
+    if (account.channel === 'sms') return account.abilities.includes('voice');
+    return account.channel === 'whatsapp' && account.abilities.includes('calls') && account.address !== null && isE164(account.address);
+  });
+}
 
-function PhoneFor() {
+export function Softphone() {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
@@ -451,8 +453,10 @@ function PhoneFor() {
   const declined = useRef(new Set<string>());
   const callRef = useRef<Call | null>(null);
   callRef.current = call;
-  const pollRef = useRef<() => void>(() => undefined);
-  const voice = useVoice(api, () => pollRef.current());
+  const canReceive = useCanReceiveCalls();
+  const live = call !== null && isLive(call);
+  const pollRef = useRef<(() => void) | null>(null);
+  const voice = useVoice(api, live || canReceive, () => pollRef.current?.());
 
   useEffect(
     () =>
@@ -461,11 +465,12 @@ function PhoneFor() {
           setOpen(true);
           return;
         }
+        prepareNumbers(api);
         setCall(null);
         setAsk(next);
         setOpen(true);
       }),
-    [api.cache],
+    [api],
   );
   const close = () => {
     setOpen(false);
@@ -473,23 +478,35 @@ function PhoneFor() {
   };
 
   useEffect(() => {
+    if (!canReceive) {
+      setRinging(null);
+      return;
+    }
     let stopped = false;
+    let asked = 0;
     const poll = async () => {
       if (callRef.current && isLive(callRef.current)) return;
+      const mine = ++asked;
       try {
         const page = await api.call('calls.list', { ringing: true });
-        if (!stopped) setRinging(page.calls.find((c) => !declined.current.has(c.id)) ?? null);
+        if (!stopped && mine === asked) setRinging(page.calls.find((c) => !declined.current.has(c.id)) ?? null);
       } catch {
       }
     };
     pollRef.current = () => void poll();
     void poll();
-    const timer = window.setInterval(() => void poll(), RING_POLL_MS);
     return () => {
       stopped = true;
-      window.clearInterval(timer);
+      pollRef.current = null;
     };
-  }, [api]);
+  }, [api, canReceive]);
+  useEffect(
+    () =>
+      api.cache.onNotice((notice) => {
+        if (!notice || notice.changes.some((change) => change.kind === CALL_CHANGE) || (Array.isArray(notice.many) && notice.many.includes(CALL_CHANGE))) pollRef.current?.();
+      }),
+    [api],
+  );
 
   const liveId = call && isLive(call) ? call.id : null;
   useEffect(() => {
@@ -501,7 +518,10 @@ function PhoneFor() {
         if (!isLive(fresh)) api.cache.invalidate(...CALL_READS);
       });
     }, LIVE_POLL_MS);
-    return () => window.clearInterval(timer);
+    return () => {
+      window.clearInterval(timer);
+      pollRef.current?.();
+    };
   }, [api, liveId]);
 
   const answer = async (incoming: Call) => {
@@ -523,16 +543,21 @@ function PhoneFor() {
   };
 
   const shown = ringing && !(call && isLive(call)) ? 'ringing' : open ? (call ? 'call' : 'dial') : null;
-  const live = call !== null && isLive(call);
   const keyboard = useKeyboard();
   const bar = useTopBarSlot();
   const focused = useMatches({ select: (matches) => matches.some((m) => m.staticData.focus === true) });
+  const prepareDialer = () => {
+    if (!open && !call && !ringing) prepareNumbers(api);
+  };
   const toggle = (inBar: boolean) => (
     <Button
       variant={live || ringing ? 'primary' : inBar ? 'ghost' : 'secondary'}
       {...(inBar ? { size: 'icon' as const } : {})}
       className={cn(inBar ? '' : 'size-11 rounded-full p-0', ringing && !live ? 'animate-pulse' : '')}
       aria-expanded={open}
+      onPointerEnter={prepareDialer}
+      onPointerDown={prepareDialer}
+      onFocus={prepareDialer}
       aria-label={live ? t('phone.onCall') : t('phone.open')}
       onClick={() => (open ? close() : setOpen(true))}
       data-testid="softphone-toggle"

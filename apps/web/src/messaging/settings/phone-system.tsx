@@ -71,17 +71,17 @@ function CallSettings({ readOnly }: { readOnly: boolean }) {
   const read = useToolQuery('phone-settings.get', {});
   const s = read.data;
   const set = (input: Partial<PhoneSettings>) => void change({ tool: 'phone-settings.update', input, done: () => t('messaging.phone.saved'), refresh: SETTINGS_READS });
-  const toggle = (key: 'localPresence' | 'outcomeRequired' | 'automaticLookups' | 'optOutFooter', label: MessageKey, hint: MessageKey) =>
+  const toggle = (key: 'localPresence' | 'outcomeRequired' | 'automaticLookups' | 'optOutFooter', label: MessageKey, hint?: MessageKey) =>
     s ? (
       <SettingsToggle
         htmlFor={`phone-${key}`}
         label={t(label)}
-        hint={t(hint)}
+        hint={hint ? t(hint) : undefined}
         control={<Switch id={`phone-${key}`} checked={s[key]} disabled={readOnly} onCheckedChange={(on) => set({ [key]: on })} data-testid={`phone-${key}`} />}
       />
     ) : null;
   return (
-    <SettingsCard title={t('messaging.phone.calls')} description={t('messaging.phone.callsHint')} data-testid="phone-settings">
+    <SettingsCard title={t('messaging.phone.calls')} data-testid="phone-settings">
       <SettingsCardBody>
         {read.error ? (
           <div className="sm:col-span-2">
@@ -90,11 +90,11 @@ function CallSettings({ readOnly }: { readOnly: boolean }) {
         ) : null}
         {!s && !read.error ? <Skeleton className="h-24 w-full sm:col-span-2" /> : null}
         {toggle('localPresence', 'messaging.phone.localPresence', 'messaging.phone.localPresenceHint')}
-        {toggle('outcomeRequired', 'messaging.phone.outcomeRequired', 'messaging.phone.outcomeRequiredHint')}
+        {toggle('outcomeRequired', 'messaging.phone.outcomeRequired')}
         {toggle('automaticLookups', 'messaging.phone.lookups', 'messaging.phone.lookupsHint')}
-        {toggle('optOutFooter', 'messaging.phone.optOutFooter', 'messaging.phone.optOutFooterHint')}
+        {toggle('optOutFooter', 'messaging.phone.optOutFooter')}
         {s ? (
-          <SettingsField label={t('messaging.phone.likelySpam')} htmlFor="phone-likely-spam" hint={t('messaging.phone.likelySpamHint')}>
+          <SettingsField label={t('messaging.phone.likelySpam')} htmlFor="phone-likely-spam">
             <Select value={s.likelySpam} disabled={readOnly} onValueChange={(v) => set({ likelySpam: v as PhoneSettings['likelySpam'] })}>
               <SelectTrigger id="phone-likely-spam" className="w-full sm:w-64" data-testid="phone-likely-spam">
                 <SelectValue />
@@ -126,7 +126,7 @@ function Greeting() {
   return (
     <SettingsCard
       title={t('messaging.phone.greeting')}
-      description={greeting?.kind === 'recording' ? t('messaging.phone.greetingRecorded') : t('messaging.phone.greetingHint')}
+      description={greeting?.kind === 'recording' ? t('messaging.phone.greetingRecorded') : undefined}
       footer={
         <Button
           variant="primary"
@@ -222,7 +222,7 @@ function Blocks({ readOnly }: { readOnly: boolean }) {
     if (done.ok) setNumber('');
   };
   return (
-    <SettingsCard title={t('messaging.phone.blocks')} description={t('messaging.phone.blocksHint')} data-testid="phone-blocks">
+    <SettingsCard title={t('messaging.phone.blocks')} data-testid="phone-blocks">
       <div className="flex flex-wrap items-center gap-2 px-6 py-4">
         <Input type="tel" className="w-full font-mono sm:w-64" placeholder={example} aria-label={t('messaging.phone.blockNumber')} value={number} onChange={(e) => setNumber(e.target.value)} data-testid="block-number" />
         <Button disabled={readOnly || !number.trim()} onClick={() => void add()} data-testid="block-add">
@@ -390,7 +390,7 @@ export function PhoneCallsSection() {
   const readOnly = refused !== null;
   return (
     <SettingsSection width="form" data-testid="settings-phone-calls">
-      <SectionHeader title={t('settings.section.phone-calls')} description={t('settings.section.phone-calls.description')} />
+      <SectionHeader title={t('settings.section.phone-calls')} />
       <ReadOnlyNotice />
       <CallSettings readOnly={readOnly} />
       <Greeting />
@@ -450,7 +450,6 @@ function Registration({ readOnly }: { readOnly: boolean }) {
   return (
     <SettingsCard
       title={t('messaging.phone.a2p')}
-      description={t('messaging.phone.a2pHint')}
       data-testid="a2p"
       aside={
         <Button size="sm" disabled={readOnly} onClick={() => setAdding(true)} data-testid="brand-add">
@@ -461,7 +460,6 @@ function Registration({ readOnly }: { readOnly: boolean }) {
     >
       <div className="flex flex-col gap-3 px-6 py-4">
         {brands.error ? <ReadError error={brands.error} onRetry={() => void brands.refresh()} /> : null}
-        {brands.data && brands.data.brands.length === 0 ? <p className="text-small text-text" data-testid="a2p-next">{t('messaging.phone.next.start')}</p> : null}
         {(brands.data?.brands ?? []).map((brand) => (
           <div key={brand.id} className="flex flex-col gap-2 rounded-md border border-border p-3" data-testid="a2p-brand" data-status={brand.status}>
             <BrandPanel
@@ -583,7 +581,6 @@ function Ports({ readOnly }: { readOnly: boolean }) {
   return (
     <SettingsCard
       title={t('messaging.phone.ports')}
-      description={t('messaging.phone.portsHint')}
       data-testid="phone-ports"
       aside={
         <Button size="sm" disabled={readOnly} onClick={() => setAdding(true)} data-testid="port-add">
@@ -636,7 +633,7 @@ export function PhoneRegistrationSection() {
   const readOnly = refused !== null;
   return (
     <SettingsSection data-testid="settings-phone-registration">
-      <SectionHeader title={t('settings.section.phone-registration')} description={t('settings.section.phone-registration.description')} />
+      <SectionHeader title={t('settings.section.phone-registration')} />
       <ReadOnlyNotice />
       <Registration readOnly={readOnly} />
       <TollFreeVerification readOnly={readOnly} />

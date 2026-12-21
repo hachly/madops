@@ -52,7 +52,6 @@ function Choices({ branches, set, onRemoveBranch, readOnly }: { branches: Branch
           {t('automation.panel.ai.addChoice')}
         </Button>
       ) : null}
-      <p className="text-caption text-text-muted">{t('automation.panel.ai.choicesHint')}</p>
     </fieldset>
   );
 }
@@ -160,8 +159,8 @@ export function AiForm({ step, definition, set, readOnly, onRemoveBranch }: Form
           {media['mode'] === 'video' ? <NumberField label={t('automation.panel.ai.seconds')} min={1} value={num(media['seconds'])} readOnly={readOnly} onChange={(seconds) => set({ media: { ...media, seconds: seconds === undefined ? undefined : Math.max(1, seconds) } })} /> : null}
         </>
       ) : null}
-      <TextField label={t('automation.panel.aiPrompt')} value={str(step['prompt'])} multiline hint={t('automation.panel.mergeHint')} readOnly={readOnly} onChange={(prompt, soon) => set({ prompt }, soon)} />
-      {task !== 'write' && task !== 'agent' ? <TextField label={t('automation.panel.aiSource')} value={str(step['source'])} hint={t('automation.panel.aiSourceHint')} readOnly={readOnly} onChange={(source, soon) => set({ source }, soon)} /> : null}
+      <TextField label={t('automation.panel.aiPrompt')} value={str(step['prompt'])} multiline readOnly={readOnly} onChange={(prompt, soon) => set({ prompt }, soon)} />
+      {task !== 'write' && task !== 'agent' ? <TextField label={t('automation.panel.aiSource')} value={str(step['source'])} placeholder={t('automation.panel.aiSourceHint')} readOnly={readOnly} onChange={(source, soon) => set({ source }, soon)} /> : null}
       {task === 'extract' ? <ExtractFields value={(Array.isArray(step['fields']) ? step['fields'] : []) as Extracted[]} readOnly={readOnly} onChange={(fields, soon) => set({ fields }, soon)} /> : null}
       {task === 'decide' ? <Choices branches={branches} set={set} onRemoveBranch={onRemoveBranch} readOnly={readOnly} /> : null}
       {task !== 'decide' && task !== 'extract' ? (
@@ -180,7 +179,7 @@ export function AiForm({ step, definition, set, readOnly, onRemoveBranch }: Form
           {where === 'field' ? <ContactFieldPicker label={t('automation.panel.aiField')} value={target === 'note' ? '' : target} readOnly={readOnly} onChange={(writeTo) => set({ writeTo: writeTo ?? 'note' }, false)} /> : null}
         </>
       ) : null}
-      <SwitchRow label={t('automation.panel.ai.memory')} hint={t('automation.panel.ai.memoryHint')} checked={step['memory'] === true} disabled={readOnly} onChange={(on) => set({ memory: on }, false)} />
+      <SwitchRow label={t('automation.panel.ai.memory')} checked={step['memory'] === true} disabled={readOnly} onChange={(on) => set({ memory: on }, false)} />
     </>
   );
 }

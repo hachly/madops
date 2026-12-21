@@ -79,7 +79,7 @@ export function Submissions({ form, open }: { form: Form; open?: string }) {
           <h2 id="form-submissions-title" className="text-title-sm text-text">
             {t('sites.submissions.title')}
           </h2>
-          {list.data ? (
+          {list.data && list.data.counts.finished + list.data.counts.partial + list.data.counts.spam > 0 ? (
             <p className="text-body text-text-muted">
               {t('sites.submissions.counts', { finished: format.number(list.data.counts.finished), partial: format.number(list.data.counts.partial), spam: format.number(list.data.counts.spam) })}
             </p>

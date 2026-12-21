@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { ArrowLeftRight, Banknote, BellRing, Boxes, Brush, CalendarCheck, ChartLine, CreditCard, FileBarChart, FileClock, FileSignature, FileStack, FileText, Gift, HandCoins, Images, Link2, Mail, MessageSquareQuote, Package, Percent, PhoneCall, Plug, Repeat, RefreshCw, Settings, Signpost, ShoppingBag, ShoppingCart, Star, TicketPercent, Truck, UsersRound } from 'lucide-react';
+import { ArrowLeftRight, Banknote, BellRing, Boxes, Brush, CalendarCheck, ChartLine, CreditCard, FileBarChart, FileClock, FileSignature, FileStack, FileText, Gift, HandCoins, Images, Link2, Mail, MessageSquareQuote, Package, Percent, PhoneCall, Plug, Repeat, RefreshCw, Settings, Signpost, ShoppingBag, ShoppingCart, Star, TicketPercent, Timer, Truck, UsersRound } from 'lucide-react';
 import { lazyPart } from '../areas/lazy.ts';
 import type { Area } from '../areas/types.ts';
 
@@ -44,5 +44,6 @@ export const area: Area = {
     { id: 'money-appointment-report', path: 'reporting?view=appointments', label: 'money.command.appointmentReport', keywords: 'money.command.appointmentReport.keywords', icon: CalendarCheck },
     { id: 'money-staff-report', path: 'reporting?view=staff', label: 'money.command.staffReport', keywords: 'money.command.staffReport.keywords', icon: UsersRound },
     { id: 'money-call-report', path: 'reporting?view=calls', label: 'money.command.callReport', keywords: 'money.command.callReport.keywords', icon: PhoneCall },
+    { id: 'money-conversation-report', path: 'reporting?view=conversations', label: 'money.command.conversationReport', keywords: 'money.command.conversationReport.keywords', icon: Timer },
   ],
 };

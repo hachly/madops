@@ -1,6 +1,6 @@
 # Data processing agreement
 
-Effective 28 November 2026. Updated 1 December 2026.
+Effective 28 November 2026. Updated 21 December 2026.
 
 This agreement forms part of our terms of service. It applies whenever Hachly Limited processes personal data for you in the madOps™ (formerly madOS) hosted service. It is written to meet Article 28 of the UK GDPR and the EU GDPR.
 
@@ -82,10 +82,11 @@ Everyone we allow to process Customer Personal Data is bound by a duty of confid
 
 7.1. **Only with your approval.** Our support and on-call staff (Operators) can read or change Customer Personal Data only when you approve it. Each approval names its scope and an expiry. Every action an Operator takes is recorded in your Activity log under their name.
 
-7.2. **Two narrow exceptions.** Without your approval, Operators may:
+7.2. **Three narrow exceptions.** Without your approval, Operators may:
 
 - see metadata, never content, to answer a legal request or an abuse report within the time it requires;
-- hide a community post reported to us, where we must act on the report.
+- hide a community post reported to us, where we must act on the report;
+- see, for each Account and Sub-account, which setup steps are done, counts of activity and errors, and billing status, never content, to help you get set up and to offer support. Each such view is recorded in our own audit log.
 
 ## 8. Requests from data subjects
 

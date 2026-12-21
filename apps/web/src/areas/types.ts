@@ -7,8 +7,11 @@ import type { ComponentType } from 'react';
 import type { ToolName } from '../api/tools.generated.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 
-export const SETTINGS_GROUPS = ['you', 'business', 'team', 'records', 'messaging', 'automation', 'payments', 'integrations', 'agency'] as const;
+export const SETTINGS_GROUPS = ['you', 'business', 'records', 'messaging', 'payments', 'integrations', 'agency'] as const;
 export type SettingsGroup = (typeof SETTINGS_GROUPS)[number];
+
+export const settingsSectionText = (id: string) =>
+  ({ name: `settings.section.${id}`, keywords: `settings.section.${id}.keywords` }) as Record<'name' | 'keywords', MessageKey>;
 
 export interface SettingsSection {
   id: string;
@@ -33,6 +36,7 @@ export interface AreaCommand {
   tabOf?: string;
   searchOnly?: true;
   covers?: readonly string[];
+  tool?: ToolName;
   atAccount?: ToolName;
 }
 

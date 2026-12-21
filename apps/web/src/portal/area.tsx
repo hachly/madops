@@ -2,14 +2,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Award, BookOpen, CalendarDays, ClipboardCheck, Film, Flag, MonitorSmartphone, PanelsTopLeft, Smartphone, Tag, Trophy, Users, UsersRound } from 'lucide-react';
+import { Award, BookOpen, CalendarDays, ClipboardCheck, Film, Flag, MonitorSmartphone, PanelsTopLeft, Tag, Trophy, Users, UsersRound } from 'lucide-react';
 import { lazyPart } from '../areas/lazy.ts';
 import type { Area } from '../areas/types.ts';
 
 export const area: Area = {
   settings: [
     { id: 'client-portal', group: 'business', icon: MonitorSmartphone, needsApi: true, tool: 'memberships.portal.get', component: lazyPart(async () => (await import('./settings/portal-settings.tsx')).PortalSettingsSection) },
-    { id: 'member-app', group: 'business', icon: Smartphone, needsApi: true, tool: 'memberships.app.branded.get', component: lazyPart(async () => (await import('./settings/member-app-settings.tsx')).MemberAppSection) },
   ],
   commands: [
     { id: 'portal-courses', path: 'memberships', label: 'portal.part.courses', keywords: 'portal.command.courses.keywords', icon: BookOpen },

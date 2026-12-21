@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { cn, Combobox, Tag } from '@mados/ui';
-import { useMemo, useState } from 'react';
+import { cn, Combobox, Input, Tag } from '@mados/ui';
+import { useId, useMemo, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useAllowed } from '../api/boot.ts';
 import { ToolCallError } from '../api/tools.ts';
@@ -134,6 +134,86 @@ export function TagsPicker({ value, onChange, text, by = 'name', creatable = fal
         text={{ label: text.label, placeholder: text.placeholder ?? t('shared.tags.addOne'), search: text.search ?? t('shared.tags.search'), empty: text.empty ?? (canCreate ? t('shared.tags.typeToAdd') : t('shared.tags.none')) }}
       />
       <Refusal message={refusal} />
+    </div>
+  );
+}
+
+export function TagAdder({ have, onAdd, onDone, label, placeholder, testId }: { have: readonly string[]; onAdd: (name: string) => void; onDone: () => void; label: string; placeholder: string; testId: string }) {
+  const { t } = useApp();
+  const query = useToolQuery('tags.list', {});
+  const [typed, setTyped] = useState('');
+  const [active, setActive] = useState(0);
+  const listId = useId();
+  const q = typed.trim();
+  const lower = q.toLocaleLowerCase();
+  const taken = useMemo(() => new Set(have.map((h) => h.toLocaleLowerCase())), [have]);
+  const options = useMemo(() => {
+    if (lower === '') return [];
+    if (query.data === undefined) return query.error ? [{ id: q, label: t('shared.tags.addNew', { name: q }), made: false }] : [];
+    const all = (query.data?.tags ?? []).filter((tag) => !taken.has(tag.name.toLocaleLowerCase()));
+    const found = all
+      .filter((tag) => tag.name.toLocaleLowerCase().includes(lower))
+      .sort((a, b) => Number(!a.name.toLocaleLowerCase().startsWith(lower)) - Number(!b.name.toLocaleLowerCase().startsWith(lower)) || a.name.localeCompare(b.name))
+      .slice(0, 8)
+      .map((tag) => ({ id: tag.name, label: tag.name, made: true }));
+    const exact = (query.data?.tags ?? []).some((tag) => tag.name.toLocaleLowerCase() === lower) || taken.has(lower);
+    return exact ? found : [...found, { id: q, label: t('shared.tags.addNew', { name: q }), made: false }];
+  }, [query.data, query.error, taken, lower, q, t]);
+  const current = options[Math.min(active, options.length - 1)];
+  const pick = (name: string) => {
+    setTyped('');
+    setActive(0);
+    onAdd(name);
+  };
+  return (
+    <div className="relative">
+      <Input
+        autoFocus
+        role="combobox"
+        aria-expanded={options.length > 0}
+        aria-controls={listId}
+        aria-autocomplete="list"
+        aria-activedescendant={current ? `${listId}-${options.indexOf(current)}` : undefined}
+        aria-label={label}
+        placeholder={placeholder}
+        value={typed}
+        onChange={(e) => {
+          setTyped(e.target.value);
+          setActive(0);
+        }}
+        onKeyDown={(e) => {
+          if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+            e.preventDefault();
+            const step = e.key === 'ArrowDown' ? 1 : -1;
+            setActive((i) => (options.length ? (Math.min(i, options.length - 1) + step + options.length) % options.length : 0));
+          } else if (e.key === 'Enter') {
+            e.preventDefault();
+            if (current) pick(current.id);
+          } else if (e.key === 'Escape') {
+            setTyped('');
+            onDone();
+          }
+        }}
+        data-testid={testId}
+      />
+      {options.length > 0 ? (
+        <ul id={listId} role="listbox" aria-label={label} className="absolute inset-x-0 top-full z-20 mt-1 max-h-60 overflow-y-auto rounded-md border border-border bg-surface p-1 shadow-md" data-testid={`${testId}-options`}>
+          {options.map((option, i) => (
+            <li
+              key={`${option.made ? 'tag' : 'new'}:${option.id}`}
+              id={`${listId}-${i}`}
+              role="option"
+              aria-selected={option === current}
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => pick(option.id)}
+              onMouseEnter={() => setActive(i)}
+              className={cn('flex min-h-control cursor-pointer items-center rounded-sm px-2 text-body', option === current ? 'bg-hover text-text' : 'text-text-secondary', !option.made && 'text-text-accent')}
+            >
+              {option.label}
+            </li>
+          ))}
+        </ul>
+      ) : null}
     </div>
   );
 }

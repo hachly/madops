@@ -47,8 +47,6 @@ const FETCH_MESSAGE =
 const FETCH_ALLOWED = {
   'packages/platform/tools/src/turnstile.ts': "Cloudflare Turnstile's fixed Siteverify endpoint, with an injectable transport",
   'packages/platform/twilio/src/fx.ts': "the European Central Bank's fixed daily exchange-rate feed (www.ecb.europa.eu), with an injectable fetch",
-  'apps/api/src/compose.ts': "Cloudflare's API for custom domains and Stripe's API, at their fixed addresses",
-  'apps/api/src/outside.ts': "reaches nothing itself: it wraps the global fetch so a new Cloud Run API instance's calls through the NAT wait until the internet can be reached",
   'apps/voice-worker/src/events.ts': 'our own API, at the address the worker is configured with',
   'apps/voice-worker/src/engines/planner.ts': "Vertex's generateContent for our own project, and Cloud Run's metadata server for its token",
   'apps/voice-worker/src/engines/llm-capture.ts': "the brain's own requests to Vertex or the Gemini API, which the Google plugin sends through it: a route with no response headers within its deadline is given up, and with PIPELINE_LLM_CAPTURE on one that hangs is logged",
@@ -56,8 +54,6 @@ const FETCH_ALLOWED = {
   'apps/voice-worker/src/engines/status.ts': "Fish Audio's credit (api.fish.audio), with our own key, so the Test call tab greys out the Fish engines when it has none",
   'apps/voice-worker/src/engines/elevenlabs-voices.ts': "ElevenLabs' voices API (api.elevenlabs.io), with our own key, and the worker's own main process on localhost, for the voices an agent can pick and a call's check of its voice",
   'packages/modules/ai/src/adapters.ts': "the model providers' fixed endpoints (Vertex AI, OpenAI, Anthropic)",
-  'packages/modules/ai/src/voice/livekit.ts': 'our own voice worker, at the address it is configured with',
-  'packages/modules/memberships/src/video/storage.ts': "the cell's Cloud Storage JSON API",
   'packages/platform/db/src/secrets.ts': "Secret Manager, Cloud KMS and the machine's metadata server",
   'packages/platform/identity/src/zitadel/client.ts': 'our own Zitadel instance, at its configured address',
   'packages/platform/identity/src/zitadel/passthrough.ts': 'our own Zitadel instance, at its configured address',
@@ -65,17 +61,12 @@ const FETCH_ALLOWED = {
   'packages/platform/journal/src/store.ts': "the recovery journal's Cloud Storage bucket and the machine's metadata server",
   'packages/platform/journal/src/inbound.ts': "the recovery region's Pub/Sub topic for raw inbound events, an endpoint of ours",
   'packages/platform/journal/src/objects.ts': "the cell's media bucket in Cloud Storage, an endpoint of ours (a single-tenant restore's soft delete)",
-  'packages/platform/live/src/centrifugo.ts': 'our own Centrifugo server, at its configured address',
   'packages/platform/search/src/meili.ts': 'our own Meilisearch server, at its configured address',
 };
 
 const DATE_SETTER_MESSAGE =
   'Month and year arithmetic overflows short months and 29 February: use addMonths or monthsAfter from @mados/shared (local-time.ts).';
 const DATE_SETTERS = { selector: "CallExpression[callee.type='MemberExpression'][callee.property.name=/^set(UTC)?(Month|FullYear)$/]", message: DATE_SETTER_MESSAGE };
-const DATE_SETTERS_OPEN = {
-  'packages/modules/account/src/tools/plans.ts': "a yearly Client plan's period end",
-  'packages/modules/account/src/tools/plan-events.ts': "a yearly Client plan's period end",
-};
 
 const SPREAD_MESSAGE =
   "Spreading an array into a call's arguments overflows the stack on large arrays (a tenant's Records): loop (for (const x of xs) out.push(x)), or reduce for Math.max and Math.min.";
@@ -86,36 +77,15 @@ const SPREAD_CALLS = [
 
 const AGENT_LISTS = {
   'packages/shared/src/tenancy.ts': 'the one list, INTERNAL_AGENTS, and the helpers asking it',
-  'packages/modules/conversations/src/tickets.ts':
-    "who answers a Ticket by kind: a Routine and a workflow AI step send by themselves, like a workflow, unlike the agents a person drives (answersTickets)",
 };
 
 const OWN_SIGHT_RULES = {
-  'packages/modules/tasks/src/store.ts': "the Task and Project kinds' own rule (assignees, a Project's owner, followers and members), which their sees hooks run",
   'packages/modules/phone/src/common.ts': 'a call tied to no Contact is no Record: a User sees it when they made or took it',
 };
 
 const SAME_VALUE_OPEN = {
-  'packages/modules/account/src/store.ts': "its module's owner",
-  'packages/modules/account/src/tools/home.ts': "its module's owner",
-  'packages/modules/account/src/tools/plan-events.ts': "its module's owner",
-  'packages/modules/account/src/tools/plans.ts': "its module's owner",
-  'packages/modules/ai/src/agents/actions.ts': "its module's owner",
-  'packages/modules/ai/src/agents/tools.ts': "its module's owner",
-  'packages/modules/ai/src/items.ts': "its module's owner",
-  'packages/modules/ai/src/knowledge/tools.ts': "its module's owner",
-  'packages/modules/ai/src/tools/routines.ts': "its module's owner",
   'packages/modules/ai/src/voice/tools.ts': "its module's owner",
   'packages/modules/brands/src/store.ts': "its module's owner",
-  'packages/modules/brands/src/tools/menu.ts': "its module's owner",
-  'packages/modules/calendars/src/store.ts': "its module's owner",
-  'packages/modules/conversations/src/tools/messages.ts': "its module's owner",
-  'packages/modules/conversations/src/tools/tickets.ts': "its module's owner",
-  'packages/modules/helpdesk/src/tools/articles.ts': "its module's owner",
-  'packages/modules/phone/src/calls.ts': "its module's owner",
-  'packages/modules/phone/src/store.ts': "its module's owner",
-  'packages/modules/phone/src/tools/events.ts': "its module's owner",
-  'packages/modules/phone/src/tools/forwarding.ts': "its module's owner",
   'packages/modules/platform/src/worker.ts': "its module's owner",
 };
 
@@ -148,17 +118,10 @@ export default defineConfig(
     },
   },
   {
-    // eslint-disable with why: the engine's send bound (src/wall.ts) and the generated client,
     files: ['packages/**/src/**/*.{ts,tsx,mjs}'],
     ignores: ['**/*.test.ts', '**/*.scratch.test.ts'],
     rules: {
       'no-restricted-syntax': ['error', COERCE_BOOLEAN, ...PROCESS_CLOCK, DATE_SETTERS, ...SPREAD_CALLS],
-    },
-  },
-  {
-    files: Object.keys(DATE_SETTERS_OPEN),
-    rules: {
-      'no-restricted-syntax': ['error', COERCE_BOOLEAN, ...PROCESS_CLOCK, ...SPREAD_CALLS],
     },
   },
   {

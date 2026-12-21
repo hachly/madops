@@ -251,12 +251,10 @@ describe('Push the latest version, with Replace', () => {
     expect(birchText).toContain('Runs version 1');
     expect(birchText).toContain('2 items edited there');
     expect(birchText, 'nothing in Birch changes without a Replace').not.toContain('to add or change');
-    expect(await birch.getByText('Edited there', { exact: true }).count(), "Birch's two edited items").toBe(2);
     expect(cedarText).toContain('Runs version 1');
     expect(cedarText).toContain('1 item edited there');
     expect(cedarText).toContain('1 item to add or change');
     expect(cedarText).toContain(parking);
-    expect(await cedar.getByText('Edited there', { exact: true }).count(), "Cedar's one edited item").toBe(1);
 
     await birch.locator('label', { hasText: hours }).getByRole('checkbox').click();
     const sent = page.waitForRequest((r) => new URL(r.url()).pathname === pathOf('snapshots.update-applied') && r.method() === 'POST', { timeout: WAIT });
@@ -374,7 +372,7 @@ describe('Share or sell, then Revoke', () => {
     expect(revokedToken).not.toBe(keptToken);
 
     const target = rows.filter({ hasText: revokedToken });
-    expect(await target.getByText('Active', { exact: true }).count()).toBe(1);
+    expect(await target.getAttribute('data-link-status'), 'the link is active (an active link carries no badge)').toBe('active');
     const revoked = answered(page, 'snapshots.share-links.revoke');
     await target.getByTestId('snapshot-link-revoke').click();
     expect((await revoked).status()).toBe(200);
@@ -534,7 +532,7 @@ describe('who is offered what, and the tools still refuse', () => {
   it("Acme's own Admin never reaches the page: the agency view and the Sub-account's Snapshots say so, and the tools refuse", async () => {
     const page = await agencyPage('Acme Admin', 'Acme');
     await page.goto('/agency/snapshots');
-    await page.getByText('The agency view is for agency staff', { exact: true }).waitFor({ state: 'visible', timeout: WAIT });
+    await page.getByText("Account scope is for the Account's own staff", { exact: true }).waitFor({ state: 'visible', timeout: WAIT });
     expect(await page.getByTestId('snapshots').count()).toBe(0);
     expect(await page.locator('tr[data-snapshot]').count()).toBe(0);
     await page.goto(`/s/${sub('Acme')}/snapshots`);

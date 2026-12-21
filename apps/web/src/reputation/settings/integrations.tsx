@@ -26,7 +26,6 @@ export function Integrations() {
     <div className="flex flex-col gap-4" data-testid="reputation-integrations">
       <SectionTitle
         title={t('reputation.settings.section.integrations')}
-        description={t('reputation.integrations.description')}
         actions={
           <div className={cn('relative w-56 max-md:w-full', sites.data?.sites.length === 0 && 'hidden')}>
             <Icon icon={Search} size="sm" className="pointer-events-none absolute start-2 top-1/2 -translate-y-1/2 text-text-muted" />
@@ -43,7 +42,7 @@ export function Integrations() {
         </div>
       ) : sites.data.sites.length === 0 ? (
         <>
-          <Notice tone="info" title={t('reputation.integrations.noneOffered')} description={t('reputation.integrations.noneOfferedDescription')} data-testid="integrations-none-offered" />
+          <Notice tone="info" title={t('reputation.integrations.noneOffered')} data-testid="integrations-none-offered" />
           <ul className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4" data-testid="integrations-grid">
             <CustomLinkCard />
           </ul>
@@ -115,7 +114,7 @@ function CustomLinkCard() {
         <Icon icon={Hash} size="sm" />
       </span>
       <span className="text-small-medium text-text">{t('reputation.link.custom')}</span>
-      <span className="max-w-full truncate text-caption text-text-muted">{link ?? t('reputation.link.customNone')}</span>
+      {link ? <span className="max-w-full truncate text-caption text-text-muted">{link}</span> : null}
       <TabButton size="sm" tab="settings" search={{ section: 'review-link' }} testId="integration-custom-link-open">
         <Icon icon={link ? Pencil : Plus} size="sm" />
         {link ? t('reputation.integrations.customEdit') : t('reputation.integrations.customAdd')}
@@ -125,10 +124,7 @@ function CustomLinkCard() {
 }
 
 function SyncedLine({ source }: { source: ReviewSource }) {
-  const { t, format } = useApp();
-  return (
-    <p className="px-2 pb-1 text-caption text-text-muted">
-      {source.status === 'needs-reconnect' ? (source.statusReason ?? t('reputation.integrations.needsReconnect')) : t('reputation.integrations.synced', { when: source.syncedAt ? format.dateTime(new Date(source.syncedAt)) : '—' })}
-    </p>
-  );
+  const { t } = useApp();
+  if (source.status !== 'needs-reconnect') return null;
+  return <p className="px-2 pb-1 text-caption text-text-muted">{source.statusReason ?? t('reputation.integrations.needsReconnect')}</p>;
 }

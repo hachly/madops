@@ -8,6 +8,7 @@ import path from 'node:path';
 /**
  * @typedef {object} UpState
  * @property {number} pid
+ * @property {'rust'} server
  * @property {string} startedAt
  * @property {string} api
  * @property {string} fakes

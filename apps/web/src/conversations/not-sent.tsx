@@ -7,7 +7,7 @@ import { Button, Icon, Notice } from '@mados/ui';
 import { Link, useRouterState } from '@tanstack/react-router';
 import { RotateCcw } from 'lucide-react';
 import { useState } from 'react';
-import { useApi, useSession, useToolQuery } from '../api/api-context.tsx';
+import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { useAllowed, useBoot } from '../api/boot.ts';
 import { useApp } from '../app-context.tsx';
 import { AccountScope } from '../shell/scope.tsx';
@@ -34,23 +34,19 @@ export interface WalletSend {
   byUser?: boolean;
 }
 
-const SENDER_READS = ['own-providers.list', 'email-domains.list', 'mailboxes.list'] as const;
+const SENDER_READS = ['own-providers.list', 'email-domains.list'] as const;
 
 function usePaidSends(sends: readonly WalletSend[]): boolean {
-  const { session } = useSession();
   const { allowed, failed } = useAllowed(SENDER_READS);
   const may = (tool: string) => allowed?.has(tool) === true;
   const emails = sends.some((s) => s.channel === 'email');
-  const mine = sends.some((s) => s.channel === 'email' && s.byUser === true && !s.from);
   const own = useToolQuery('own-providers.list', may('own-providers.list') ? {} : null);
   const domains = useToolQuery('email-domains.list', emails && may('email-domains.list') ? {} : null);
-  const mailboxes = useToolQuery('mailboxes.list', mine && may('mailboxes.list') ? {} : null);
   if (allowed === undefined && !failed) return false;
   const providers = own.data?.providers.filter((p) => p.status !== 'disconnected');
   const paid = (s: WalletSend): boolean => {
     if (s.channel === 'sms' || s.channel === 'mms') return !(providers ?? []).some((p) => p.kind === 'phone');
     if (s.channel !== 'email' || !providers || !domains.data) return false;
-    if (s.byUser === true && !s.from && (!mailboxes.data || mailboxes.data.mailboxes.some((m) => m.ownerId === session?.userId && m.status === 'connected'))) return false;
     const senders = domains.data.domains.flatMap((d) => d.senders);
     const from = s.from?.toLowerCase() ?? '';
     const sender = from ? senders.find((x) => x.address.toLowerCase() === from) : (s.byUser === true ? senders.find((x) => x.isMyDefault) : undefined) ?? senders.find((x) => x.isSubAccountDefault);
@@ -67,8 +63,7 @@ export function WalletSendNotice({ sends, className }: { sends: readonly WalletS
   const paid = usePaidSends(sends);
   const canRead = boot.data?.may.includes('wallet.get') === true;
   const wallet = useToolQuery('wallet.get', paid && canRead ? {} : null);
-  const attention = useToolQuery('needs-attention.list', paid && boot.data && !canRead ? {} : null);
-  const why = !paid ? null : canRead ? walletCannotPay(wallet.data) : attention.data?.items.some((item) => item.kind === 'wallet-empty') ? 'wallet_empty' : null;
+  const why = paid && canRead ? walletCannotPay(wallet.data) : null;
   if (why === null) return null;
   return (
     <Notice

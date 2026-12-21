@@ -157,7 +157,7 @@ const checks: AttackChecks = {
       for (const name of [PROFILE_READ, LOGO_LINK]) {
         const tool = h.registry.get(name) as { nestedIn?: readonly string[]; principals?: readonly string[] } | undefined;
         expect.ok(tool !== undefined, `${name} is registered`);
-        expect.equal([...(tool?.nestedIn ?? [])].sort(), name === PROFILE_READ ? ['review-pages.get'] : ['clients.update', 'review-pages.get'], `${name} has exactly its registered callers`);
+        expect.equal([...(tool?.nestedIn ?? [])].sort(), name === PROFILE_READ ? ['payments.card-links.confirm', 'payments.card-links.page', 'payments.checkout-pages.get', 'payments.documents.open', 'payments.estimate-pages.get', 'payments.invoice-pages.get', 'payments.product-reviews.open', 'review-pages.get'] : ['clients.update', 'payments.card-links.confirm', 'payments.card-links.page', 'payments.checkout-pages.get', 'payments.documents.open', 'payments.estimate-pages.get', 'payments.invoice-pages.get', 'payments.product-reviews.open', 'review-pages.get'], `${name} has exactly its registered callers`);
       }
       await setLogo(h, expect, 'Acme', own.id, 'selecting the current business logo');
       const changed = await rest(h, OWNER, null).call('clients.update', { id: acme.id, logoFileId: pdf.id });

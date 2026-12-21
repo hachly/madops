@@ -2,13 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Checkbox, Dialog, DialogContent, EmptyState, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
+import { Button, Checkbox, Dialog, DialogContent, EmptyState, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
 import { Plug, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
-import { PersonName } from '../../shared/people.tsx';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsList, SettingsSection } from '../../settings/section.tsx';
 import { CheckList, Field, Refusal } from '../common.tsx';
@@ -36,7 +35,6 @@ export function ConnectorsSection() {
     <SettingsSection width="form" data-testid="settings-ai-connectors">
       <SectionHeader
         title={t('settings.section.ai-connectors')}
-        description={t('settings.section.ai-connectors.description')}
         actions={
           <Button variant="primary" onClick={() => setAdding(true)} disabled={!catalog.data?.servers.length} data-testid="connect-server">
             <Icon icon={Plus} size="sm" />
@@ -48,7 +46,7 @@ export function ConnectorsSection() {
       {connected.error && !connected.data ? <ReadError error={connected.error} onRetry={() => void connected.refresh()} /> : null}
       <SettingsList>
       {!connected.data && !connected.error ? <Skeleton className="m-4 h-row" /> : null}
-      {connected.data && connected.data.connectors.length === 0 ? <EmptyState icon={Plug} title={t('ai.connectors.none')} description={t('ai.connectors.noneHint')} /> : null}
+      {connected.data && connected.data.connectors.length === 0 ? <EmptyState icon={Plug} title={t('ai.connectors.none')} /> : null}
       {connected.data && connected.data.connectors.length > 0 ? (
           <ul className="flex flex-col divide-y divide-border" aria-label={t('settings.section.ai-connectors')}>
             {connected.data.connectors.map((c) => (
@@ -58,11 +56,7 @@ export function ConnectorsSection() {
                   <span className="text-small text-text-muted">
                     {t('ai.connectors.to', { target: targetName(c.target) })} · {t('ai.connectors.toolCount', { count: format.number(c.tools.length) })}
                   </span>
-                  <span className="text-small text-text-muted">
-                    {t('ai.connectors.termsBy')} <PersonName userId={c.termsAccepted.by} /> · {format.date(new Date(c.termsAccepted.at))}
-                  </span>
                 </div>
-                {c.hasKey ? <Badge>{t('ai.connectors.hasKey')}</Badge> : null}
                 <Button size="sm" variant="ghost" onClick={() => setEditing(c)}>
                   {t('ai.connectors.change')}
                 </Button>
@@ -182,7 +176,7 @@ function ConnectDialog({ open, onClose, servers, agents, routines }: { open: boo
                 <CheckList idPrefix="connector-tool" value={tools} onChange={setTools} options={server.tools.map((x) => ({ id: x.name, label: x.name, hint: x.description }))} />
               </Field>
               {server.needsKey ? (
-                <Field label={t('ai.connectors.key')} htmlFor="connector-key" hint={t('ai.connectors.keyHint')} error={error?.fieldMessage('apiKey') ?? null}>
+                <Field label={t('ai.connectors.key')} htmlFor="connector-key" error={error?.fieldMessage('apiKey') ?? null}>
                   <Input id="connector-key" type="password" autoComplete="off" className="font-mono text-mono" value={key} onChange={(e) => setKey(e.target.value)} />
                 </Field>
               ) : null}
@@ -249,7 +243,7 @@ function ChangeDialog({ connector, server, onClose }: { connector: Connector | n
           <Refusal error={error} />
           <CheckList idPrefix="change-tool" value={tools} onChange={setTools} options={(server?.tools ?? connector?.tools.map((name) => ({ name, description: '' })) ?? []).map((x) => ({ id: x.name, label: x.name, ...(x.description ? { hint: x.description } : {}) }))} />
           {server?.needsKey ? (
-            <Field label={t('ai.connectors.newKey')} htmlFor="change-key" hint={t('ai.connectors.keyHint')}>
+            <Field label={t('ai.connectors.newKey')} htmlFor="change-key">
               <Input id="change-key" type="password" autoComplete="off" className="font-mono text-mono" value={key} onChange={(e) => setKey(e.target.value)} />
             </Field>
           ) : null}

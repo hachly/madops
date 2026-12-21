@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Input, Mono, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
+import { Input, Mono, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
@@ -10,7 +10,7 @@ import { useApp } from '../app-context.tsx';
 import { useSettingsChange } from '../settings/access.tsx';
 import { SettingsCard } from '../settings/section.tsx';
 import type { ClientDetails } from './client-parts.ts';
-import { AppLink, Loaded } from './parts.tsx';
+import { Loaded } from './parts.tsx';
 import { useUnitPrice } from './selling-parts.tsx';
 
 type Line = ToolOutput<'rebilling.get'>['lines'][number];
@@ -53,7 +53,7 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
 
   return (
     <div className="flex max-w-240 flex-col gap-4">
-      <SettingsCard title={t('agency.rebilling.title')} description={t('agency.client.rebilling.note')} data-testid="client-rebilling">
+      <SettingsCard data-testid="client-rebilling">
         <Loaded query={list} rows={5}>
           {(data) => (
             <div className="overflow-x-auto [&_td:first-child]:ps-6 [&_td:last-child]:pe-6 [&_th:first-child]:ps-6 [&_th:last-child]:pe-6">
@@ -64,7 +64,6 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
                     <TableHead>{t('agency.rebilling.youPay')}</TableHead>
                     <TableHead>{t('agency.rebilling.markup')}</TableHead>
                     <TableHead>{t('agency.rebilling.clientPays')}</TableHead>
-                    <TableHead>{t('agency.client.rebillFrom')}</TableHead>
                     <TableHead>{t('agency.rebilling.rebill')}</TableHead>
                   </TableRow>
                 </TableHeader>
@@ -110,11 +109,6 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
                           <Mono>{line.price ? unitPrice(line.price) : '—'}</Mono>
                         </TableCell>
                         <TableCell>
-                          <Badge tone={line.from === 'sub-account' ? 'accent' : 'neutral'} data-testid="rebill-from">
-                            {t(`agency.client.rebillFrom.${line.from}`)}
-                          </Badge>
-                        </TableCell>
-                        <TableCell>
                           <Switch
                             checked={line.rebilled}
                             disabled={locked}
@@ -131,12 +125,6 @@ export function ClientRebilling({ client }: { client: ClientDetails }) {
           )}
         </Loaded>
       </SettingsCard>
-      <p className="text-small text-text-muted" data-testid="rebill-start-hint">
-        {t('agency.client.rebilling.startHint', { markup: format.number(START_MARKUP_BPS / 10_000) })}
-      </p>
-      <p className="text-small text-text-muted">
-        {t('agency.rebilling.capsNote')} <AppLink href={`/s/${client.id}/wallet`}>{t('agency.nav.wallet')}</AppLink>
-      </p>
     </div>
   );
 }

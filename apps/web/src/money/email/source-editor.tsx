@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Icon, Notice, Textarea } from '@mados/ui';
+import { Button, Icon, Textarea } from '@mados/ui';
 import { LayoutTemplate } from 'lucide-react';
 import { useRef } from 'react';
 import { useApp } from '../../app-context.tsx';
@@ -19,10 +19,10 @@ export function sourceModeOf(blocks: readonly Block[]): SourceMode | null {
   return null;
 }
 
-export function sourceStart(mode: SourceMode, heading: string, words: string): Block[] {
+export function sourceStart(mode: SourceMode, greeting: string): Block[] {
   return mode === 'plain'
-    ? [{ type: 'text', props: { text: `${heading}\n\n${words}`, marks: true, plain: true } }]
-    : [{ type: 'html', props: { html: `<h1 style="margin:0 0 12px;font-size:24px">${heading}</h1>\n<p style="margin:0;font-size:16px;line-height:1.5">${words}</p>`, code: true } }];
+    ? [{ type: 'text', props: { text: `${greeting}\n\n`, marks: true, plain: true } }]
+    : [{ type: 'html', props: { html: `<p style="margin:0 0 16px;font-size:16px;line-height:1.5">${greeting}</p>\n`, code: true } }];
 }
 
 const str = (value: unknown): string => (typeof value === 'string' ? value : '');
@@ -70,7 +70,6 @@ export function SourceEditor({ mode, block, onChange, onDesign }: { mode: Source
           <iframe title={t('money.email.source.codePreview')} sandbox="" srcDoc={value} className="min-h-96 w-full rounded-md border border-border bg-surface" data-testid="code-preview" />
         ) : null}
       </div>
-      {mode === 'code' ? <Notice tone="info" title={t('money.email.source.codeNote')} /> : null}
     </div>
   );
 }

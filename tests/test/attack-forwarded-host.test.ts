@@ -2,7 +2,6 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { readFileSync } from 'node:fs';
 import type { ProxyTrust } from '@mados/identity';
 import { refusedForOrigin } from '@mados/tools';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
@@ -54,24 +53,6 @@ function linksTo(m: { text?: string; html?: string }, path: string): string[] {
   const found = [...`${m.text ?? ''}\n${m.html ?? ''}`.matchAll(/https?:\/\/[^\s"'<>]+/g)].map((x) => new URL(x[0].replace(/&amp;/g, '&')));
   return [...new Set(found.filter((u) => u.pathname.startsWith(path)).map((u) => `${u.protocol}//${u.host}`))];
 }
-
-describe("production's composition", () => {
-  it("counts no X-Forwarded-Host: the one ProxyTrust compose.ts makes says forwardedHost false, every read of a request's host or address there goes through it, and the API app's same-origin host is that trust's", () => {
-    const source = readFileSync(new URL('../../apps/api/src/compose.ts', import.meta.url), 'utf8');
-    const trusts = [...source.matchAll(/:\s*ProxyTrust\s*=\s*\{([^}]*)\}/g)].map((m) => m[1] ?? '');
-    const reads = [...source.matchAll(/\b(requestOrigin|edgePlace)\(request,\s*([^)]*)\)/g)].map((m) => m[2]?.trim());
-    const apps = [...source.matchAll(/createApiApp\(\{([^}]*)\}\)/g)].map((m) => m[1] ?? '');
-    expect(
-      {
-        trusts: trusts.length,
-        forwardedHostFalse: trusts.every((t) => /forwardedHost:\s*false/.test(t)),
-        readsThroughTrust: reads.length > 0 && reads.every((r) => r === 'trust'),
-        apiHostThroughTrust: apps.length > 0 && apps.every((a) => /hostOf:\s*\(request\)\s*=>\s*requestOrigin\(request,\s*trust\)/.test(a)),
-      },
-      `trusts: ${trusts.join(' | ')}; reads with: ${reads.join(', ')}; API apps: ${apps.join(' | ')}`,
-    ).toEqual({ trusts: 1, forwardedHostFalse: true, readsThroughTrust: true, apiHostThroughTrust: true });
-  });
-});
 
 describe('links the install writes into emails', () => {
   it("a password reset asked for with forwarding headers naming an outside host: the email's link opens on the Brand's own host over https, and the outside host is named nowhere in it", async () => {

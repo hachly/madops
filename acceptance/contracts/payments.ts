@@ -927,13 +927,6 @@ export const GiftCardRedeem = contract({
   errors: { forbidden: 'no edit in Payments', invalid_input: 'fields[].path "amount": more than is left (the message gives the balance)', not_found: 'no gift card with that code' },
 });
 
-export const TerminalCharge = contract({
-  name: 'payments.terminal.charge',
-  input: z.object({ invoiceId: Id.optional(), amount: Money.optional(), readerToken: z.string() }),
-  output: Payment,
-  errors: { forbidden: 'no edit in Payments', invalid_input: 'fields[].path "readerToken": the Payment account does not support tap to pay (the message names one that would)' },
-});
-
 const DocumentRole = z.enum(['signer', 'approver', 'viewer']);
 export const DocumentPayment = z.enum(['none', 'on-sign', 'invoice-after']);
 const PrintBody = z.object({ format: z.number().int(), kind: z.literal('print'), body: z.array(z.unknown()) });
@@ -1085,7 +1078,7 @@ export const PAYMENTS_CONTRACTS = [
   EstimateCreate, EstimateSend, EstimateRespond, PaymentLinkSend, LinkCreate, LinkUpdate, CheckoutCreate, CheckoutComplete, CartUpdate,
   ShippingCreate, ShippingUpdate, CheckoutList, CheckoutExport, OrderList, OrderFulfil, OrderExport, TransactionList, TransactionExport,
   SubscriptionCreate, SubscriptionUpdate, SubscriptionPause, SubscriptionCancel, SubscriptionMove, SubscriptionRetry,
-  RefundCreate, CardSave, CardCharge, CardRemove, GiftCardIssue, GiftCardRedeem, TerminalCharge,
+  RefundCreate, CardSave, CardCharge, CardRemove, GiftCardIssue, GiftCardRedeem,
   DocumentTemplateCreate, DocumentTemplateUpdate, DocumentTemplateGet, DocumentTemplateVersions, DocumentTemplatePreview,
   DocumentCreate, DocumentSend, DocumentWithdraw, DocumentGet, DocumentPdf, DocumentOpen, DocumentSign, DocumentDecline,
 ];

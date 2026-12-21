@@ -34,7 +34,7 @@ export function CompanySection() {
   const p = profile.data;
   return (
     <SettingsSection data-testid="settings-company">
-      <SectionHeader title={t('settings.section.company')} description={t('agency.company.description')} />
+      <SectionHeader title={t('settings.section.company')} />
       {profile.error ? <ReadError error={profile.error} onRetry={() => void profile.refresh()} /> : null}
       <SettingsColumns>
         <div className="flex min-w-0 flex-col gap-6">
@@ -130,8 +130,8 @@ function BasicDetailsCard({ profile }: { profile: Profile }) {
           <SettingsField half label={t('agency.company.website')} htmlFor="company-website" error={fieldError('website')}>
             <Input id="company-website" type="url" value={fields.website} onChange={set('website')} autoComplete="url" />
           </SettingsField>
-          <SettingsField label={t('agency.company.niche')} htmlFor="company-niche" hint={t('agency.company.niche.hint')} error={fieldError('niche')}>
-            <Input id="company-niche" value={fields.niche} onChange={set('niche')} />
+          <SettingsField label={t('agency.company.niche')} htmlFor="company-niche" error={fieldError('niche')}>
+            <Input id="company-niche" placeholder={t('agency.company.niche.hint')} value={fields.niche} onChange={set('niche')} />
           </SettingsField>
           <Refused error={error} fields={['name', ...BASIC]} />
         </SettingsCardBody>
@@ -283,7 +283,6 @@ function RegionalForm({ saved }: { saved: Record<RegionalKey, string> }) {
       {probe}
       <SettingsCard
         title={t('agency.company.regional')}
-        description={t('agency.company.regional.description')}
         footer={
           mayChange ? (
             <Button type="submit" variant="primary" size="lg" disabled={changed.length === 0 || busy} data-testid="company-regional-save">

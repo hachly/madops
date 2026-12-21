@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, EmptyState, FieldRow, Icon, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
-import { Lock, Plus, ShieldCheck } from 'lucide-react';
+import { Plus, ShieldCheck } from 'lucide-react';
 import { useState } from 'react';
 import { useApi, useNamedToolQuery, useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
@@ -50,11 +50,11 @@ export function PrivacySection() {
   const permissions = useToolQuery('session.get', { tools: [...reads, 'retention.set'] });
   return (
     <SettingsSection width="form" data-testid="settings-privacy">
-      <SectionHeader title={t('settings.section.privacy')} description={t('privacy.description')} />
+      <SectionHeader title={t('settings.section.privacy')} />
       <Loaded query={permissions}>
         {({ may }) => reads.some((tool) => may.includes(tool)) ? (
           <>
-            {may.includes('data-exports.start') ? <ExportOffer card title={t('privacy.export.title')} description={api.accountScope ? t('privacy.export.account') : t('privacy.export.subAccount')} /> : null}
+            {may.includes('data-exports.start') ? <ExportOffer card title={t('privacy.export.title')} /> : null}
             {api.accountScope && may.includes('settings.get') ? <GeminiSearch /> : null}
             {may.includes('retention.get') ? <Retention editable={may.includes('retention.set')} /> : null}
             {!api.accountScope && may.includes('erasure-requests.list') ? <Erasures /> : null}
@@ -93,7 +93,6 @@ function GeminiSearch() {
             <SettingsToggle
               htmlFor="gemini-web-search"
               label={t('privacy.geminiSearch.label')}
-              hint={t('privacy.geminiSearch.hint')}
               control={<Switch id="gemini-web-search" checked={data.value === true} disabled={!data.editable || saving} onCheckedChange={(enabled) => void update(enabled)} />}
             />
           )}
@@ -109,26 +108,14 @@ function Retention({ editable }: { editable: boolean }) {
   const retention = useToolQuery('retention.get', {});
   const keepText = (k: Keep) => (k === 'kept' ? t('privacy.keep.forever') : t('privacy.keep.days', { days: format.number(k) }));
   return (
-    <SettingsCard title={t('privacy.retention.title')} description={t('privacy.retention.description')} data-testid="privacy-retention">
+    <SettingsCard title={t('privacy.retention.title')} data-testid="privacy-retention">
       <div className="flex flex-col px-6 py-2">
         <Loaded query={retention} rows={4}>
           {(data) => (
             <ul className="flex flex-col">
               {data.settings.map((row) => (
                 <li key={row.kind} className="flex flex-col gap-2 border-t border-border py-3 first:border-t-0 sm:flex-row sm:items-center sm:justify-between" data-retention={row.kind}>
-                  <span className="flex min-w-0 flex-col gap-0.5">
-                    <span className="text-body text-text">{t(`privacy.kind.${row.kind}` as MessageKey)}</span>
-                    <span className="text-small text-text-muted">
-                      {row.locked ? (
-                        <span className="inline-flex items-center gap-1">
-                          <Icon icon={Lock} size="xs" />
-                          {t('privacy.retention.locked')}
-                        </span>
-                      ) : (
-                        t(`privacy.source.${row.source}` as MessageKey)
-                      )}
-                    </span>
-                  </span>
+                  <span className="text-body text-text">{t(`privacy.kind.${row.kind}` as MessageKey)}</span>
                   <div className="w-full sm:w-48">
                     <Select
                       value={String(row.keep)}
@@ -202,9 +189,7 @@ function Erasures() {
       <div className="flex flex-col">
         <Loaded query={requests} rows={2}>
           {(data) =>
-            data.requests.length === 0 ? (
-              <EmptyState className="py-6" icon={ShieldCheck} title={t('privacy.erasure.empty')} />
-            ) : phone ? (
+            data.requests.length === 0 ? null : phone ? (
               <ul className="flex flex-col px-6 py-2" data-testid="erasure-requests">
                 {data.requests.map((r) => (
                   <li key={r.id} className="flex flex-col gap-1.5 border-t border-border py-2.5 first:border-t-0" data-erasure={r.id}>
@@ -294,7 +279,6 @@ function DeclineDialog({ request, onClose, onDone }: { request: ErasureRequest |
       onClose={onClose}
       testId="erasure-decline"
       title={t('privacy.erasure.declineTitle')}
-      description={t('privacy.erasure.declineDescription')}
       submit={t('privacy.erasure.decline')}
       onSubmit={() => {
         if (request) onDone(request, reason.trim());
@@ -323,7 +307,6 @@ function LogErasure({ open, onClose }: { open: boolean; onClose: () => void }) {
       onClose={onClose}
       testId="erasure-log"
       title={t('privacy.erasure.logTitle')}
-      description={t('privacy.erasure.logDescription')}
       submit={t('privacy.erasure.logSubmit')}
       disabled={contactId === null}
       fields={['contactId', 'source', 'note']}

@@ -10,7 +10,7 @@ import { ACME_ADMIN, ACME_USER, BIRCH_ADMIN, CEDAR_ADMIN, attentionMentions, del
 import { R, approvalOf, call, done, forbidden, mentions, refused, rest } from '../_support/steps.ts';
 import type { Out } from '../contracts/shared.ts';
 
-const APP = 'branded-app';
+const APP = 'reputation-ai';
 
 async function resell(h: Harness, expect: Expect, units = 49): Promise<void> {
   await harborPay(h, expect);

@@ -10,6 +10,7 @@ import { useApi, useLiveChange } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { mayShow, useMay } from '../../shared/may.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { lazyPart } from '../../areas/lazy.ts';
 import { textareaAdapter } from '../../shared/write-with-ai-adapters.ts';
@@ -64,6 +65,9 @@ export interface TimelineProps {
 export function Timeline({ recordId, kind, title, only, className }: TimelineProps) {
   const { t, format } = useApp();
   const fieldLabel = useFieldLabel(kind);
+  const { may, probe } = useMay(['records.notes.create', 'records.notes.get', 'records.notes.update', 'records.notes.delete'], { failedIsNone: true });
+  const canEdit = mayShow(may, 'records.notes.get') && mayShow(may, 'records.notes.update');
+  const canDelete = mayShow(may, 'records.notes.delete');
   const api = useApi();
   const toast = useToast();
   const [picked, setTypes] = useState<TimelineEntry['type'][]>([]);
@@ -198,38 +202,41 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
 
   return (
     <Card title={title ?? t('records.timeline.title')} actions={filter} className={cn(className)} data-testid="timeline">
-      <form
-        className="flex flex-col gap-2 border-b border-border p-3"
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (note.trim()) void addNote();
-        }}
-      >
-        <Textarea
-          ref={noteBox}
-          aria-label={t('records.notes.placeholder')}
-          placeholder={t('records.notes.placeholder')}
-          value={note}
-          aria-invalid={noteError ? true : undefined}
-          onChange={(e) => setNote(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && note.trim()) {
-              e.preventDefault();
-              void addNote();
-            }
+      {probe}
+      {mayShow(may, 'records.notes.create') ? (
+        <form
+          className="flex flex-col gap-2 border-b border-border p-3"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (note.trim()) void addNote();
           }}
-          data-testid="note-input"
-        />
-        {noteError ? <p className="text-small text-danger">{noteError}</p> : null}
-        <div className="flex items-center justify-between gap-2">
-          <Suspense fallback={<span />}>
-            <WriteWithAi compact adapter={textareaAdapter(() => noteBox.current, () => note, setNote)} context={GROUNDED.has(kind.kind) ? { recordId } : {}} place={{ kind: 'note' }} testId="note-write-ai" />
-          </Suspense>
-          <Button variant="primary" size="sm" type="submit" disabled={!note.trim() || posting}>
-            {t('records.notes.add')}
-          </Button>
-        </div>
-      </form>
+        >
+          <Textarea
+            ref={noteBox}
+            aria-label={t('records.notes.placeholder')}
+            placeholder={t('records.notes.placeholder')}
+            value={note}
+            aria-invalid={noteError ? true : undefined}
+            onChange={(e) => setNote(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && (e.metaKey || e.ctrlKey) && note.trim()) {
+                e.preventDefault();
+                void addNote();
+              }
+            }}
+            data-testid="note-input"
+          />
+          {noteError ? <p className="text-small text-danger">{noteError}</p> : null}
+          <div className="flex items-center justify-between gap-2">
+            <Suspense fallback={<span />}>
+              <WriteWithAi compact adapter={textareaAdapter(() => noteBox.current, () => note, setNote)} context={GROUNDED.has(kind.kind) ? { recordId } : {}} place={{ kind: 'note' }} testId="note-write-ai" />
+            </Suspense>
+            <Button variant="primary" size="sm" type="submit" disabled={!note.trim() || posting}>
+              {t('records.notes.add')}
+            </Button>
+          </div>
+        </form>
+      ) : null}
       {error ? (
         <div className="p-3">
           <Notice tone="danger" title={t('records.timeline.error')} description={error.message} action={<Button size="sm" onClick={() => void load(null)}>{t('records.retry')}</Button>} />
@@ -241,7 +248,7 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
           <Skeleton className="w-2/3" />
         </div>
       ) : entries.length === 0 ? (
-        <EmptyState icon={only?.length === 1 && only[0] === 'note' ? NotebookPen : History} title={only?.length === 1 && only[0] === 'note' ? t('records.notes.none') : t('records.timeline.empty')} description={only ? undefined : t('records.timeline.emptyDescription')} className="py-10" />
+        only ? null : <EmptyState icon={History} title={t('records.timeline.empty')} className="py-10" />
       ) : (
         <ol className="flex flex-col">
           {entries
@@ -250,7 +257,7 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
             const known = TYPES.find((x) => x.type === entry.type);
             const icon = known?.icon ?? History;
             const noteId = entry.type === 'note' ? entry.refId : null;
-            const open = noteId !== null && editing?.id === noteId;
+            const open = canEdit && noteId !== null && editing?.id === noteId;
             return (
               <li key={entry.id} className="flex gap-3 border-b border-border px-3 py-2.5 last:border-b-0" data-testid="timeline-entry">
                 <span className="mt-0.5 inline-flex size-6 shrink-0 items-center justify-center rounded-full bg-surface-subtle text-text-muted">
@@ -303,12 +310,9 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
                   ) : (
                     <p className="text-body whitespace-pre-wrap text-text">{entry.type === 'field-change' && entry.field ? t('records.timeline.fieldChanged', { field: fieldLabel(entry.field) }) : entry.summary}</p>
                   )}
-                  <p className="flex flex-wrap gap-x-2 text-small text-text-muted">
-                    {known ? <span>{t(typeText(known.type))}</span> : null}
-                    <Mono className="whitespace-nowrap text-mono-meta">{format.dateTime(new Date(entry.at))}</Mono>
-                  </p>
+                  <Mono className="whitespace-nowrap text-mono-meta text-text-muted">{format.dateTime(new Date(entry.at))}</Mono>
                 </div>
-                {noteId !== null && !open ? (
+                {noteId !== null && !open && (canEdit || canDelete) ? (
                   <Menu>
                     <MenuTrigger asChild>
                       <Button variant="ghost" size="icon-sm" aria-label={t('records.notes.actions')} data-testid="note-actions">
@@ -316,14 +320,18 @@ export function Timeline({ recordId, kind, title, only, className }: TimelinePro
                       </Button>
                     </MenuTrigger>
                     <MenuContent align="end">
-                      <MenuItem onSelect={() => void startEdit(noteId)} data-testid="note-edit">
-                        <Icon icon={Pencil} size="sm" />
-                        {t('records.notes.edit')}
-                      </MenuItem>
-                      <MenuItem className="text-danger" onSelect={() => deleteNote(noteId)} data-testid="note-delete">
-                        <Icon icon={Trash2} size="sm" />
-                        {t('records.notes.delete')}
-                      </MenuItem>
+                      {canEdit ? (
+                        <MenuItem onSelect={() => void startEdit(noteId)} data-testid="note-edit">
+                          <Icon icon={Pencil} size="sm" />
+                          {t('records.notes.edit')}
+                        </MenuItem>
+                      ) : null}
+                      {canDelete ? (
+                        <MenuItem className="text-danger" onSelect={() => deleteNote(noteId)} data-testid="note-delete">
+                          <Icon icon={Trash2} size="sm" />
+                          {t('records.notes.delete')}
+                        </MenuItem>
+                      ) : null}
                     </MenuContent>
                   </Menu>
                 ) : null}

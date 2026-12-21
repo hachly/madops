@@ -19,11 +19,12 @@ import { PAYMENT_READS } from './types.ts';
 
 type Open = 'card' | 'charge' | 'subscription' | 'cards' | null;
 
-export function ContactPaymentActions({ contactId, subAccountId }: { contactId: string; subAccountId: string }) {
+export function ContactPaymentActions({ contactId, subAccountId, may }: { contactId: string; subAccountId: string; may: ReadonlySet<string> }) {
   const { t } = useApp();
   const navigate = useNavigate();
   const [open, setOpen] = useState<Open>(null);
   const close = () => setOpen(null);
+  const addCard = may.has('payments.card-links.create') ? () => setOpen('card') : null;
   const action = (id: Exclude<Open, null>, icon: typeof CreditCard, label: string) => (
     <Button size="sm" variant="ghost" className="justify-start" onClick={() => setOpen(id)} data-testid={`contact-pay-${id}`}>
       <Icon icon={icon} size="sm" />
@@ -33,28 +34,32 @@ export function ContactPaymentActions({ contactId, subAccountId }: { contactId: 
   return (
     <Card title={t('money.contactPay.title')} data-testid="contact-payment-actions">
       <div className="grid grid-cols-2 gap-1 p-2">
-        {action('card', CreditCard, t('money.contactPay.addCard'))}
-        {action('charge', HandCoins, t('money.contactPay.charge'))}
-        {action('subscription', Repeat, t('money.contactPay.subscription'))}
-        <Button size="sm" variant="ghost" className="justify-start" onClick={() => void navigate({ to: '/s/$subAccountId/payments/invoices/$invoiceId', params: { subAccountId, invoiceId: 'new' }, search: { contactId } })} data-testid="contact-pay-invoice">
-          <Icon icon={FileText} size="sm" />
-          {t('money.contactPay.invoice')}
-        </Button>
-        {action('cards', WalletCards, t('money.contactPay.methods'))}
-        <Button size="sm" variant="ghost" className="justify-start" onClick={() => void navigate({ to: '/s/$subAccountId/payments/estimates/$estimateId', params: { subAccountId, estimateId: 'new' }, search: { contactId } })} data-testid="contact-pay-estimate">
-          <Icon icon={FilePlus2} size="sm" />
-          {t('money.contactPay.estimate')}
-        </Button>
+        {addCard ? action('card', CreditCard, t('money.contactPay.addCard')) : null}
+        {may.has('payments.cards.charge') && may.has('payments.cards.list') ? action('charge', HandCoins, t('money.contactPay.charge')) : null}
+        {may.has('payments.subscriptions.create') ? action('subscription', Repeat, t('money.contactPay.subscription')) : null}
+        {may.has('payments.invoices.create') ? (
+          <Button size="sm" variant="ghost" className="justify-start" onClick={() => void navigate({ to: '/s/$subAccountId/payments/invoices/$invoiceId', params: { subAccountId, invoiceId: 'new' }, search: { contactId } })} data-testid="contact-pay-invoice">
+            <Icon icon={FileText} size="sm" />
+            {t('money.contactPay.invoice')}
+          </Button>
+        ) : null}
+        {may.has('payments.cards.list') ? action('cards', WalletCards, t('money.contactPay.methods')) : null}
+        {may.has('payments.estimates.create') ? (
+          <Button size="sm" variant="ghost" className="justify-start" onClick={() => void navigate({ to: '/s/$subAccountId/payments/estimates/$estimateId', params: { subAccountId, estimateId: 'new' }, search: { contactId } })} data-testid="contact-pay-estimate">
+            <Icon icon={FilePlus2} size="sm" />
+            {t('money.contactPay.estimate')}
+          </Button>
+        ) : null}
       </div>
       <CardLinkDialog open={open === 'card'} contactId={contactId} onClose={close} />
-      <ChargeDialog open={open === 'charge'} contactId={contactId} onClose={close} onAddCard={() => setOpen('card')} />
-      <CardsDialog open={open === 'cards'} contactId={contactId} onClose={close} onAddCard={() => setOpen('card')} />
+      <ChargeDialog open={open === 'charge'} contactId={contactId} onClose={close} onAddCard={addCard} />
+      <CardsDialog canRemove={may.has('payments.cards.remove')} open={open === 'cards'} contactId={contactId} onClose={close} onAddCard={addCard} />
       <AddSubscriptionDialog open={open === 'subscription'} contactId={contactId} onClose={close} />
     </Card>
   );
 }
 
-function ChargeDialog({ open, contactId, onClose, onAddCard }: { open: boolean; contactId: string; onClose: () => void; onAddCard: () => void }) {
+function ChargeDialog({ open, contactId, onClose, onAddCard }: { open: boolean; contactId: string; onClose: () => void; onAddCard: (() => void) | null }) {
   const { t } = useApp();
   const act = useAct();
   const intent = useIntent();
@@ -102,7 +107,7 @@ function ChargeDialog({ open, contactId, onClose, onAddCard }: { open: boolean; 
   return (
     <>
       <Dialog open={open && !confirming} onOpenChange={(next) => (next ? null : close())}>
-        <DialogContent title={t('money.contactPay.charge')} description={t('money.contactPay.chargeDescription')} closeLabel={t('shell.close')} data-testid="charge-dialog">
+        <DialogContent title={t('money.contactPay.charge')} closeLabel={t('shell.close')} data-testid="charge-dialog">
           <form
             className="flex flex-col gap-3"
             onSubmit={(e) => {
@@ -118,9 +123,11 @@ function ChargeDialog({ open, contactId, onClose, onAddCard }: { open: boolean; 
               ) : saved.length === 0 ? (
                 <div className="flex flex-wrap items-center gap-2">
                   <span className="text-body text-text-muted">{t('money.subscriptionPanel.noSavedCard')}</span>
-                  <Button size="sm" onClick={onAddCard}>
-                    {t('money.contactPay.addCard')}
-                  </Button>
+                  {onAddCard ? (
+                    <Button size="sm" onClick={onAddCard}>
+                      {t('money.contactPay.addCard')}
+                    </Button>
+                  ) : null}
                 </div>
               ) : (
                 <Select value={chosen?.id ?? ''} onValueChange={setCardId}>
@@ -141,7 +148,7 @@ function ChargeDialog({ open, contactId, onClose, onAddCard }: { open: boolean; 
               {currency ? <MoneyInput id="charge-amount" value={amount} onChange={setAmount} currency={currency} /> : <Input id="charge-amount" disabled />}
             </FieldRow>
             <FieldRow label={t('money.contactPay.what')} htmlFor="charge-description">
-              <Input id="charge-description" value={description} onChange={(e) => setDescription(e.target.value)} placeholder={t('money.contactPay.whatExample')} />
+              <Input id="charge-description" value={description} onChange={(e) => setDescription(e.target.value)} />
             </FieldRow>
             <div className="flex justify-end gap-2 pt-2">
               <Button variant="ghost" onClick={close}>
@@ -170,7 +177,7 @@ function ChargeDialog({ open, contactId, onClose, onAddCard }: { open: boolean; 
   );
 }
 
-function CardsDialog({ open, contactId, onClose, onAddCard }: { open: boolean; contactId: string; onClose: () => void; onAddCard: () => void }) {
+function CardsDialog({ open, contactId, onClose, onAddCard, canRemove }: { canRemove: boolean; open: boolean; contactId: string; onClose: () => void; onAddCard: (() => void) | null }) {
   const { t, format } = useApp();
   const act = useAct();
   const cardLabel = useCardLabel();
@@ -197,14 +204,16 @@ function CardsDialog({ open, contactId, onClose, onAddCard }: { open: boolean; c
                     <span className="text-body text-text">{cardLabel(c)}</span>
                     <span className="text-small text-text-muted">{t('money.contactPay.savedOn', { date: format.date(new Date(c.agreement.at)) })}</span>
                   </span>
-                  <Button size="icon-sm" variant="ghost" aria-label={t('money.contactPay.removeCard', { card: cardLabel(c) })} onClick={() => setRemoving(c)}>
-                    <Icon icon={Trash2} size="sm" />
-                  </Button>
+                  {canRemove ? (
+                    <Button size="icon-sm" variant="ghost" aria-label={t('money.contactPay.removeCard', { card: cardLabel(c) })} onClick={() => setRemoving(c)}>
+                      <Icon icon={Trash2} size="sm" />
+                    </Button>
+                  ) : null}
                 </li>
               ))}
             </ul>
             <div className="flex justify-end gap-2 pt-2">
-              <Button onClick={onAddCard}>{t('money.contactPay.addCard')}</Button>
+              {onAddCard ? <Button onClick={onAddCard}>{t('money.contactPay.addCard')}</Button> : null}
               <Button variant="primary" onClick={onClose}>
                 {t('money.gift.done')}
               </Button>

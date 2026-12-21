@@ -4,7 +4,7 @@
 
 import { Button, EmptyState, Icon, Input, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, cn } from '@mados/ui';
 import { Calendar as CalendarIcon, Download, Search, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import { useApi, useToolQuery } from '../../api/api-context.tsx';
 import { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
@@ -12,13 +12,14 @@ import type { MessageKey } from '../../i18n/translator.ts';
 import { RecordAvatar } from '../../shared/contact-avatar.tsx';
 import { ReadNotice } from '../../settings/access.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { useContacts, useStaffLine, type ListedBooking, type ShownContact } from './booking-names.ts';
-import { LOOK_DOT, lookOf, useCalendarWords } from './calendar-words.ts';
+import { useContacts, useStaffLines, type ListedBooking, type ShownContact } from './booking-names.ts';
+import { LOOK_DOT, lookOf, useCalendarWords, type CalendarWords } from './calendar-words.ts';
 import { appointmentKey, offeredStatuses } from './occurrence.ts';
 import type { CalendarRow } from './types.ts';
 
 type ListFilter = 'upcoming' | 'cancelled' | 'all';
 const LIST_FILTERS: ListFilter[] = ['upcoming', 'cancelled', 'all'];
+const FILTER_WORDS = { upcoming: 'calendars.list.upcoming', cancelled: 'calendars.list.cancelled', all: 'calendars.list.all' } as const satisfies Record<ListFilter, MessageKey>;
 const PAGE = 50;
 
 export interface AppointmentListProps {
@@ -77,7 +78,9 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
     setCursors([]);
   };
   const narrowed = narrow.search !== '' || narrow.status !== '' || narrow.from !== '' || narrow.to !== '';
-  const statusNames = (statuses.data?.statuses ?? []).map((s) => s.name).filter((n) => n !== 'held');
+  const statusNames = useMemo(() => (statuses.data?.statuses ?? []).map((s) => s.name).filter((n) => n !== 'held'), [statuses.data]);
+  const choices = useMemo(() => statusNames.filter((name) => name !== 'cancelled'), [statusNames]);
+  const onMore = useCallback((next: string) => setCursors((was) => [...was, next]), []);
 
   const exportAll = async () => {
     setExporting(true);
@@ -112,7 +115,7 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
             )}
             data-testid={`list-${f}`}
           >
-            {t(`calendars.list.${f}` as MessageKey)}
+            {t(FILTER_WORDS[f])}
           </button>
         ))}
         <Button variant="ghost" size="sm" className="ms-auto mb-1" disabled={exporting} onClick={() => void exportAll()} data-testid="list-export">
@@ -190,7 +193,9 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
                 userIds={userIds}
                 onOpen={onOpen}
                 last={i === cursors.length}
-                onMore={(next) => setCursors((was) => [...was, next])}
+                onMore={onMore}
+                choices={choices}
+                words={words}
               />
             ))}
           </TableBody>
@@ -200,7 +205,12 @@ export function AppointmentList({ calendars, calendarIds, userIds, onOpen }: App
   );
 }
 
-interface ListPageProps extends Omit<AppointmentListProps, 'calendarIds' | 'userIds'> {
+interface StatusProps {
+  words: CalendarWords;
+  choices: readonly string[];
+}
+
+interface ListPageProps extends StatusProps, Omit<AppointmentListProps, 'calendarIds' | 'userIds'> {
   filter: ListFilter;
   narrow: Narrow;
   cursor: string | undefined;
@@ -210,11 +220,13 @@ interface ListPageProps extends Omit<AppointmentListProps, 'calendarIds' | 'user
   onMore: (cursor: string) => void;
 }
 
-function ListPage({ filter, narrow, cursor, calendars, calendarIds, userIds, onOpen, last, onMore }: ListPageProps) {
+const ListPage = memo(function ListPage({ filter, narrow, cursor, calendars, calendarIds, userIds, onOpen, last, onMore, choices, words }: ListPageProps) {
   const { t, prefs } = useApp();
   const rows = useToolQuery('calendars.bookings.list', { ...listFilters(filter, narrow, calendarIds, userIds, prefs.timeZone), sort: narrow.sort, view: 'list', expand: 'occurrences', limit: PAGE, ...(cursor ? { cursor } : {}) });
   const bookings = rows.data?.bookings ?? [];
   const next = rows.data?.cursor ?? null;
+  const staffLine = useStaffLines(bookings.some((b) => b.userIds.length > 0));
+  const names = useMemo(() => new Map(calendars.map((c) => [c.id, c.name])), [calendars]);
   const contactOf = useContacts(bookings.map((b) => b.contactId));
   return (
     <>
@@ -228,12 +240,21 @@ function ListPage({ filter, narrow, cursor, calendars, calendarIds, userIds, onO
       {rows.data && bookings.length === 0 && cursor === undefined ? (
         <tr>
           <td colSpan={5}>
-            <EmptyState icon={CalendarIcon} title={t(`calendars.list.empty.${filter}` as MessageKey)} description={t('calendars.list.emptyDescription')} />
+            <EmptyState icon={CalendarIcon} title={t(`calendars.list.empty.${filter}` as MessageKey)} />
           </td>
         </tr>
       ) : null}
       {bookings.map((b) => (
-        <ListRow key={appointmentKey(b)} booking={b} contact={contactOf(b.contactId)} calendar={calendars.find((c) => c.id === b.calendarId)?.name ?? ''} onOpen={() => onOpen(appointmentKey(b))} />
+        <ListRow
+          key={appointmentKey(b)}
+          booking={b}
+          contact={contactOf(b.contactId)}
+          calendar={names.get(b.calendarId) ?? ''}
+          staff={staffLine(b.userIds)}
+          choices={choices}
+          words={words}
+          onOpen={() => onOpen(appointmentKey(b))}
+        />
       ))}
       {last && next ? (
         <tr>
@@ -246,13 +267,19 @@ function ListPage({ filter, narrow, cursor, calendars, calendarIds, userIds, onO
       ) : null}
     </>
   );
+});
+
+interface ListRowProps extends StatusProps {
+  booking: ListedBooking;
+  contact: ShownContact;
+  calendar: string;
+  staff: string;
+  onOpen: () => void;
 }
 
-function ListRow({ booking: b, contact, calendar, onOpen }: { booking: ListedBooking; contact: ShownContact; calendar: string; onOpen: () => void }) {
+function ListRow({ booking: b, contact, calendar, staff, onOpen, words, choices }: ListRowProps) {
   const { t, format } = useApp();
-  const words = useCalendarWords();
   const name = contact.name ?? '';
-  const staff = useStaffLine(b.userIds);
   const start = new Date(b.start);
   return (
     <TableRow className="cursor-pointer" onClick={onOpen} data-testid="appointment-row" data-status={b.status}>
@@ -273,7 +300,7 @@ function ListRow({ booking: b, contact, calendar, onOpen }: { booking: ListedBoo
         </button>
       </TableCell>
       <TableCell className="w-44" onClick={(event) => event.stopPropagation()}>
-        <StatusCell booking={b} />
+        <StatusCell booking={b} words={words} choices={choices} />
       </TableCell>
       <TableCell className="tabular-nums">
         <span className="text-text">{format.date(start)}</span>
@@ -286,12 +313,12 @@ function ListRow({ booking: b, contact, calendar, onOpen }: { booking: ListedBoo
   );
 }
 
-function StatusCell({ booking: b }: { booking: ListedBooking }) {
+const StatusCell = memo(function StatusCell({ booking: b, choices, words }: StatusProps & { booking: ListedBooking }) {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
-  const words = useCalendarWords();
-  const statuses = useToolQuery('calendars.statuses.list', {});
+  const [open, setOpen] = useState(false);
+  const [focused, setFocused] = useState(false);
   const look = lookOf(b.status);
   const dot = <span aria-hidden className={cn('size-2 shrink-0 rounded-full', LOOK_DOT[look])} />;
   if (b.status === 'cancelled') {
@@ -302,7 +329,7 @@ function StatusCell({ booking: b }: { booking: ListedBooking }) {
       </span>
     );
   }
-  const names = offeredStatuses((statuses.data?.statuses ?? []).map((s) => s.name).filter((n) => n !== 'cancelled' && n !== 'held'), b);
+  const names = offeredStatuses(choices, b);
   const options = names.includes(b.status) ? names : [b.status, ...names];
   const change = async (status: string) => {
     try {
@@ -317,20 +344,28 @@ function StatusCell({ booking: b }: { booking: ListedBooking }) {
     }
   };
   return (
-    <Select value={b.status} onValueChange={(status) => void change(status)}>
-      <SelectTrigger className="h-control-sm border-transparent bg-transparent px-2 shadow-none hover:border-border-strong" aria-label={t('calendars.list.statusOf')} data-testid="appointment-status">
+    <Select open={open} onOpenChange={setOpen} value={b.status} onValueChange={(status) => void change(status)}>
+      <SelectTrigger
+        className="h-control-sm border-transparent bg-transparent px-2 shadow-none hover:border-border-strong"
+        aria-label={t('calendars.list.statusOf')}
+        data-testid="appointment-status"
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+      >
         <span className="inline-flex min-w-0 items-center gap-2">
           {dot}
           <span className="truncate">{words.status(b.status)}</span>
         </span>
       </SelectTrigger>
-      <SelectContent>
-        {options.map((s) => (
-          <SelectItem key={s} value={s}>
-            {words.status(s)}
-          </SelectItem>
-        ))}
-      </SelectContent>
+      {open || focused ? (
+        <SelectContent>
+          {options.map((s) => (
+            <SelectItem key={s} value={s}>
+              {words.status(s)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      ) : null}
     </Select>
   );
-}
+});

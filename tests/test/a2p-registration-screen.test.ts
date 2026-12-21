@@ -52,7 +52,7 @@ describe('Texting registration', () => {
       expect(await page.getByTestId('campaign-save').isDisabled(), 'Submit waits for a use case').toBe(true);
       await page.locator('#campaign-use').click();
       await page.getByRole('option', { name: 'Appointment reminders' }).click();
-      await page.getByText('Ready-made wording for this use case is filled in below').waitFor();
+      await page.getByText('Wording for this use case is filled in below').waitFor();
       expect(await page.getByTestId('campaign-save').isDisabled(), 'Submit waits for the policy links').toBe(true);
       await page.locator('#campaign-privacy').fill('https://baysidedental.example/privacy');
       await page.locator('#campaign-terms').fill('https://baysidedental.example/terms');

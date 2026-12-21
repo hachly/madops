@@ -95,7 +95,6 @@ export const records = pgTable(
 );
 
 export const CUSTOM_FIELD_INDEX_TYPES = ['text', 'number', 'date', 'boolean'] as const;
-export type CustomFieldIndexType = (typeof CUSTOM_FIELD_INDEX_TYPES)[number];
 
 export const customFields = pgTable(
   'custom_fields',

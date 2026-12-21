@@ -133,6 +133,8 @@ export interface Draft {
 
 const TYPING_MS = 700;
 
+type SavedEdit = { id: string; revision: number; order: number };
+
 export function useDraft(initial: Workflow): Draft {
   const api = useApi();
   const [workflow, setWorkflow] = useState(initial);
@@ -140,8 +142,11 @@ export function useDraft(initial: Workflow): Draft {
   const [state, setState] = useState<SaveState>('saved');
   const [error, setError] = useState<ToolCallError | null>(null);
   const [held, setHeld] = useState<ReadonlyMap<string, Held>>(new Map());
-  const [entries, setEntries] = useState<string[]>([]);
-  const [redos, setRedos] = useState<string[]>([]);
+  const [entries, setEntries] = useState<SavedEdit[]>([]);
+  const [redos, setRedos] = useState<SavedEdit[]>([]);
+  const renames = useRef(0);
+  const order = useRef(0);
+  const latestRename = useRef({ name: 0, type: 0 });
   const holds = useRef(new Map<string, { as: string; held: Held }>());
   const check = useRef<Check | null>(null);
   const unread = useRef(new Set<string>());
@@ -156,12 +161,16 @@ export function useDraft(initial: Workflow): Draft {
   const apply = useCallback((next: Workflow) => {
     saved.current = next;
     setWorkflow(next);
-    api.cache.set(`workflows.get ${JSON.stringify({ id: next.id })}`, next);
+    api.cache.set(`workflows.get ${JSON.stringify({ id: next.id })}`, next, { supersedeRead: true });
     api.cache.invalidate('workflows.list', 'workflows.validate', 'workflows.versions.list');
   }, [api.cache]);
 
-  const remember = useCallback((entryId: string) => {
-    setEntries((list) => [...list.slice(-49), entryId]);
+  const remember = useCallback((id: string, revision = saved.current.revision, sent = ++order.current) => {
+    setEntries((list) => {
+      // The draft change creates its revision before any renames at the same revision.
+      const at = list.findLastIndex((e) => e.revision < revision || (e.revision === revision && e.order <= sent)) + 1;
+      return list.toSpliced(at, 0, { id, revision, order: sent }).slice(-50);
+    });
     setRedos([]);
   }, []);
 
@@ -169,7 +178,7 @@ export function useDraft(initial: Workflow): Draft {
   const settled = useCallback((): SaveState => {
     const failed = renaming.current?.refusal;
     if (failed) return failed.code === 'network' ? 'offline' : 'refused';
-    return unread.current.size ? 'saving' : holds.current.size ? 'held' : 'saved';
+    return renames.current || unread.current.size ? 'saving' : holds.current.size ? 'held' : 'saved';
   }, []);
 
   const save = useCallback(async () => {
@@ -216,8 +225,8 @@ export function useDraft(initial: Workflow): Draft {
     try {
       const { data, entryId } = await api.change('workflows.update', { id: saved.current.id, ...(first ? { basedOn: saved.current.revision } : {}), patch });
       newest = data.revision >= saved.current.revision;
-      if (newest) apply(data);
-      if (entryId) remember(entryId);
+      if (data.revision > saved.current.revision) apply(data);
+      if (entryId) remember(entryId, data.revision, 0);
       setError(renaming.current?.refusal ?? null);
       showHolds();
     } catch (caught) {
@@ -281,7 +290,7 @@ export function useDraft(initial: Workflow): Draft {
   }, []);
 
   const unsaved = useCallback(
-    () => holds.current.size > 0 || unread.current.size > 0 || renaming.current !== null || (busy.current === 0 && timer.current === null && diff(saved.current.draft, local.current) !== null),
+    () => holds.current.size > 0 || unread.current.size > 0 || renames.current > 0 || renaming.current !== null || (busy.current === 0 && timer.current === null && diff(saved.current.draft, local.current) !== null),
     [],
   );
 
@@ -323,20 +332,33 @@ export function useDraft(initial: Workflow): Draft {
 
   const rename = useCallback(
     async (input: { name?: string; type?: string }) => {
+      const sent = ++order.current;
+      const keys = Object.keys(input) as (keyof typeof input)[];
+      for (const key of keys) latestRename.current[key] = sent;
+      renames.current++;
+      setState('saving');
       try {
         const { data, entryId } = await api.change('workflows.update', { id: saved.current.id, ...input });
-        apply(data);
-        if (entryId) remember(entryId);
+        if (data.revision > saved.current.revision) apply(data);
+        else if (data.revision === saved.current.revision) {
+          const next = { ...saved.current };
+          for (const key of keys) if (latestRename.current[key] === sent) next[key] = data[key];
+          apply(next);
+        }
+        if (entryId) remember(entryId, data.revision, sent);
         const rest = { ...(renaming.current?.input ?? {}) };
-        for (const key of Object.keys(input) as (keyof typeof input)[]) delete rest[key];
+        for (const key of keys) if (latestRename.current[key] === sent) delete rest[key];
         renaming.current = renaming.current && Object.keys(rest).length > 0 ? { ...renaming.current, input: rest } : null;
+      } catch (caught) {
+        const failed = { ...input };
+        for (const key of keys) if (latestRename.current[key] !== sent) delete failed[key];
+        if (Object.keys(failed).length === 0) return;
+        const refusal = caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) });
+        renaming.current = { input: { ...(renaming.current?.input ?? {}), ...failed }, refusal };
+      } finally {
+        renames.current--;
         setError(renaming.current?.refusal ?? null);
         if (busy.current === 0) setState(settled());
-      } catch (caught) {
-        const refusal = caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) });
-        renaming.current = { input: { ...(renaming.current?.input ?? {}), ...input }, refusal };
-        setError(refusal);
-        setState(settled());
       }
     },
     [api, apply, remember, settled],
@@ -349,12 +371,12 @@ export function useDraft(initial: Workflow): Draft {
   }, [rename, flush]);
 
   const undo = useCallback(async () => {
-    const entryId = entries.at(-1);
-    if (!entryId) return;
+    const entry = entries.at(-1);
+    if (!entry) return;
     try {
-      const done = await api.call('activity-log.undo', { entryId });
+      const done = await api.call('activity-log.undo', { entryId: entry.id });
       setEntries((list) => list.slice(0, -1));
-      setRedos((list) => [...list.slice(-49), done.entryId]);
+      setRedos((list) => [...list.slice(-49), { ...entry, id: done.entryId }]);
       await read(false);
     } catch (caught) {
       setError(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
@@ -362,17 +384,17 @@ export function useDraft(initial: Workflow): Draft {
   }, [api, entries, read]);
 
   const redo = useCallback(async () => {
-    const undoId = redos.at(-1);
-    if (!undoId) return;
+    const entry = redos.at(-1);
+    if (!entry) return;
     try {
-      const done = await api.call('activity-log.undo', { entryId: undoId });
+      const done = await api.call('activity-log.undo', { entryId: entry.id });
       setRedos((list) => list.slice(0, -1));
-      setEntries((list) => [...list.slice(-49), done.entryId]);
+      setEntries((list) => [...list.slice(-49), { ...entry, id: done.entryId }]);
       await read(false);
     } catch (caught) {
       setError(caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
     }
   }, [api, redos, read]);
 
-  return { workflow, definition, state, error, held, edit, flush, retry, rename, replace, reload, setCheck, lastEntry: entries.at(-1) ?? null, undo, canRedo: redos.length > 0, redo, remember, unsaved };
+  return { workflow, definition, state, error, held, edit, flush, retry, rename, replace, reload, setCheck, lastEntry: entries.at(-1)?.id ?? null, undo, canRedo: redos.length > 0, redo, remember, unsaved };
 }

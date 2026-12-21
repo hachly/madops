@@ -48,32 +48,83 @@ async function rows<T extends Row>(q: Queryable, text: string, values: unknown[]
   return (await q.query<T>(text, values)).rows;
 }
 
+type LedgerAccount = { id: string; ledger: string };
+
 export class Accounts {
-  private readonly byCode = new Map<string, { id: string; ledger: string }>();
+  private readonly committed = new WeakMap<Pick<Pool, 'query'>, Map<string, LedgerAccount>>();
+
+  // Savepoint releases and transaction reads can still roll back.
+  private cache(q: Queryable): Map<string, LedgerAccount> | undefined {
+    const pool = 'q' in q ? q.pool : q;
+    if (!pool || 'walletSavepoints' in pool) return undefined;
+    let byCode = this.committed.get(pool);
+    if (!byCode) {
+      byCode = new Map();
+      this.committed.set(pool, byCode);
+    }
+    return byCode;
+  }
 
   async ensure(q: Queryable, a: AccountSpec): Promise<string> {
-    const hit = this.byCode.get(a.code);
+    const hit = this.cache(q)?.get(a.code);
     if (hit) return hit.id;
-    await rows(
-      q,
-      `insert into wallet.ledger_account (id, code, ledger, type, account_id, sub_account_id, liability_holder)
-       values ($1, $2, $3, $4, $5, $6, $7) on conflict (code) do nothing`,
-      [uuidv7(), a.code, a.ledger, a.type, a.accountId ?? null, a.subAccountId ?? null, a.liabilityHolder],
-    );
-    return this.id(q, a.code);
+    const row = (await this.ensureMany(q, [a])).get(a.code);
+    if (!row) throw new Error(`no ledger account ${a.code}`);
+    return row.id;
+  }
+
+  async ensureMany(q: Queryable, specs: readonly AccountSpec[], required: readonly string[] = []): Promise<ReadonlyMap<string, LedgerAccount>> {
+    const cached = this.cache(q);
+    const selected = new Map<string, LedgerAccount>();
+    const missing = new Map<string, AccountSpec>();
+    for (const a of specs) if (!cached?.has(a.code) && !missing.has(a.code)) missing.set(a.code, a);
+    const accounts = [...missing.values()];
+    const codes: string[] = [];
+    for (const code of new Set([...specs.map((a) => a.code), ...required])) {
+      const hit = cached?.get(code);
+      if (hit) selected.set(code, hit);
+      else codes.push(code);
+    }
+    if (codes.length === 0) return selected;
+    if (accounts.length > 0) {
+      await rows(
+        q,
+        `insert into wallet.ledger_account (id, code, ledger, type, account_id, sub_account_id, liability_holder)
+       select * from unnest($1::uuid[], $2::text[], $3::text[], $4::text[], $5::uuid[], $6::uuid[], $7::text[])
+       order by 2 on conflict (code) do nothing`,
+        [
+          accounts.map(() => uuidv7()),
+          accounts.map((a) => a.code),
+          accounts.map((a) => a.ledger),
+          accounts.map((a) => a.type),
+          accounts.map((a) => a.accountId ?? null),
+          accounts.map((a) => a.subAccountId ?? null),
+          accounts.map((a) => a.liabilityHolder),
+        ],
+      );
+    }
+    const found = await rows<{ id: string; code: string; ledger: string }>(q, `select id, code, ledger from wallet.ledger_account where code = any($1::text[])`, [codes]);
+    if (found.length !== codes.length) throw new Error('Could not load all ledger accounts');
+    for (const { id, code, ledger } of found) {
+      const row = { id, ledger };
+      selected.set(code, row);
+      if (!('q' in q)) cached?.set(code, row);
+    }
+    return selected;
   }
 
   async id(q: Queryable, c: string): Promise<string> {
     return (await this.get(q, c)).id;
   }
 
-  async get(q: Queryable, c: string): Promise<{ id: string; ledger: string }> {
-    const hit = this.byCode.get(c);
+  async get(q: Queryable, c: string): Promise<LedgerAccount> {
+    const cached = this.cache(q);
+    const hit = cached?.get(c);
     if (hit) return hit;
-    const r = await rows<{ id: string; ledger: string }>(q, `select id, ledger from wallet.ledger_account where code = $1`, [c]);
+    const r = await rows<LedgerAccount>(q, `select id, ledger from wallet.ledger_account where code = $1`, [c]);
     const first = r[0];
     if (!first) throw new Error(`no ledger account ${c}`);
-    this.byCode.set(c, first);
+    if (!('q' in q)) cached?.set(c, first);
     return first;
   }
 }

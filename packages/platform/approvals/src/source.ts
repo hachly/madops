@@ -6,7 +6,7 @@ import type { TenantDatabase } from '@mados/db';
 import type { ClientBase, Pool } from 'pg';
 import { appendAction } from '@mados/outbox';
 import { idsIn, type ApprovalSource, type ApprovalStatus } from '@mados/roles';
-import { newId, type TenantContext } from '@mados/shared';
+import { newId } from '@mados/shared';
 import { ToolError, hashInput, toolLinkPath, type PermissionRequest } from '@mados/tools';
 import { APPROVAL_KIND, APPROVAL_TTL_MS, APPROVAL_WORK_KIND, COLUMNS, asRecord, findApproval, statusOf, type ApprovalRow, type Status } from './approval.ts';
 
@@ -55,23 +55,6 @@ function sameAction(row: ApprovalRow, request: PermissionRequest): boolean {
 }
 
 const sameCall = (row: ApprovalRow, request: PermissionRequest): boolean => sameAction(row, request) && amountCovers(row, request.costEstimate);
-
-export async function waitingRequestOf(client: ClientBase, call: { tenant: TenantContext; tool: string; input: unknown }): Promise<string | null> {
-  const { tenant } = call;
-  const { rows } = await client.query<{ id: string }>(
-    `SELECT id FROM approvals
-     WHERE account_id = $1 AND sub_account_id IS NOT DISTINCT FROM $2 AND principal_kind = $3 AND principal_id = $4
-       AND on_behalf_of IS NOT DISTINCT FROM $5 AND tool = $6 AND input_hash = $7 AND status = 'waiting'
-     ORDER BY created_at DESC LIMIT 1`,
-    [tenant.accountId, tenant.subAccountId, tenant.principal.kind, tenant.principal.id, tenant.principal.onBehalfOf ?? null, call.tool, hashInput(call.tool, call.input)],
-  );
-  return rows[0]?.id ?? null;
-}
-
-export async function withdrawRequest(client: ClientBase, approvalId: string, reason: string): Promise<boolean> {
-  const { rows } = await client.query<{ done: boolean }>('SELECT public.approvals_withdraw($1, $2) AS done', [approvalId, reason]);
-  return rows[0]?.done === true;
-}
 
 export async function decisionOf(client: ClientBase | Pool, accountId: string, approvalId: string, now: number): Promise<{ status: Status; decidedBy: string | null; reason: string | null } | null> {
   const { rows } = await client.query<ApprovalRow & { decider: string | null }>(

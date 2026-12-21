@@ -122,7 +122,7 @@ export function LeadFormField({ adAccountId, pageRef, leadForm, leadFormRef, onC
   const chosen = list.find((f) => f.ref === leadFormRef);
   const built = normLeadForm(leadForm);
   return (
-    <Field label={t('ads.editor.leadForm')} help={t('ads.editor.leadFormHint')} error={error} testId="ads-editor-lead-form">
+    <Field label={t('ads.editor.leadForm')} error={error} testId="ads-editor-lead-form">
       {built ? (
         <div className="flex max-w-160 items-center gap-3 rounded-md border border-border bg-surface-subtle p-3" data-testid="ads-editor-lead-form-built">
           <Icon icon={FileText} size="md" className="text-text-muted" />
@@ -243,7 +243,7 @@ function LeadFormBuilder({ initial, fallbackName, pageName, picture, onClose, on
 
   return (
     <Dialog open onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('ads.editor.form.title')} description={t('ads.editor.form.intro')} closeLabel={t('shell.close')} className="sm:max-w-5xl" data-testid="ads-editor-form-builder">
+      <DialogContent title={t('ads.editor.form.title')} closeLabel={t('shell.close')} className="sm:max-w-5xl" data-testid="ads-editor-form-builder">
         <div className="flex flex-col gap-4 lg:flex-row">
           <div className="flex min-w-0 flex-1 flex-col gap-3">
             <Field id="ads-editor-form-name" label={t('ads.editor.form.name')} required>
@@ -440,10 +440,7 @@ export function LeadMapping({ source, questions: asked }: { source: { adId: stri
   return (
     <section className="flex flex-col gap-3 rounded-md border border-border p-3" data-testid="ads-editor-lead-mapping">
       {probe}
-      <div className="flex flex-col gap-0.5">
-        <h3 className="text-heading text-text">{t('ads.editor.mapping')}</h3>
-        <p className="text-body text-text-muted">{t('ads.editor.mappingHint')}</p>
-      </div>
+      <h3 className="text-heading text-text">{t('ads.editor.mapping')}</h3>
       {questions.length === 0 ? <p className="text-body text-text-muted">{t('ads.editor.noQuestions')}</p> : null}
       {questions.map((q) => (
         <div key={q} className="flex flex-wrap items-center gap-2">

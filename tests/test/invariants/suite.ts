@@ -63,9 +63,17 @@ export function dealtByTime(names: readonly string[], count: number): Map<string
 
 export async function registeredTools() {
   const first = await boot(options);
-  const { registry } = first;
+  const { registry, client } = first;
   await first.close();
-  return registry;
+  const tools = Object.keys(client.ROUTES).sort().map((name) => {
+    const tool = registry.get(name);
+    if (!tool) throw new Error(`The server registers ${name} but the invariant suite has no fixture for it`);
+    return tool;
+  });
+  for (const tool of registry.tools) {
+    if (!client.ROUTES[tool.name]) throw new Error(`The invariant fixture ${tool.name} is missing from the server`);
+  }
+  return { ...registry, tools };
 }
 
 export async function defineKnownGapsCheck(): Promise<void> {

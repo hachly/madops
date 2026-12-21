@@ -114,6 +114,7 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   const [chosen, setCountry] = useState<string | null>(null);
   const country = chosen ?? (home !== null && sold.includes(home) ? home : 'US');
   const [chosenType, setType] = useState<'any' | NumberType>('any');
+  const [wantsTexts, setWantsTexts] = useState(true);
   const types = offered.find((c) => c.country === country)?.types.map((o) => o.type) ?? [];
   const type = chosenType !== 'any' && types.includes(chosenType) ? chosenType : 'any';
   const [chosenPlace, setPlace] = useState<{ at: string; place: PlaceChoice } | null>(null);
@@ -127,6 +128,9 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
   const [problem, setProblem] = useState<string | null>(null);
   const [walletStop, setWalletStop] = useState<{ message: string; reason: NonNullable<ReturnType<typeof walletReasonIn>> } | null>(null);
   const gate = useBundleGate(picked?.country ?? null, picked?.type ?? null);
+  const countryTypes = offered.find((c) => c.country === country)?.types ?? [];
+  const aimed: NumberType | null = type !== 'any' ? type : wantsTexts && countryTypes.some((o) => o.type === 'mobile') ? 'mobile' : null;
+  const upfront = useBundleGate(picked === null && aimed !== null ? country : null, aimed);
   const here = useHere();
   const texting = picked !== null && picked.number.startsWith('+1') && picked.type !== 'toll-free' && picked.abilities.includes('sms');
   const campaigns = useToolQuery('a2p-campaigns.list', texting ? { limit: 100 } : null);
@@ -139,7 +143,7 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
     setProblem(null);
     setPicked(null);
     try {
-      const answer = await api.call('phone-numbers.search', { country, ...placeInput(place), ...(digits.trim() ? { contains: digits.trim() } : {}), ...(type === 'any' ? {} : { type }), limit: 20 });
+      const answer = await api.call('phone-numbers.search', { country, ...placeInput(place), ...(digits.trim() ? { contains: digits.trim() } : {}), ...(type === 'any' ? {} : { type }), ...(wantsTexts ? { abilities: ['sms' as const] } : {}), limit: 20 });
       setAsked({ country, type, narrowed: place !== null || digits.trim() !== '' });
       setFound(answer.numbers);
       track('numbers.searched', { country, type, found: answer.numbers.length });
@@ -174,6 +178,17 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
             <FieldRow label={t('messaging.numbers.country')} htmlFor="buy-country">
               <CountryPicker id="buy-country" value={country} onChange={setCountry} countries={sold} />
             </FieldRow>
+            <FieldRow label={t('messaging.numbers.does')} htmlFor="buy-does">
+              <Select value={wantsTexts ? 'texts' : 'calls'} onValueChange={(v) => setWantsTexts(v === 'texts')}>
+                <SelectTrigger id="buy-does" className="w-full" data-testid="buy-does">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="texts">{t('messaging.numbers.does.texts')}</SelectItem>
+                  <SelectItem value="calls">{t('messaging.numbers.does.calls')}</SelectItem>
+                </SelectContent>
+              </Select>
+            </FieldRow>
             <FieldRow label={t('messaging.numbers.type')} htmlFor="buy-type">
               <Select value={type} onValueChange={(v) => setType(v as typeof type)}>
                 <SelectTrigger id="buy-type" className="w-full">
@@ -193,6 +208,11 @@ function BuyDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (open:
             <FieldRow label={t('messaging.numbers.contains')} htmlFor="buy-contains">
               <Input id="buy-contains" value={digits} placeholder={t('messaging.numbers.containsHint')} onChange={(e) => setDigits(e.target.value)} data-testid="buy-contains" />
             </FieldRow>
+            {aimed !== null && picked === null && upfront.needs && !upfront.loading ? (
+              <div className="pt-2" data-testid="buy-upfront">
+                <BundleNotice country={country} numberType={aimed} bundle={upfront.bundle} readOnly={false} />
+              </div>
+            ) : null}
             <div className="flex justify-end pt-1">
               <Button onClick={() => void search()} data-testid="buy-search">
                 <Icon icon={Search} size="sm" />
@@ -301,7 +321,6 @@ function BusinessName({ number }: { number: PhoneNumber }) {
   return (
     <div className="flex flex-col gap-2" data-testid="business-name">
       <h3 className="text-body-medium text-text">{t('messaging.numbers.businessName')}</h3>
-      <p className="text-caption text-text-muted">{t('messaging.numbers.businessNameHint')}</p>
       <div className="flex flex-wrap items-center gap-2">
         <Input className="w-full sm:w-56" maxLength={15} aria-label={t('messaging.numbers.businessName')} placeholder={t('messaging.numbers.businessNamePlaceholder')} value={name} onChange={(e) => setName(e.target.value)} data-testid="business-name-input" />
         <Button size="sm" disabled={!name.trim() || same} onClick={() => void register()} data-testid="business-name-save">
@@ -487,7 +506,6 @@ export function PhoneNumbersSection() {
     <SettingsSection data-testid="settings-phone-numbers">
       <SectionHeader
         title={t('settings.section.phone-numbers')}
-        description={t('settings.section.phone-numbers.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setBuying(true)} data-testid="buy-number">
             <Icon icon={Plus} size="sm" />
@@ -508,7 +526,7 @@ export function PhoneNumbersSection() {
       {list.loading ? (
         <Skeleton className="m-4 h-16" />
       ) : numbers.length === 0 ? (
-        <EmptyState icon={Phone} title={t('messaging.numbers.empty')} description={t('messaging.numbers.emptyDescription')} />
+        <EmptyState icon={Phone} title={t('messaging.numbers.empty')} />
       ) : (
           <Table aria-label={t('settings.section.phone-numbers')}>
             <TableHeader>

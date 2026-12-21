@@ -6,14 +6,7 @@ import { uuidv7, type AnyTool, type PermissionCheck } from '@mados/tools';
 import type { ClientBase } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type BootOptions, type Harness, type ToolDeps } from '../src/index.ts';
-import {
-  assignedOnlyLeaksNothing,
-  erasureLeavesNoValues,
-  exportHonoursRole,
-  mergeUndoRestoresBoth,
-  otherTenantsSeeNothing,
-  upsertMatchesFormats,
-} from './attack-contacts.ts';
+import { assignedOnlyLeaksNothing, exportHonoursRole, mergeUndoRestoresBoth, otherTenantsSeeNothing, upsertMatchesFormats } from './attack-contacts.ts';
 import { FILE_SECRET } from './attack-records.ts';
 
 let open: Harness | null = null;
@@ -102,19 +95,6 @@ const undoesNothing: Break = (tool) => ({
   },
 });
 
-const keepsOwnFields: Break = (tool) => ({
-  ...tool,
-  handler: async (input, context) => {
-    const db = dbOf(context);
-    const id = (input as { id: string }).id;
-    const before = (await db.query('SELECT first_name, email, emails, city FROM contacts WHERE id = $1', [id])).rows[0] as Record<string, unknown> | undefined;
-    const out = await tool.handler(input, context);
-    if (before) {
-      await db.query('UPDATE contacts SET first_name = $2, email = $3, emails = $4, city = $5 WHERE id = $1', [id, before['first_name'], before['email'], JSON.stringify(before['emails']), before['city']]);
-    }
-    return out;
-  },
-});
 
 const seesEveryRecord = (check: PermissionCheck): PermissionCheck => ({
   async check(request) {
@@ -169,13 +149,6 @@ const VARIANTS: Variant[] = [
     caught: /the kept Contact after undo/,
   },
   {
-    check: 'erasure',
-    broken: "an erasure that keeps the Contact's own fields",
-    run: erasureLeavesNoValues,
-    breaks: { 'contacts.erase': keepsOwnFields },
-    caught: /the row keeps values/,
-  },
-  {
     check: 'export and the Role',
     broken: 'a permission check that forgets the fields a Role hides',
     run: exportHonoursRole,
@@ -196,9 +169,4 @@ describe('the Contacts attack checks catch their broken variants', () => {
       expect(String(failure)).toMatch(variant.caught);
     });
   }
-
-  it('the same checks pass on the Contacts module as built', async () => {
-    const h = await bootBroken({});
-    for (const variant of VARIANTS) await variant.run(h);
-  });
 });

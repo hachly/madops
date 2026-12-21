@@ -44,7 +44,7 @@ export function ModuleSettingsPage({ subAccountId, section }: { subAccountId: st
       ) : null}
       <div key={section.id} className="min-w-0 flex-1 px-4 pt-4 pb-10 md:px-6 md:pt-6">
         {section.needsApi && !api ? (
-          <EmptyState icon={LogIn} title={t('settings.signInTitle')} description={t('settings.signInDescription')} />
+          <EmptyState icon={LogIn} title={t('settings.signInTitle')} />
         ) : (
           <Suspense
             fallback={

@@ -20,8 +20,8 @@ type Called = { status: string; reason: string | null; dialled: number; walletIt
 const check = <T,>(name: string) => attackCheck<T>('sending.ts', name, { h, expect: acceptanceExpect });
 
 describe('a text scheduled while the Wallet could pay', () => {
-  it('holds: coming due with the Wallet empty, it is blocked, reaches no one, and Needs attention says to top up to billing staff and tells Sam', async () => {
-    expect(await check<Sent>('the send gate: a scheduled text, the Wallet empty when it comes due')).toEqual({ status: 'blocked', reached: 0, walletItems: 1, samNotices: 1 });
+  it('holds: coming due with the Wallet empty, it is blocked, reaches no one, and Needs attention says to top up to billing staff, and Sam, who cannot top up, gets no Wallet item', async () => {
+    expect(await check<Sent>('the send gate: a scheduled text, the Wallet empty when it comes due')).toEqual({ status: 'blocked', reached: 0, walletItems: 1, samNotices: 0 });
   });
 
   it('holds: coming due with the Wallet funded, it goes, and raises no empty-Wallet item', async () => {
@@ -31,8 +31,8 @@ describe('a text scheduled while the Wallet could pay', () => {
 });
 
 describe('an email scheduled while the Wallet could pay', () => {
-  it('holds: coming due with the Wallet empty, it is blocked, reaches no one, and Needs attention says to top up to billing staff and tells Sam', async () => {
-    expect(await check<Sent>('the send gate: a scheduled email, the Wallet empty when it comes due')).toEqual({ status: 'blocked', reached: 0, walletItems: 1, samNotices: 1 });
+  it('holds: coming due with the Wallet empty, it is blocked, reaches no one, and Needs attention says to top up to billing staff, and Sam, who cannot top up, gets no Wallet item', async () => {
+    expect(await check<Sent>('the send gate: a scheduled email, the Wallet empty when it comes due')).toEqual({ status: 'blocked', reached: 0, walletItems: 1, samNotices: 0 });
   });
 });
 
@@ -44,8 +44,8 @@ describe('a scheduled text of three segments', () => {
 });
 
 describe('a reply in a conversation that names no Channel', () => {
-  it('holds: with the Wallet empty, it is blocked, reaches no one, and Needs attention says to top up to billing staff and tells Sam', async () => {
-    expect(await check<Sent>('the send gate: a reply naming no Channel, the Wallet empty')).toEqual({ status: 'blocked', reached: 0, walletItems: 1, samNotices: 1 });
+  it('holds: with the Wallet empty, it is blocked, reaches no one, and Needs attention says to top up to billing staff, and Sam, who cannot top up, gets no Wallet item', async () => {
+    expect(await check<Sent>('the send gate: a reply naming no Channel, the Wallet empty')).toEqual({ status: 'blocked', reached: 0, walletItems: 1, samNotices: 0 });
   });
 
   it('holds: with the Wallet funded, it goes on the Channel the Contact wrote on', async () => {
@@ -55,8 +55,8 @@ describe('a reply in a conversation that names no Channel', () => {
 });
 
 describe('a call', () => {
-  it('holds: with the Wallet empty, it is blocked as wallet-empty, nothing is dialled, and Needs attention says to top up to billing staff and tells Sam', async () => {
-    expect(await check<Called>('a call, the Wallet empty')).toEqual({ status: 'blocked', reason: 'wallet-empty', dialled: 0, walletItems: 1, samNotices: 1 });
+  it('holds: with the Wallet empty, it is blocked as wallet-empty, nothing is dialled, and Needs attention says to top up to billing staff, and Sam, who cannot top up, gets no Wallet item', async () => {
+    expect(await check<Called>('a call, the Wallet empty')).toEqual({ status: 'blocked', reason: 'wallet-empty', dialled: 0, walletItems: 1, samNotices: 0 });
   });
 
   it('holds: with the Wallet funded, the carrier dials it', async () => {

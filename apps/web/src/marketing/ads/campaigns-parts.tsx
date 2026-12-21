@@ -2,10 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Icon, Tooltip, cn } from '@mados/ui';
+import { Icon, cn } from '@mados/ui';
 import { addDays, addMonths, dateOf, firstDateOf, type LocalDate } from '@mados/shared/local-time';
-import { Globe, Info } from 'lucide-react';
-import type { ReactNode } from 'react';
+import { Globe } from 'lucide-react';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { microsToDecimal } from '../../i18n/format.ts';
@@ -108,19 +107,6 @@ export function NetworkMark({ network, className }: { network: string; className
   );
 }
 
-export function WithHint({ label, hint, className }: { label: ReactNode; hint: string; className?: string }) {
-  return (
-    <span className={cn('inline-flex items-center gap-1', className)}>
-      {label}
-      <Tooltip label={hint}>
-        <button type="button" className="inline-flex rounded-full text-text-muted hover:text-text" aria-label={hint}>
-          <Icon icon={Info} size="xs" />
-        </button>
-      </Tooltip>
-    </span>
-  );
-}
-
 export const FIGURE_KEYS = ['spend', 'leads', 'clicks', 'costPerLead', 'ctr', 'cpc', 'results', 'impressions', 'cpm', 'conversions', 'costPerConversion'] as const;
 export type FigureKey = (typeof FIGURE_KEYS)[number];
 
@@ -130,9 +116,11 @@ type CountField = 'leads' | 'clicks' | 'results' | 'impressions' | 'conversions'
 const MONEY: Readonly<Partial<Record<FigureKey, MoneyField>>> = { spend: 'spendMicros', costPerLead: 'costPerLeadMicros', cpc: 'cpcMicros', cpm: 'cpmMicros', costPerConversion: 'costPerConversionMicros' };
 const COUNT: Readonly<Partial<Record<FigureKey, CountField>>> = { leads: 'leads', clicks: 'clicks', results: 'results', impressions: 'impressions', conversions: 'conversions' };
 
-export function useFigureWords(): { label: (key: FigureKey) => string; hint: (key: FigureKey) => string } {
+const FIGURE_LABEL = { spend: 'ads.campaigns.figure.spend', leads: 'ads.campaigns.figure.leads', clicks: 'ads.campaigns.figure.clicks', costPerLead: 'ads.campaigns.figure.costPerLead', ctr: 'ads.campaigns.figure.ctr', cpc: 'ads.campaigns.figure.cpc', results: 'ads.campaigns.figure.results', impressions: 'ads.campaigns.figure.impressions', cpm: 'ads.campaigns.figure.cpm', conversions: 'ads.campaigns.figure.conversions', costPerConversion: 'ads.campaigns.figure.costPerConversion' } as const satisfies Record<FigureKey, MessageKey>;
+
+export function useFigureWords(): { label: (key: FigureKey) => string } {
   const { t } = useApp();
-  return { label: (key) => t(`ads.campaigns.figure.${key}` as MessageKey), hint: (key) => t(`ads.campaigns.figure.${key}.hint` as MessageKey) };
+  return { label: (key) => t(FIGURE_LABEL[key]) };
 }
 
 export function useFigureText(): (figures: AdFigures, currency: string, key: FigureKey) => string {

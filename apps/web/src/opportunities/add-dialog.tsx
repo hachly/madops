@@ -13,7 +13,7 @@ import { useBusiness } from '../money/payments/commerce-data.ts';
 import { useMoneyProblem } from '../shared/money-input.tsx';
 import { CreateFooter } from '../shared/create-dialog.tsx';
 import { companyKind, contactKind, type OpportunityStatus } from '../records/kinds.ts';
-import { searchFilter } from '../records/list/record-list.tsx';
+import { searchFilter } from '../shared/list-search.ts';
 import { Editable } from '../records/page/editable.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
 import type { RecordRow } from '../records/types.ts';
@@ -164,7 +164,7 @@ export function AddOpportunityDialog({
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={t('opportunities.add.title', { pipeline: pipeline.name })} description={t('opportunities.add.description')} closeLabel={t('shell.close')} data-testid="add-opportunity-dialog">
+      <DialogContent title={t('opportunities.add.title', { pipeline: pipeline.name })} closeLabel={t('shell.close')} data-testid="add-opportunity-dialog">
         <form
           className="flex flex-col gap-4"
           data-testid="add-opportunity"

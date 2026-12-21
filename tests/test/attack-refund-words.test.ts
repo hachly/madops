@@ -69,33 +69,33 @@ it("regression: a fully refunded invoice reads 'refunded', a partly refunded one
   });
 }, 5 * 60_000);
 
-it('regression: the refund email names the amount and the invoice: "Refund of 1.00 USD for invoice INV-…"', async () => {
+it('regression: the refund email names the amount and the invoice: "Refund of $1.00 for invoice INV-…"', async () => {
   const paid = await paidInvoice(h);
   const { to, subject, sent } = await refundEmail(paid);
-  expect(subject, `to ${to}; sent since: ${sent}`).toMatch(new RegExp(`^Refund of \\d[\\d,]*\\.\\d\\d USD for invoice ${paid.invoice.number}$`));
+  expect(subject, `to ${to}; sent since: ${sent}`).toMatch(new RegExp(`^Refund of \\$\\d[\\d,]*\\.\\d\\d for invoice ${paid.invoice.number}$`));
 }, 5 * 60_000);
 
-it("regression: the refund email says its amount one way, the subject as the body, with the currency's code after it: in USD and in GBP, over a thousand", async () => {
+it('regression: the refund email says its amount one way, the subject as the body, as the app writes it: in USD and in GBP, over a thousand', async () => {
   const seen: Record<string, unknown>[] = [];
   const said: string[] = [];
-  for (const amount of [usd(1234.5), { amountMicros: 1_234_500_000, currency: 'GBP' }]) {
+  for (const [amount, sign] of [[usd(1234.5), '$'], [{ amountMicros: 1_234_500_000, currency: 'GBP' }, '£']] as const) {
     const paid = await paidInvoice(h, { amount });
     const number = paid.invoice.number;
     const mail = await refundEmail(paid);
-    const figure = new RegExp(`^Refund of (\\d[\\d,]*\\.\\d\\d) ${amount.currency} for invoice ${number}$`).exec(mail.subject)?.[1];
-    const shown = figure === undefined ? null : `${figure} ${amount.currency}`;
+    const figure = new RegExp(`^Refund of \\${sign}(\\d[\\d,]*\\.\\d\\d) for invoice ${number}$`).exec(mail.subject)?.[1];
+    const shown = figure === undefined ? null : `${sign}${figure}`;
     seen.push({
       currency: amount.currency,
       subject: shown !== null,
       refunded: figure !== undefined && Math.round(Number(figure.replaceAll(',', '')) * 1_000_000) === paid.payment.amount.amountMicros,
       body: shown !== null && mail.body.includes(`${shown} for invoice ${number}`),
-      signs: /[$£€]/.test(`${mail.subject} ${mail.body}`),
+      codes: /\b(USD|GBP)\b/.test(`${mail.subject} ${mail.body}`),
     });
     said.push(`${amount.currency}: to ${mail.to}; subject ${JSON.stringify(mail.subject)}; body ${JSON.stringify(mail.body)}; sent since: ${mail.sent.slice(0, 1500)}`);
   }
   expect(seen, said.join('\n')).toEqual([
-    { currency: 'USD', subject: true, refunded: true, body: true, signs: false },
-    { currency: 'GBP', subject: true, refunded: true, body: true, signs: false },
+    { currency: 'USD', subject: true, refunded: true, body: true, codes: false },
+    { currency: 'GBP', subject: true, refunded: true, body: true, codes: false },
   ]);
 }, 5 * 60_000);
 
@@ -107,8 +107,8 @@ it("regression: the refund dialog says who gets the money back and how, that the
   await page.getByTestId(`refund-${paid.payment.id}`).click({ timeout: 20_000 });
   const terms = ((await page.getByTestId('refund-terms').textContent({ timeout: 10_000 })) ?? '').replace(/\s+/g, ' ');
   expect({
-    who: /The money goes back to .+, on the .+ (they|it was) paid with\./.test(terms),
-    fee: terms.includes('The payment provider keeps its fee on the original payment.'),
-    final: terms.includes("A refund can't be undone."),
+    who: /Goes back to .+ on the .+ (they|it was) paid with/.test(terms),
+    fee: terms.includes('The payment provider keeps its fee'),
+    final: terms.includes("Can't be undone"),
   }, terms).toEqual({ who: true, fee: true, final: true });
 }, 5 * 60_000);

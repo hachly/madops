@@ -1,6 +1,7 @@
 // Copyright (c) 2026 Hachly Limited and contributors
 // SPDX-License-Identifier: MIT
 
+import { writeServerFixture } from '../vitest-plan.mjs';
 import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -14,6 +15,8 @@ const gitEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => 
 
 async function fixture(apiSource: string) {
   const root = mkdtempSync(path.join(tmpdir(), 'verify-readiness-'));
+  writeServerFixture(root);
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ type: 'commonjs' }));
   execFileSync('git', ['init', '-q'], { cwd: root, env: gitEnv });
   const web = createServer((_req, res) => res.end('test app'));
   await new Promise<void>(resolve => web.listen(0, '127.0.0.1', resolve));
@@ -29,7 +32,7 @@ async function fixture(apiSource: string) {
     "process.on('SIGINT', () => { fs.writeFileSync('api.stopped', 'graceful'); process.exit(0); });",
     apiSource,
   ].join('\n'));
-  const child = spawn(process.execPath, [script], { cwd: root, env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+  const child = spawn(process.execPath, [script, '--server', 'rust'], { cwd: root, env: gitEnv, stdio: ['ignore', 'pipe', 'pipe'] });
   let stdout = '';
   let stderr = '';
   child.stdout.on('data', chunk => { stdout += String(chunk); });

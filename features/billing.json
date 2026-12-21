@@ -5,7 +5,7 @@
     {
       "id": "billing.plan.view",
       "title": "See the Plan and this month's estimate",
-      "behaviour": "Owners and Admins see the Account's Plan: its price and the founding price of the founding place it holds there, its Sub-account limit, the card and the period's end. An estimate shows the next invoice so far, each figure explained. The Plans on offer show their limits and trial: 0 USD for one Sub-account, 59 USD (19, 29, 39 for places 1-15, 16-35, 36-70) for up to 4, 299 USD (99, 149, 199 for the same places) for any number; each Plan counts its own places; no fee per User or Sub-account, metered services are Wallet usage. Sub-account staff never see our Plan, prices or invoices.",
+      "behaviour": "Owners and Admins see the Account's Plan: its standard price and the rate for the Account's founding place, its Sub-account limit, the card and the period's end. An estimate explains each charge on the next invoice so far. The Plans on offer show their limits and trial: 0 USD for one Sub-account, 59 USD (19, 29, 39, 49 for places 1-15, 16-50, 51-150, 151-500) for up to 4, 199 USD (99, 129, 149, 179 for the same places) for any number; each Plan counts its own places; no fee per User or Sub-account, metered services are Wallet usage. Sub-account staff never see our Plan, prices or invoices.",
       "tools": ["billing.get", "billing.plans.list", "billing.estimate.get"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "acceptance": [
@@ -13,16 +13,16 @@
           "id": "ac1",
           "kind": "happy",
           "as": "Owner of Harbor",
-          "given": "Harbor is on the 299 USD Plan at its 99 USD founding price with a card on file, and Acme, Birch and Cedar each had a Contact added this period",
+          "given": "Harbor is on the 199 USD Plan at its 99 USD founding price with a card on file, and Acme, Birch and Cedar each had a Contact added this period",
           "when": "they open billing",
-          "then": "they see the 299 USD Plan with the 99 USD founding price Harbor pays, for any number of Sub-accounts, the card's last four digits, the period's end, and an estimate of 99 USD plus tax with each figure explained and nothing charged per Sub-account",
+          "then": "they see the 199 USD Plan with the 99 USD founding price Harbor pays, for any number of Sub-accounts, the card's last four digits, the period's end, and an estimate of 99 USD plus tax with each figure explained and nothing charged per Sub-account",
           "test": "acceptance/billing/view.spec.ts#billing.plan.view.ac1"
         },
         {
           "id": "ac2",
           "kind": "permission",
           "as": "User role in Acme",
-          "given": "Harbor is on the 299 USD Plan",
+          "given": "Harbor is on the 199 USD Plan",
           "when": "they open billing",
           "then": "refused with the permission error; nothing about the Plan is shown",
           "test": "acceptance/billing/view.spec.ts#billing.plan.view.ac2"
@@ -31,7 +31,7 @@
           "id": "ac3",
           "kind": "isolation",
           "as": "Acme Admin",
-          "given": "Harbor is on the 299 USD Plan",
+          "given": "Harbor is on the 199 USD Plan",
           "when": "they ask for billing and the estimate from Acme",
           "then": "both are refused, and nothing tells them Harbor's Plan, price or invoices",
           "test": "acceptance/billing/view.spec.ts#billing.plan.view.ac3"
@@ -52,7 +52,7 @@
           "as": "Connected assistant through MCP, on a Grant from the Owner of Harbor with view in Billing",
           "principal": "connected-assistant",
           "via": "mcp",
-          "given": "Harbor is on the 299 USD Plan",
+          "given": "Harbor is on the 199 USD Plan",
           "when": "it reads billing and the estimate",
           "then": "it gets the same Plan, period and estimate the Owner sees",
           "test": "acceptance/billing/view.spec.ts#billing.plan.view.ac5"
@@ -63,7 +63,7 @@
           "as": "Owner of Juniper",
           "given": "Juniper has not chosen a Plan",
           "when": "they list the Plans on offer",
-          "then": "each Plan shows its monthly price, the founding price Juniper would pay, its Sub-account limit, what a Sub-account may hold and its trial: the 0 USD Plan for 1 Sub-account holding 1,000 Contacts, 5 active workflows, one Site and one Calendar, with no trial; the 59 USD Plan (19 USD at its founding price) for up to 4 with a 14-day trial and the 299 USD Plan (99 USD at its founding price) for any number with a 60-day trial; a Plan not on offer is not listed",
+          "then": "each Plan shows its monthly price, the founding price Juniper would pay, its Sub-account limit, what a Sub-account may hold and its trial: the 0 USD Plan for 1 Sub-account holding 1,000 Contacts, 5 active workflows, one Site and one Calendar, with no trial; the 59 USD Plan (19 USD at its founding price) for up to 4 and the 199 USD Plan (99 USD at its founding price) for any number, both with a 14-day trial; a Plan not on offer is not listed",
           "test": "acceptance/billing/view.spec.ts#billing.plan.view.ac6"
         }
       ]
@@ -71,7 +71,7 @@
     {
       "id": "billing.active.count",
       "title": "Count active Sub-accounts",
-      "behaviour": "A Sub-account is active in a billing period when anything is written in it during that period: by staff, agents, Apps or workflows, a message in or out, a booking, a payment or paid usage. Signing in and reading alone do not count, and neither do its creation, loading a Snapshot, pausing, resuming, deleting or restoring it, or what an Operator does. One paused or in the trash all period is active only by paid usage, such as a number's or campaign's month; one deleted after activity still counts for that period. The list names what first made each one active. Only Plans with extras bill by it.",
+      "behaviour": "A Sub-account is active in a billing period when anything is written in it that period: by staff, agents, Apps or workflows, a message in or out, a booking, a payment or paid usage. Signing in and reading alone do not count, and neither do its creation, loading a Snapshot, pausing, resuming, deleting or restoring it, what an Operator does, or the platform's own work, such as a receipt. One paused or in the trash all period is active only by paid usage; one deleted after activity still counts for that period. The list names what first made each one active. Only Plans with extras bill by it.",
       "tools": ["billing.active.list"],
       "surfaces": ["web", "rest", "cli", "mcp"],
       "dependsOn": ["billing.plan.view"],
@@ -126,7 +126,7 @@
           "id": "ac6",
           "kind": "permission",
           "as": "User role in Acme",
-          "given": "Harbor is on the 299 USD Plan",
+          "given": "Harbor is on the 199 USD Plan",
           "when": "they list active Sub-accounts",
           "then": "refused with the permission error",
           "test": "acceptance/billing/active.spec.ts#billing.active.count.ac6"
@@ -136,7 +136,7 @@
           "kind": "failure",
           "as": "Owner of Harbor",
           "via": "rest",
-          "given": "Harbor is on the 299 USD Plan",
+          "given": "Harbor is on the 199 USD Plan",
           "when": "they ask through REST for the active Sub-accounts of a period a month from now",
           "then": "the error says that period has not begun; nothing is returned",
           "test": "acceptance/billing/active.spec.ts#billing.active.count.ac7"
@@ -165,15 +165,15 @@
           "kind": "happy",
           "as": "Owner of Harbor",
           "given": "Harbor has never had a Plan",
-          "when": "they start the 299 USD Plan with a new card",
-          "then": "Harbor is on a trial ending in 60 days, the card shows by its last four digits, nothing is charged, and the Activity log names the Owner",
+          "when": "they start the 199 USD Plan with a new card",
+          "then": "Harbor is on a trial ending in 14 days, the card shows by its last four digits, nothing is charged, and the Activity log names the Owner",
           "test": "acceptance/billing/trial.spec.ts#billing.trial.ac1"
         },
         {
           "id": "ac2",
           "kind": "edge",
           "as": "Owner of Harbor",
-          "given": "Harbor's trial of the 299 USD Plan is under way, its founding place taken as it started",
+          "given": "Harbor's trial of the 199 USD Plan is under way, its founding place taken as it started",
           "when": "the trial ends",
           "then": "the card is charged the 99 USD founding price plus tax once, a paid invoice with its receipt covers the first month, and the first period begins where the trial ended",
           "test": "acceptance/billing/trial.spec.ts#billing.trial.ac2"
@@ -191,7 +191,7 @@
           "id": "ac4",
           "kind": "permission",
           "as": "Sam, with a Role lacking edit in Billing",
-          "given": "Harbor's trial of the 299 USD Plan is under way",
+          "given": "Harbor's trial of the 199 USD Plan is under way",
           "when": "they start the 59 USD Plan for Harbor",
           "then": "refused with the permission error; nothing starts and nothing is charged",
           "test": "acceptance/billing/trial.spec.ts#billing.trial.ac4"
@@ -229,7 +229,7 @@
           "id": "ac1",
           "kind": "happy",
           "as": "Owner of Harbor",
-          "given": "Harbor is on the 299 USD Plan at its 99 USD founding price; this period 300 Sub-accounts are active, 50 of them with 7 USD of usage each, and 20 more are dormant, paused or in the trash",
+          "given": "Harbor is on the 199 USD Plan at its 99 USD founding price; this period 300 Sub-accounts are active, 50 of them with 7 USD of usage each, and 20 more are dormant, paused or in the trash",
           "when": "the period ends",
           "then": "one invoice charges 99 USD plus tax for the next period, with no line for any Sub-account or its usage; the card is charged the total once, and the estimate just before matched it",
           "test": "acceptance/billing/invoices.spec.ts#billing.invoice.monthly.ac1"
@@ -247,7 +247,7 @@
           "id": "ac3",
           "kind": "edge",
           "as": "Owner of Harbor",
-          "given": "Harbor is on the 299 USD Plan",
+          "given": "Harbor is on the 199 USD Plan",
           "when": "three periods end one after another",
           "then": "there are exactly three new invoices, one per period with no gap or overlap, each charged once",
           "test": "acceptance/billing/invoices.spec.ts#billing.invoice.monthly.ac3"
@@ -295,15 +295,15 @@
           "kind": "happy",
           "as": "Owner of Harbor",
           "given": "Harbor is 10 days into a period of the 59 USD Plan at its 19 USD founding price",
-          "when": "they move to the 299 USD Plan",
-          "then": "Harbor is on the 299 USD Plan at once, the card is charged 80 USD (its 99 USD founding price less 19) times the share of the period left plus tax, a paid invoice shows the proration, and the Activity log names the Owner",
+          "when": "they move to the 199 USD Plan",
+          "then": "Harbor is on the 199 USD Plan at once, the card is charged 80 USD (its 99 USD founding price less 19) times the share of the period left plus tax, a paid invoice shows the proration, and the Activity log names the Owner",
           "test": "acceptance/billing/change.spec.ts#billing.plan.change.ac1"
         },
         {
           "id": "ac2",
           "kind": "edge",
           "as": "Owner of Harbor",
-          "given": "Harbor is 20 days into a period of the 299 USD Plan at its 99 USD founding price",
+          "given": "Harbor is 20 days into a period of the 199 USD Plan at its 99 USD founding price",
           "when": "they move to the 59 USD Plan and the period ends",
           "then": "the move applies at once with nothing refunded to the card; the credit, 80 USD times the share of the period that was left, comes off the next invoice of 19 USD (its founding price) plus tax, which never goes below 0, and what is left of it carries to the invoice after",
           "test": "acceptance/billing/change.spec.ts#billing.plan.change.ac2"
@@ -313,7 +313,7 @@
           "kind": "failure",
           "as": "Owner of Harbor",
           "given": "Harbor is on the 59 USD Plan and its card will be declined",
-          "when": "they move to the 299 USD Plan",
+          "when": "they move to the 199 USD Plan",
           "then": "they see the decline reason, Harbor stays on the 59 USD Plan, and nothing is charged",
           "test": "acceptance/billing/change.spec.ts#billing.plan.change.ac3"
         },
@@ -321,7 +321,7 @@
           "id": "ac4",
           "kind": "failure",
           "as": "Owner of Harbor",
-          "given": "Harbor is on the 299 USD Plan with 5 Sub-accounts open and not paused",
+          "given": "Harbor is on the 199 USD Plan with 5 Sub-accounts open and not paused",
           "when": "they move to the 59 USD Plan, which allows 4, naming none to keep active",
           "then": "refused; the error says to pause or delete 1 Sub-account first, and the Plan is unchanged",
           "test": "acceptance/billing/change.spec.ts#billing.plan.change.ac4"
@@ -340,7 +340,7 @@
           "kind": "permission",
           "as": "Sam, with a Role lacking edit in Billing",
           "given": "Harbor is on the 59 USD Plan",
-          "when": "they move Harbor to the 299 USD Plan",
+          "when": "they move Harbor to the 199 USD Plan",
           "then": "refused with the permission error; the Plan is unchanged and nothing is charged",
           "test": "acceptance/billing/change.spec.ts#billing.plan.change.ac6"
         },
@@ -352,7 +352,7 @@
           "via": "mcp",
           "approval": true,
           "given": "Harbor is on the 59 USD Plan",
-          "when": "it moves Harbor to the 299 USD Plan",
+          "when": "it moves Harbor to the 199 USD Plan",
           "then": "the change waits for a person's approval in the Approvals list, and Harbor stays on the 59 USD Plan with nothing charged until someone approves",
           "test": "acceptance/billing/change.spec.ts#billing.plan.change.ac7"
         },
@@ -379,7 +379,7 @@
           "id": "ac1",
           "kind": "happy",
           "as": "Owner of Harbor",
-          "given": "Harbor is on the 299 USD Plan with a card ending 4242",
+          "given": "Harbor is on the 199 USD Plan with a card ending 4242",
           "when": "they add a card ending 1881",
           "then": "billing shows only the new card's brand and last four digits, the next renewal is charged to it, and the Activity log names the Owner",
           "test": "acceptance/billing/card.spec.ts#billing.payment-method.ac1"
@@ -428,7 +428,7 @@
           "id": "ac1",
           "kind": "happy",
           "as": "Owner of Harbor",
-          "given": "Harbor is on the 299 USD Plan and its card is declined at the renewal and at every retry",
+          "given": "Harbor is on the 199 USD Plan and its card is declined at the renewal and at every retry",
           "when": "the renewal fails, the retries after 1, 3 and 5 days fail, 7 days pass, and then the Owner pays the open invoice with a new card",
           "then": "Harbor is past due with Needs attention and an email from the first failure, suspended on day 7 with every attempt on the invoice, and active again the moment the payment succeeds, with its Contacts and Wallet balance exactly as before",
           "test": "acceptance/billing/dunning.spec.ts#billing.dunning.ac1"
@@ -566,7 +566,7 @@
           "id": "ac1",
           "kind": "happy",
           "as": "Owner of Harbor",
-          "given": "Harbor is 5 days into a period of the 299 USD Plan",
+          "given": "Harbor is 5 days into a period of the 199 USD Plan",
           "when": "they cancel the Plan",
           "then": "it shows as ending at the period's end, nothing is refunded, Acme's staff keep working, and the Activity log names the Owner",
           "test": "acceptance/billing/cancel.spec.ts#billing.cancel.ac1"
@@ -585,15 +585,15 @@
           "kind": "edge",
           "as": "Owner of Harbor",
           "given": "Harbor cancelled its Plan, and 101 Sub-accounts were active in its last period",
-          "when": "the period ends, and later the Owner starts the 299 USD Plan again",
-          "then": "no last invoice is issued and nothing is charged for the Plan, Harbor's staff then reach only billing with every Contact kept, and the new start is charged the full 299 USD plus tax at once, the founding place given up when the Plan ended",
+          "when": "the period ends, and later the Owner starts the 199 USD Plan again",
+          "then": "no last invoice is issued and nothing is charged for the Plan, Harbor's staff then reach only billing with every Contact kept, and the new start is charged the full 199 USD plus tax at once, the founding place given up when the Plan ended",
           "test": "acceptance/billing/cancel.spec.ts#billing.cancel.ac3"
         },
         {
           "id": "ac4",
           "kind": "permission",
           "as": "Admin of Harbor",
-          "given": "Harbor is on the 299 USD Plan",
+          "given": "Harbor is on the 199 USD Plan",
           "when": "they cancel the Plan",
           "then": "refused; only an Owner can cancel, and nothing changes",
           "test": "acceptance/billing/cancel.spec.ts#billing.cancel.ac4"
@@ -642,7 +642,7 @@
           "principal": "connected-assistant",
           "via": "mcp",
           "approval": true,
-          "given": "Harbor is on the 299 USD Plan",
+          "given": "Harbor is on the 199 USD Plan",
           "when": "it cancels the Plan",
           "then": "the cancel waits for a person's approval in the Approvals list, and the Plan keeps renewing until someone approves",
           "test": "acceptance/billing/cancel.spec.ts#billing.cancel.ac9"
@@ -679,7 +679,7 @@
           "kind": "failure",
           "as": "Owner of Harbor",
           "given": "Harbor is on an install with no billing set up",
-          "when": "they start the 299 USD Plan",
+          "when": "they start the 199 USD Plan",
           "then": "refused; the error says billing is off on this install",
           "test": "acceptance/billing/self-hosted.spec.ts#billing.self-hosted.ac3"
         },
@@ -691,6 +691,49 @@
           "when": "they open billing",
           "then": "refused with the permission error",
           "test": "acceptance/billing/self-hosted.spec.ts#billing.self-hosted.ac4"
+        }
+      ]
+    },
+    {
+      "id": "billing.cloud-partners",
+      "title": "Review Cloud partners",
+      "behaviour": "Staff Operators see each partner Account's sign-ups and clicks over a period, with commissions by currency and separate held and paid totals.",
+      "tools": [
+        "cloud.partners.list"
+      ],
+      "surfaces": [
+        "rest",
+        "cli"
+      ],
+      "acceptance": [
+        {
+          "id": "ac1",
+          "kind": "happy",
+          "as": "Operator in our staff realm",
+          "principal": "operator",
+          "given": "Harbor has a referral with clicks and commissions",
+          "when": "they list partners for the period",
+          "then": "each click and sign-up counts once and held commissions, reversals and currencies stay distinct",
+          "test": "acceptance/billing/cloud.spec.ts#billing.cloud-partners.ac1"
+        },
+        {
+          "id": "ac2",
+          "kind": "permission",
+          "as": "Owner of Harbor",
+          "given": "Harbor has an Owner",
+          "when": "they list partners",
+          "then": "the read is refused",
+          "test": "acceptance/billing/cloud.spec.ts#billing.cloud-partners.ac2"
+        },
+        {
+          "id": "ac3",
+          "kind": "failure",
+          "as": "Operator in our staff realm",
+          "principal": "operator",
+          "given": "a period ending before its start",
+          "when": "they list partners for that period",
+          "then": "the dates are refused",
+          "test": "acceptance/billing/cloud.spec.ts#billing.cloud-partners.ac3"
         }
       ]
     }

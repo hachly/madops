@@ -83,16 +83,16 @@ export function TemplatesPage() {
   return (
     <div className="flex min-h-0 flex-1 flex-col" data-testid="agency-templates">
       {probe}
-      <PageHeader title={t('templates.page.title')} description={t('templates.page.description')} />
+      <PageHeader title={t('templates.page.title')} />
       <div className="flex min-h-0 flex-1 flex-col gap-4 px-4 pt-4 pb-8 md:px-6">
         <div className="flex flex-wrap items-center gap-2" data-testid="agency-templates-toolbar">
           {typePicker}
           {needsClient && list.length > 0 ? picker : null}
         </div>
         {needsClient && boot.data && list.length === 0 ? (
-          <EmptyState icon={Building2} title={t('templates.page.noSubAccounts')} description={t('templates.page.noSubAccountsLine')} data-testid="agency-templates-no-clients" />
+          <EmptyState icon={Building2} title={t('templates.page.noSubAccounts')} data-testid="agency-templates-no-clients" />
         ) : needsClient && !clientId ? (
-          <EmptyState icon={kind.icon} title={t('templates.page.needsSubAccount', { type: t(typeNoun(type)) })} description={t('templates.page.needsSubAccountLine')} data-testid="agency-templates-pick" />
+          <EmptyState icon={kind.icon} title={t('templates.page.needsSubAccount', { type: t(typeNoun(type)) })} data-testid="agency-templates-pick" />
         ) : (
           <TemplateBrowser type={type} subAccountId={needsClient ? clientId : undefined} onChoose={choose} chooseLabel={t('templates.choose')} testPrefix="agency-template" />
         )}

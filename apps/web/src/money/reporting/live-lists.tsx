@@ -5,14 +5,16 @@
 import { Badge, Card, cn, EmptyState, Icon, Skeleton } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { ArrowUpRight, CalendarDays, CircleCheck, MessagesSquare } from 'lucide-react';
-import type { ComponentProps, ReactNode } from 'react';
+import { useEffect, type ComponentProps, type ReactNode } from 'react';
 import { AppLink, Loaded } from '../../account/parts.tsx';
-import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
-import type { ToolName, ToolOutput } from '../../api/tools.generated.ts';
+import { ReadCache, useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
+import { useAllowed } from '../../api/boot.ts';
+import type { ToolInput, ToolName, ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { contactKind } from '../../records/kinds.ts';
 import { RecordAvatar } from '../../shared/contact-avatar.tsx';
 import { useContactPage, type ListedContact } from '../../shared/contact-page.ts';
+import type { WidgetInput } from './library.ts';
 import type { Widget, WidgetType } from './types.ts';
 
 export type LiveType = 'upcoming-bookings' | 'unread-conversations' | 'my-tasks';
@@ -26,6 +28,49 @@ export const LIVE_READS: Readonly<Record<LiveType, ToolName>> = {
 export const LIVE_READ_LIST: readonly ToolName[] = Object.values(LIVE_READS);
 
 export const isLive = (type: WidgetType): type is LiveType => type in LIVE_READS;
+
+const listLimit = (height: number) => Math.min(25, Math.max(3, height - 1));
+const bookingInput = (limit: number): ToolInput<'calendars.bookings.list'> => ({ filter: 'upcoming', limit });
+const unreadInput = (limit: number): ToolInput<'conversations.list'> => ({ filter: { unread: true }, limit });
+const taskInput = (userId: string, limit: number): ToolInput<'tasks.list'> => ({
+  assigneeId: userId,
+  filter: { field: 'done', op: 'is', value: false },
+  sort: [{ field: 'dueAt', direction: 'asc' }],
+  limit,
+});
+
+const TILE_READS = [...LIVE_READ_LIST, 'calendars.list', 'contacts.list'];
+
+export function usePrepareLists(widgets: readonly WidgetInput[] | null) {
+  const api = useApi();
+  const { allowed } = useAllowed(TILE_READS);
+  useEffect(() => {
+    if (!widgets || !allowed || !api.subAccountId) return;
+    let active = true;
+    const read = <N extends ToolName>(name: N, input: ToolInput<N>, next?: (page: ToolOutput<N>) => void) => {
+      if (!allowed.has(name)) return;
+      api.cache.prepare(ReadCache.key(name, input), async () => {
+        const data = await api.call(name, input);
+        if (active) next?.(data);
+        return data;
+      });
+    };
+    const contacts = (ids: string[]) => {
+      if (ids.length) read('contacts.list', { ids: [...new Set(ids)].sort(), count: false });
+    };
+    for (const widget of widgets) {
+      if (!isLive(widget.type) || !allowed.has(LIVE_READS[widget.type])) continue;
+      const limit = listLimit(widget.layout?.h ?? 4);
+      if (widget.type === 'upcoming-bookings') {
+        read('calendars.list', {});
+        read('calendars.bookings.list', bookingInput(limit), (data) => contacts(data.bookings.map((b) => b.contactId)));
+      } else if (widget.type === 'unread-conversations') {
+        read('conversations.list', unreadInput(limit), (data) => contacts(data.conversations.filter((c) => c.unreadCount > 0).map((c) => c.contactId)));
+      } else read('tasks.list', taskInput(api.session.userId, limit));
+    }
+    return () => { active = false; };
+  }, [api, allowed, widgets]);
+}
 
 function Tile({ title, count, to, linkLabel, children, testId, className, menu }: { title: string; count?: ReactNode; to: string; linkLabel: string; children: ReactNode; testId: string; className?: string | undefined; menu: boolean }) {
   return (
@@ -97,7 +142,7 @@ interface ListProps {
 
 export function Bookings({ subAccountId, title, limit, className, menu = false }: ListProps) {
   const { t, format } = useApp();
-  const list = useToolQuery('calendars.bookings.list', { filter: 'upcoming', limit });
+  const list = useToolQuery('calendars.bookings.list', bookingInput(limit));
   const calendars = useToolQuery('calendars.list', {});
   const contacts = useContactPage((list.data?.bookings ?? []).map(b => b.contactId));
   const calendarName = (b: Booking) => calendars.data?.calendars.find((c) => c.id === b.calendarId)?.name ?? '';
@@ -151,7 +196,7 @@ export function Bookings({ subAccountId, title, limit, className, menu = false }
 
 export function Unread({ subAccountId, title, limit, className, menu = false }: ListProps) {
   const { t, format } = useApp();
-  const list = useToolQuery('conversations.list', { filter: { unread: true }, limit });
+  const list = useToolQuery('conversations.list', unreadInput(limit));
   const total = list.data?.unreadTotal ?? 0;
   const unread = (list.data?.conversations ?? []).filter(c => c.unreadCount > 0);
   const contacts = useContactPage(unread.map(c => c.contactId));
@@ -196,12 +241,7 @@ export function Unread({ subAccountId, title, limit, className, menu = false }: 
 
 export function MyTasks({ subAccountId, userId, title, limit, className, menu = false }: ListProps & { userId: string }) {
   const { t, format } = useApp();
-  const tasks = useToolQuery('tasks.list', {
-    assigneeId: userId,
-    filter: { field: 'done', op: 'is', value: false },
-    sort: [{ field: 'dueAt', direction: 'asc' }],
-    limit,
-  });
+  const tasks = useToolQuery('tasks.list', taskInput(userId, limit));
   const dueText = (at: Date, overdue: boolean): string => {
     const { day, date } = dayOf(at, format);
     if (overdue) return t('home.overdueSince', { date: day === 'today' ? format.time(at) : date });
@@ -220,7 +260,7 @@ export function MyTasks({ subAccountId, userId, title, limit, className, menu = 
                   key={task.id}
                   href={`/s/${subAccountId}/tasks/${task.id}`}
                   primary={task.title}
-                  secondary={task.dueAt ? <span className={task.overdue ? 'text-danger' : undefined}>{dueText(new Date(task.dueAt), task.overdue === true)}</span> : t('home.noDueDate')}
+                  {...(task.dueAt ? { secondary: <span className={task.overdue ? 'text-danger' : undefined}>{dueText(new Date(task.dueAt), task.overdue === true)}</span> } : {})}
                 />
               ))}
             </ul>
@@ -235,7 +275,7 @@ export function LiveWidget({ widget, type, className }: { widget: Widget; type: 
   const { subAccountId } = useParams({ strict: false });
   const api = useOptionalApi();
   if (!subAccountId || !api) return null;
-  const props = { subAccountId, title: widget.title, limit: Math.min(25, Math.max(3, widget.layout.h - 1)), className, menu: true };
+  const props = { subAccountId, title: widget.title, limit: listLimit(widget.layout.h), className, menu: true };
   if (type === 'upcoming-bookings') return <Bookings {...props} />;
   if (type === 'unread-conversations') return <Unread {...props} />;
   return <MyTasks {...props} userId={api.session.userId} />;

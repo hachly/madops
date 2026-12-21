@@ -44,10 +44,3 @@ describe('duplicates', () => {
     await run('one search result added twice at once makes one prospect');
   }, 300_000);
 });
-
-describe('parked acceptance steps', () => {
-  it('regression: prospects cannot be enrolled in bulk: records.bulk.start refuses the prospect kind (marketing.prospect.find.ac6)', async (ctx) => {
-    needs(ctx, 'prospects.create', 'records.bulk.start', 'workflows.create', 'workflows.publish');
-    await run('an assistant enrolling 50 prospects in an email workflow asks first');
-  }, 300_000);
-});

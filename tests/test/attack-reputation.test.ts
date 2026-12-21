@@ -281,30 +281,3 @@ describe('review widgets', () => {
     expect(shown.ok, "Acme's widget token is Acme's, whichever host's visitor asks").toBe(true);
   });
 });
-
-describe('parked acceptance steps', () => {
-  it('regression: a bulk run of review requests finishes instead of waiting when the Wallet runs out (reputation.review-request.bulk.ac3)', async (ctx) => {
-    needs(ctx, 'records.bulk.start', 'review-requests.send');
-    await attackCheck('reputation.ts', 'a bulk run of review requests waits when the Wallet runs out', { h, expect: acceptanceExpect });
-  }, 240_000);
-
-  it('regression: a review added by hand never shows in a review widget (reputation.review.add.ac4)', async (ctx) => {
-    needs(ctx, 'reviews.create', 'review-widgets.create', 'review-widgets.update', 'review-widgets.show');
-    await attackCheck('reputation.ts', 'a review added by hand shows in a widget', { h, expect: acceptanceExpect });
-  }, 120_000);
-
-  it('regression: a review request goes out when no review site is connected (workflows.action.review-request.ac3)', async (ctx) => {
-    needs(ctx, 'review-requests.send', 'workflows.enrol');
-    await attackCheck('reputation.ts', 'a review request step with no review site connected is skipped', { h, expect: acceptanceExpect });
-  }, 120_000);
-
-  it('regression: a review request step logs done for a Contact the request skipped (workflows.action.review-request.ac4)', async (ctx) => {
-    needs(ctx, 'review-requests.send', 'workflows.enrol');
-    await attackCheck('reputation.ts', 'a review request step skips a Contact asked lately', { h, expect: acceptanceExpect });
-  }, 120_000);
-
-  it("regression: a Role without view in Reputation reads Reputation's figures through metrics.query (reputation.overview.ac2)", async (ctx) => {
-    needs(ctx, 'metrics.query', 'review-sources.connect');
-    await attackCheck('reputation.ts', "Reputation's figures need view in Reputation", { h, expect: acceptanceExpect });
-  }, 120_000);
-});

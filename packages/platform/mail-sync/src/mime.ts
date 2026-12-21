@@ -3,9 +3,8 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { convert } from 'html-to-text';
-import MailComposer from 'nodemailer/lib/mail-composer';
 import { sentByMachine, type SenderAuthentication } from '@mados/shared';
-import PostalMime, { addressParser, type Address } from 'postal-mime';
+import PostalMime, { type Address } from 'postal-mime';
 
 export function addressesOf(list: readonly Address[] | Address | undefined): string[] {
   const all = list === undefined ? [] : Array.isArray(list) ? list : [list];
@@ -15,10 +14,6 @@ export function addressesOf(list: readonly Address[] | Address | undefined): str
     else if (a.address) out.push(a.address);
   }
   return out.map((x) => x.trim().toLowerCase()).filter((x) => x.includes('@'));
-}
-
-export function addressIn(value: string): string | null {
-  return addressesOf(addressParser(value, { flatten: true }))[0] ?? null;
 }
 
 export function bracketed(id: string | null | undefined): string | null {
@@ -136,6 +131,7 @@ export interface OutgoingMail {
 }
 
 export async function buildMail(mail: OutgoingMail, thread: { messageId: string; inReplyTo: string | null; references: readonly string[]; date: Date; keepBcc?: boolean }): Promise<Buffer> {
+  const { default: MailComposer } = await import('nodemailer/lib/mail-composer');
   const composer = new MailComposer({
     from: mail.fromName ? { name: mail.fromName, address: mail.from } : mail.from,
     to: mail.to,

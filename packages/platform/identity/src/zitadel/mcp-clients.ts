@@ -8,7 +8,6 @@ import { MCP_CALLBACK_PATH, type Instances } from './instances.ts';
 import type { OutsideRead } from './passwords.ts';
 
 export const MCP_REGISTER_PATH = '/oauth/mcp/register';
-export const MCP_PATHS: readonly string[] = [MCP_REGISTER_PATH, MCP_CALLBACK_PATH];
 export { MCP_CALLBACK_PATH };
 
 const REGISTERED_PREFIX = 'mcp_';
@@ -311,16 +310,5 @@ export function mcpClients(options: { pool: Pool; instances: Pick<Instances, 'mc
         return null;
       }
     },
-  };
-}
-
-export function mcpServerMetadata(host: string, upstream: Record<string, unknown> = {}): Record<string, unknown> {
-  const methods = Array.isArray(upstream['token_endpoint_auth_methods_supported']) ? upstream['token_endpoint_auth_methods_supported'].filter((method): method is string => typeof method === 'string') : [];
-  return {
-    registration_endpoint: `https://${host}${MCP_REGISTER_PATH}`,
-    client_id_metadata_document_supported: true,
-    code_challenge_methods_supported: ['S256'],
-    token_endpoint_auth_methods_supported: ['none', ...methods.filter((method) => method !== 'none' && method !== 'private_key_jwt')],
-    authorization_response_iss_parameter_supported: true,
   };
 }

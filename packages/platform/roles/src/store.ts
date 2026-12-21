@@ -314,14 +314,6 @@ interface AccessRow {
   sub_deleted: boolean | null;
 }
 
-export async function permissionVersionOf(tx: TenantTransaction, userId: string): Promise<number | null> {
-  const { rows } = await tx.execute<{ permission_version: string }>(
-    sql`SELECT permission_version FROM users WHERE id = ${userId}::uuid AND deactivated_at IS NULL`,
-  );
-  const row = rows[0];
-  return row ? Number(row.permission_version) : null;
-}
-
 export function actingUserId(ctx: TenantContext): string | null {
   return actingUserOf(ctx.principal);
 }

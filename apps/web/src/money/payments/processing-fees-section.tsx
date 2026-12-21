@@ -53,7 +53,7 @@ export function ProcessingFeesSection() {
   };
   return (
     <SettingsSection width="form" data-testid="payment-processing-fees">
-      <SectionHeader title={t('settings.section.payment-processing-fees')} description={t('settings.section.payment-processing-fees.description')} />
+      <SectionHeader title={t('settings.section.payment-processing-fees')} />
       <ReadOnlyNotice />
       {note !== '' && (warnings.length > 0 || note !== away) ? (
         <Notice
@@ -68,7 +68,7 @@ export function ProcessingFeesSection() {
           data-testid="processing-fees-note"
         />
       ) : null}
-      <ReadState query={read} empty={(d) => d.fees.length === 0} icon={HandCoins} emptyTitle={t('money.fees.none')} emptyDescription={t('money.fees.noneDescription')} testId="processing-fees">
+      <ReadState query={read} empty={(d) => d.fees.length === 0} icon={HandCoins} emptyTitle={t('money.fees.none')} testId="processing-fees">
         {(d) =>
           placeCurrency === null ? (
             <CurrencyWait error={place.error} retry={place.retry} />
@@ -176,7 +176,7 @@ function FeeForm({ saved, placeCurrency, onWarnings }: { saved: Fee; placeCurren
           <SettingsField label={t('money.fees.flat')} htmlFor={`fee-${id}-flat`} hint={t('money.fees.flatHint', { currency })} half error={error?.fieldMessage('flat') ?? (flatBad ? t('money.fees.badFlat', { currency }) : null)}>
             <MoneyInput id={`fee-${id}-flat`} value={flat} onChange={setFlat} currency={currency} disabled={readOnly} />
           </SettingsField>
-          <SettingsField label={t('money.fees.methods')} hint={t('money.fees.methodsHint')} error={error?.fieldMessage('methods') ?? (methods.length === 0 ? t('money.fees.needMethod') : null)}>
+          <SettingsField label={t('money.fees.methods')} error={error?.fieldMessage('methods') ?? (methods.length === 0 ? t('money.fees.needMethod') : null)}>
             <div className="flex flex-wrap gap-x-5 gap-y-2" data-testid={`processing-fee-methods-${id}`}>
               {offered.map((m) => (
                 <div key={m} className="flex items-center gap-2">

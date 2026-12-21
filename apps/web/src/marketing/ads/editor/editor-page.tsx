@@ -454,7 +454,7 @@ function Editor({ subAccountId, campaign, sets, ads, account, rules }: EditorPro
         </DialogContent>
       </Dialog>
       <Dialog open={blocker.status === 'blocked'} onOpenChange={(o) => (o ? null : blocker.reset?.())}>
-        <DialogContent title={t('ads.editor.leaveTitle')} description={t('ads.editor.leaveHint')} closeLabel={t('shell.close')} data-testid="ads-editor-leave">
+        <DialogContent title={t('ads.editor.leaveTitle')} closeLabel={t('shell.close')} data-testid="ads-editor-leave">
           <div className="flex flex-wrap justify-end gap-2">
             <Button size="lg" variant="ghost" onClick={() => blocker.reset?.()} data-testid="ads-editor-leave-stay">
               {t('ads.editor.stay')}

@@ -4,6 +4,7 @@
 
 import { Button, Icon } from '@mados/ui';
 import { Circle, CircleCheck } from 'lucide-react';
+import { useAllowed } from '../api/boot.ts';
 import { useApi, type Api } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { ToolCallError } from '../api/tools.ts';
@@ -45,6 +46,10 @@ export function useTaskDone(after: (result: Task | null) => void = () => undefin
   const { t } = useApp();
   const api = useApi();
   const change = useChange();
+  const { allowed } = useAllowed(['tasks.create', 'tasks.complete', 'tasks.reopen', 'tasks.update']);
+  const canEdit = allowed?.has('tasks.update') === true;
+  const canToggle = (task: Task) =>
+    allowed?.has(task.done ? 'tasks.reopen' : 'tasks.complete') === true && (canEdit || task.assigneeIds?.includes(api.session.userId) === true);
 
   const refresh = (result: Task | null) => {
     api.cache.invalidate(...TASK_READS);
@@ -59,7 +64,7 @@ export function useTaskDone(after: (result: Task | null) => void = () => undefin
 
   const toggle = (task: Task) => (task.done ? reopen(task) : complete(task));
 
-  return { complete, reopen, toggle };
+  return { complete, reopen, toggle, canToggle, canAdd: allowed?.has('tasks.create'), canEdit };
 }
 
 export function TaskToggle({ task, onToggle }: { task: Task; onToggle: (task: Task) => void }) {

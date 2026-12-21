@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, EmptyState } from '@mados/ui';
+import { EmptyState } from '@mados/ui';
 import { Building2, Database, Handshake, Store, type LucideIcon } from 'lucide-react';
 import { createContext, useContext, useMemo, type ReactNode } from 'react';
 import { useBoot } from '../api/boot.ts';
@@ -38,19 +38,10 @@ export function useParkedPage(): (key: string) => boolean {
   return (key) => parked !== undefined && Object.entries(PARKABLE).some(([module, { pages }]) => parked.has(module) && pages.includes(key));
 }
 
-export function ParkedTag({ className }: { className?: string }) {
-  const { t } = useApp();
-  return (
-    <Badge className={className} data-testid="parked-tag">
-      {t('shell.parked.tag')}
-    </Badge>
-  );
-}
-
 function ParkedPage({ module }: { module: ParkableModule }) {
   const { t } = useApp();
   const { label, icon } = PARKABLE[module];
-  return <EmptyState size="page" icon={icon} title={t(label)} description={t('shell.parked.soon')} action={<p className="text-body text-text-muted">{t('shell.parked.ask')}</p>} data-testid={`parked-page-${module}`} />;
+  return <EmptyState size="page" icon={icon} title={t(label)} action={<p className="text-body text-text-muted">{t('shell.parked.ask')}</p>} data-testid={`parked-page-${module}`} />;
 }
 
 export function Unparked({ module, children }: { module: ParkableModule | null; children: ReactNode }) {

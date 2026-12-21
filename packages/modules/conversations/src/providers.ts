@@ -43,11 +43,6 @@ export interface ChannelProvider {
   forSubAccount?(subAccountId: string): ChannelProvider;
 }
 
-export function channelProviderFor(providers: ChannelProviders, channel: string, subAccountId: string): ChannelProvider | undefined {
-  const provider = providers[channel];
-  return provider?.forSubAccount?.(subAccountId) ?? provider;
-}
-
 export interface ChannelProfile {
   firstName: string | null;
   lastName: string | null;
@@ -215,55 +210,3 @@ export interface TemplateForReview {
   buttons: readonly { kind: 'reply' | 'url' | 'phone' | 'opt-out'; text: string; value?: string | undefined }[];
   cards: readonly unknown[];
 }
-
-export type ChannelProviders = Readonly<Partial<Record<string, ChannelProvider>>>;
-
-export const WEBHOOK_PROVIDER: Readonly<Record<string, string>> = {
-  sms: 'twilio',
-  mms: 'twilio',
-  whatsapp: 'meta',
-  facebook: 'meta',
-  instagram: 'meta',
-  telegram: 'telegram',
-  tiktok: 'tiktok',
-};
-
-export const CHANNELS_OF: Readonly<Record<string, readonly string[]>> = {
-  twilio: ['sms'],
-  telnyx: ['sms'],
-  meta: ['whatsapp', 'facebook', 'instagram'],
-  telegram: ['telegram'],
-  tiktok: ['tiktok'],
-};
-
-export interface NumberWebhooks {
-  secret(number: string): string | null;
-  urls(path: string): Promise<readonly string[]>;
-}
-
-export const MEDIA_LIMITS: Readonly<Record<string, { bytes: number; types: readonly string[] | null; label: string }>> = {
-  sms: { bytes: 5 * 1024 * 1024, types: ['image/', 'video/', 'audio/', 'application/pdf', 'text/vcard', 'text/x-vcard'], label: 'MMS' },
-  mms: { bytes: 5 * 1024 * 1024, types: ['image/', 'video/', 'audio/', 'application/pdf', 'text/vcard', 'text/x-vcard'], label: 'MMS' },
-  email: { bytes: 25 * 1024 * 1024, types: null, label: 'email' },
-  whatsapp: { bytes: 16 * 1024 * 1024, types: ['image/', 'video/', 'audio/', 'application/'], label: 'WhatsApp' },
-  facebook: { bytes: 25 * 1024 * 1024, types: ['image/', 'video/', 'audio/', 'application/'], label: 'Messenger' },
-  instagram: { bytes: 8 * 1024 * 1024, types: ['image/', 'video/'], label: 'Instagram' },
-  telegram: { bytes: 50 * 1024 * 1024, types: null, label: 'Telegram' },
-  tiktok: { bytes: 10 * 1024 * 1024, types: ['image/'], label: 'TikTok' },
-  'live-chat': { bytes: 10 * 1024 * 1024, types: null, label: 'live chat' },
-};
-
-export function mediaProblem(channel: string, contentType: string, sizeBytes: number): string | null {
-  const limit = MEDIA_LIMITS[channel];
-  if (!limit) return null;
-  const mb = (bytes: number) => `${Math.round((bytes / 1024 / 1024) * 10) / 10} MB`;
-  if (sizeBytes > limit.bytes) return `The file is ${mb(sizeBytes)}, over the ${mb(limit.bytes)} limit for ${limit.label}.`;
-  if (limit.types && !limit.types.some((type) => contentType.toLowerCase().startsWith(type))) return `${limit.label} does not take ${contentType} files.`;
-  return null;
-}
-
-const EICAR = 'X5O!P%@AP[4\\PZX54(P^)7CC)7}$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!$H+H*';
-
-export type Scan = (content: Buffer, fileName: string) => Promise<'clean' | 'infected'>;
-
-export const signatureScan: Scan = (content) => Promise.resolve(content.toString('latin1').includes(EICAR) ? 'infected' : 'clean');

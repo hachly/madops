@@ -364,7 +364,7 @@ export default {
       expect.equal([end.status, end.error], ['done', null], 'the draft is delivered without its pictures');
       expect.equal(end.notes.filter((n) => /[Pp]icture/.test(n)), ['2 of 2 pictures could not be made: the picture service was busy. Add one in the editor or retry.'], 'its note says how many pictures were not made, in plain words');
       expect.equal(leaked(shownBy(end)), [], `nothing the delivered draft shows holds the provider's words: ${shownBy(end)}`);
-      const told = await notifiedOf(h, expect, ['Colin Plumbing', 'ready'], 'the draft being done');
+      const told = await notifiedOf(h, expect, ['Colin Plumbing', 'needs your input'], 'the draft being done with pictures to add');
       expect.equal(leaked(`${told.title} ${told.body}`), [], `nor does Sam's Notification: ${told.title}: ${told.body}`);
 
       const PLAIN = "Pictures couldn't be made just now (2 of 4); add one in the editor or retry.";

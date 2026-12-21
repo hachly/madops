@@ -55,10 +55,6 @@ it('a teammate invited from the agency can use the emailed link to sign in to th
     await phone.locator('#invite-password').fill(password);
     await phone.locator('#invite-again').fill(password);
     await phone.locator('form button[type=submit]').click();
-    await phone.getByTestId('invitation-sign-in').click();
-    await phone.locator('input[type=email]').fill(email);
-    await phone.locator('input[type=password]').fill(password);
-    await phone.getByTestId('sign-in-submit').click();
     await phone.waitForURL(url => url.hostname === invitation.hostname && url.pathname.startsWith('/s/' + client.id + '/'));
     const contacts = phone.waitForResponse(response =>
       new URL(response.url()).pathname === '/api/contacts/list' && response.request().method() === 'GET');

@@ -4,7 +4,7 @@
 
 import { Avatar, Icon, Notice, Skeleton, cn } from '@mados/ui';
 import { useLocation, useParams } from '@tanstack/react-router';
-import { ArrowLeft, Check, CircleCheck, Copy, Square, Upload, Video } from 'lucide-react';
+import { ArrowLeft, CircleCheck, Copy, Square, Upload, Video } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type CSSProperties, type ComponentProps, type ReactNode } from 'react';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { ToolCallError } from '../../api/tools.ts';
@@ -234,7 +234,6 @@ export function CollectorPage({ content, businessName, preview, onSend, classNam
   const recorder = useRecorder(content.maxSeconds);
   const file = useRef<HTMLInputElement | null>(null);
   const questions = content.questions.items.length > 0 ? content.questions.items : [''];
-  const total = questions.length + 1;
   const go = (next: CollectorStep) => {
     if (!live) return;
     setError(null);
@@ -312,7 +311,6 @@ export function CollectorPage({ content, businessName, preview, onSend, classNam
             <VcButton onClick={() => go('questions')} className="w-full" data-testid="collector-start">
               {t('reputation.collector.page.start')}
             </VcButton>
-            <p className="text-center text-small text-(--vc-muted)">{t('reputation.collector.page.limit', { minutes: content.maxSeconds / 60 })}</p>
           </div>
         </div>
       ) : null}
@@ -330,10 +328,11 @@ export function CollectorPage({ content, businessName, preview, onSend, classNam
                 </span>
               </div>
               {recorder.state === 'starting' ? <p className="text-small text-(--vc-muted)">{t('reputation.collector.page.starting')}</p> : null}
-              <Marked>
-                <span className="text-small text-(--vc-muted)">{t('reputation.collector.page.question', { n: asking + 1, total: questions.length })}</span>
-                <p className="whitespace-pre-line text-title-sm text-(--vc-text)">{questions[asking]}</p>
-              </Marked>
+              {questions[asking] ? (
+                <Marked>
+                  <p className="whitespace-pre-line text-title-sm text-(--vc-text)">{questions[asking]}</p>
+                </Marked>
+              ) : null}
               <div className="mt-auto flex gap-2">
                 {asking < questions.length - 1 ? (
                   <VcButton tone="outline" className="flex-1" onClick={() => setQuestion(asking + 1)} data-testid="collector-next-question">
@@ -373,32 +372,20 @@ export function CollectorPage({ content, businessName, preview, onSend, classNam
             </>
           ) : (
             <>
-              <Marked>
-                <span className="text-small text-(--vc-muted)">{t('reputation.collector.page.step', { step: 1, total })}</span>
-                <p className="whitespace-pre-line text-title-sm text-(--vc-text)">{questions[0]}</p>
-                {questions.length > 1 ? (
-                  <ol className="flex list-inside list-decimal flex-col gap-0.5 pt-1 text-body text-(--vc-muted)">
-                    {questions.slice(1).map((q, i) => (
-                      <li key={i} value={i + 2} className="whitespace-pre-line">
-                        {q}
-                      </li>
-                    ))}
-                  </ol>
-                ) : null}
-              </Marked>
-              <div className="flex flex-col gap-2">
-                <span className="text-small-medium text-(--vc-muted)">{t('reputation.collector.page.tips')}</span>
-                <ul className="flex flex-col gap-2">
-                  {([t('reputation.collector.page.tip1'), t('reputation.collector.page.tip2'), t('reputation.collector.page.tip3')] as const).map((tip) => (
-                    <li key={tip} className="flex items-start gap-2 text-body text-(--vc-muted)">
-                      <span className="mt-0.5 inline-flex size-4 shrink-0 items-center justify-center rounded-full bg-(--vc-accent) text-(--vc-button-text)">
-                        <Icon icon={Check} size="xs" />
-                      </span>
-                      {tip}
-                    </li>
-                  ))}
-                </ul>
-              </div>
+              {questions[0] ? (
+                <Marked>
+                  <p className="whitespace-pre-line text-title-sm text-(--vc-text)">{questions[0]}</p>
+                  {questions.length > 1 ? (
+                    <ol className="flex list-inside list-decimal flex-col gap-0.5 pt-1 text-body text-(--vc-muted)">
+                      {questions.slice(1).map((q, i) => (
+                        <li key={i} value={i + 2} className="whitespace-pre-line">
+                          {q}
+                        </li>
+                      ))}
+                    </ol>
+                  ) : null}
+                </Marked>
+              ) : null}
               {recorder.problem ? <Notice tone="warning" title={recorder.problem === 'camera' ? t('reputation.collector.page.noCamera') : t('reputation.collector.page.noRecorder')} /> : null}
               <div className="mt-auto flex gap-2">
                 {recordAllowed ? (
@@ -446,11 +433,12 @@ export function CollectorPage({ content, businessName, preview, onSend, classNam
           data-testid="collector-attribution"
         >
           <BackLink onClick={() => go('questions')} />
-          <Marked>
-            <span className="text-small text-(--vc-muted)">{t('reputation.collector.page.step', { step: total, total })}</span>
-            {content.attribution.headline ? <h2 className="text-title-sm text-(--vc-text)">{content.attribution.headline}</h2> : null}
-            {content.attribution.message ? <p className="text-body whitespace-pre-wrap text-(--vc-muted)">{content.attribution.message}</p> : null}
-          </Marked>
+          {content.attribution.headline || content.attribution.message ? (
+            <Marked>
+              {content.attribution.headline ? <h2 className="text-title-sm text-(--vc-text)">{content.attribution.headline}</h2> : null}
+              {content.attribution.message ? <p className="text-body whitespace-pre-wrap text-(--vc-muted)">{content.attribution.message}</p> : null}
+            </Marked>
+          ) : null}
           <div
             style={{ '--surface': 'var(--vc-bg)', '--text': 'var(--vc-text)', '--text-muted': 'var(--vc-muted)', '--text-accent': 'var(--vc-accent)', '--accent': 'var(--vc-accent)', '--accent-text': 'var(--vc-button-text)' } as CSSProperties}
             data-testid="collector-details"

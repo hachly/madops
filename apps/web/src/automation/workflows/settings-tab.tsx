@@ -5,7 +5,7 @@
 import { Button, Card, Combobox, FieldRow, Icon, Input, Label, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Switch, Tag } from '@mados/ui';
 import { Link, useParams } from '@tanstack/react-router';
 import { Clock, Plus } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { timeZoneNames } from '@mados/shared/local-time';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
@@ -43,6 +43,14 @@ function datesOf(value: unknown): string[] {
   return Array.isArray(value) ? value.filter((d): d is string => typeof d === 'string') : [];
 }
 
+const TOGGLE_WORDS = {
+  reentry: 'automation.settings.reentry',
+  endOnReply: 'automation.settings.endOnReply',
+  continueOnCancel: 'automation.settings.continueOnCancel',
+  allowMultipleOpportunities: 'automation.settings.allowMultipleOpportunities',
+  markAsRead: 'automation.settings.markAsRead',
+} as const satisfies Record<string, MessageKey>;
+
 export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Draft; notes: WorkflowNotes; onSaveNotes: (change: NotesChange) => void; readOnly: boolean }) {
   const { t, format } = useApp();
   const act = useAct();
@@ -51,7 +59,18 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
   const placeZone = useToolQuery('settings.get', { key: 'general.time-zone' });
   const accounts = useToolQuery('channel-accounts.list', subAccountId ? {} : null);
   const { workflow, definition } = draft;
-  const [name, setName] = useState(workflow.name);
+  const [name, setName] = useState<string>();
+  const pendingName = useRef<string>(undefined);
+  useEffect(() => {
+    setName((value) => value?.trim() === workflow.name ? undefined : value);
+  }, [workflow.name]);
+  const saveName = async () => {
+    const next = name?.trim();
+    if (!next || next === (pendingName.current ?? workflow.name)) return;
+    pendingName.current = next;
+    await draft.rename({ name: next });
+    if (pendingName.current === next) pendingName.current = undefined;
+  };
   const [quietDay, setQuietDay] = useState('');
   const settings = definition.settings;
   const set = (change: Record<string, unknown>, soon = false) => draft.edit((def) => ({ ...def, settings: { ...def.settings, ...change } }), soon ? { soon } : {});
@@ -96,12 +115,9 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
     'marketing',
     ...new Set([...PURPOSE_CATEGORIES.map((c) => `informational:${c}`), ...(windows.data?.windows.map((w) => w.purpose) ?? []), workflow.type].filter((p) => p !== 'marketing')),
   ];
-  const toggle = (key: 'reentry' | 'endOnReply' | 'continueOnCancel' | 'allowMultipleOpportunities' | 'markAsRead') => (
+  const toggle = (key: keyof typeof TOGGLE_WORDS) => (
     <div className="flex items-start justify-between gap-4 py-3">
-      <div className="flex flex-col">
-        <Label htmlFor={`setting-${key}`}>{t(`automation.settings.${key}` as MessageKey)}</Label>
-        <span className="text-caption text-text-muted">{t(`automation.settings.${key}.description` as MessageKey)}</span>
-      </div>
+      <Label htmlFor={`setting-${key}`}>{t(TOGGLE_WORDS[key])}</Label>
       <Switch id={`setting-${key}`} checked={settings[key] === true} disabled={readOnly} onCheckedChange={(on) => set({ [key]: on })} />
     </div>
   );
@@ -110,24 +126,21 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
       <Card title={t('automation.settings.general')} data-testid="workflow-settings-general">
         <div className="flex flex-col gap-4 px-4 pb-4">
           <FieldRow label={t('automation.settings.name')} htmlFor="workflow-name-input" error={draft.error?.fieldMessage('name') ?? null}>
-            <Input id="workflow-name-input" value={name} disabled={readOnly} onChange={(e) => setName(e.target.value)} onBlur={() => (name.trim() && name.trim() !== workflow.name ? void draft.rename({ name: name.trim() }) : undefined)} />
+            <Input id="workflow-name-input" value={name ?? workflow.name} disabled={readOnly} onChange={(e) => setName(e.target.value)} onBlur={() => void saveName()} />
           </FieldRow>
           <FieldRow label={t('automation.settings.type')} htmlFor="workflow-type">
-            <div className="flex flex-col gap-1">
-              <Select value={workflow.type} disabled={readOnly} onValueChange={(type) => void draft.rename({ type })}>
-                <SelectTrigger id="workflow-type">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {types.map((type) => (
-                    <SelectItem key={type} value={type}>
-                      {type === 'marketing' ? t('automation.type.marketing') : purposeName(type, t)}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-              <span className="text-caption text-text-muted">{t('automation.settings.typeDescription')}</span>
-            </div>
+            <Select value={workflow.type} disabled={readOnly} onValueChange={(type) => void draft.rename({ type })}>
+              <SelectTrigger id="workflow-type">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {types.map((type) => (
+                  <SelectItem key={type} value={type}>
+                    {type === 'marketing' ? t('automation.type.marketing') : purposeName(type, t)}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
           </FieldRow>
         </div>
       </Card>
@@ -154,7 +167,6 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
                 text={{ label: t('automation.settings.timeZone'), placeholder: t('automation.settings.zonePick'), search: t('automation.settings.zoneSearch'), empty: t('automation.settings.zoneNone') }}
                 onValueChange={(next) => set({ timeZone: next ?? CONTACT_ZONE })}
               />
-              <span className="text-caption text-text-muted">{t('automation.settings.zoneDescription')}</span>
             </div>
           </FieldRow>
 
@@ -162,7 +174,6 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
             <h3 id="quiet-dates-title" className="text-body-medium text-text">
               {t('automation.settings.quietDates')}
             </h3>
-            <p className="text-small text-text-muted">{t('automation.settings.quietDatesDescription')}</p>
             {quietDates.length ? (
               <div className="flex flex-wrap gap-1">
                 {quietDates.map((day) => (
@@ -197,7 +208,6 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
                 </Link>
               </Button>
             </div>
-            <p className="text-small text-text-muted">{t('automation.sendWindows.inWorkflow')}</p>
             {windows.data ? (
               <ul className="flex flex-col gap-1">
                 {windows.data.windows.map((w) => (
@@ -214,12 +224,9 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
           </section>
 
           <section className="flex flex-col gap-3 border-t border-border pt-4" aria-labelledby="senders-title" data-testid="workflow-senders">
-            <div className="flex flex-col gap-1">
-              <h3 id="senders-title" className="text-body-medium text-text">
-                {t('automation.settings.senders')}
-              </h3>
-              <p className="text-small text-text-muted">{t('automation.settings.sendersDescription')}</p>
-            </div>
+            <h3 id="senders-title" className="text-body-medium text-text">
+              {t('automation.settings.senders')}
+            </h3>
             <FieldRow label={t('automation.settings.fromName')} htmlFor="workflow-from-name">
               <Input
                 id="workflow-from-name"
@@ -272,11 +279,8 @@ export function SettingsTab({ draft, notes, onSaveNotes, readOnly }: { draft: Dr
       </Card>
 
       <Card title={t('automation.settings.notifications')} data-testid="workflow-settings-notifications">
-        <div className="flex items-start justify-between gap-4 px-4 py-3">
-          <div className="flex flex-col">
-            <Label htmlFor="setting-failure-notify">{t('automation.settings.failureNotify')}</Label>
-            <span className="text-caption text-text-muted">{t('automation.settings.failureNotify.description')}</span>
-          </div>
+        <div className="flex items-center justify-between gap-4 px-4 py-3">
+          <Label htmlFor="setting-failure-notify">{t('automation.settings.failureNotify')}</Label>
           <Switch id="setting-failure-notify" checked={notify} disabled={notifyBusy} onCheckedChange={(on) => void setNotify(on)} data-testid="workflow-failure-notify" />
         </div>
       </Card>

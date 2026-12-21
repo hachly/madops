@@ -13,7 +13,7 @@ import { useAct } from '../../money/common.tsx';
 import type { AdTabProps } from './ad-manager.tsx';
 import { AD_READS, AdIf } from './common.tsx';
 import { NetworkPicker, PillSelect } from './campaigns-filters.tsx';
-import { AdPeriodPicker, NO_PERIOD, WithHint, useAdPeriod } from './campaigns-parts.tsx';
+import { AdPeriodPicker, NO_PERIOD, useAdPeriod } from './campaigns-parts.tsx';
 import { CampaignRow } from './campaigns-row.tsx';
 import { AD_SHOWS, type AdStatus, type AdsSearch } from './search.ts';
 
@@ -62,7 +62,6 @@ export function CampaignsTab({ subAccountId, search, set }: AdTabProps) {
         <EmptyState
           icon={Plug}
           title={t('ads.campaigns.noAccountTitle')}
-          description={t('ads.campaigns.noAccountDescription')}
           action={
             <Button variant="primary" onClick={() => set({ tab: 'settings' })} data-testid="ads-campaigns-connect">
               {t('ads.campaigns.noAccountAction')}
@@ -96,11 +95,6 @@ export function CampaignsTab({ subAccountId, search, set }: AdTabProps) {
             </Button>
           </div>
         </div>
-        {list.data?.closedNetworks.length ? (
-          <p className="text-small text-text-muted" data-testid="ads-campaigns-closed">
-            {t('ads.campaigns.closedNetworks', { networks: format.list(list.data.closedNetworks) })}
-          </p>
-        ) : null}
       </div>
 
       <div className="px-4 pb-4">
@@ -127,7 +121,6 @@ export function CampaignsTab({ subAccountId, search, set }: AdTabProps) {
             <EmptyState
               icon={SearchX}
               title={t('ads.campaigns.noMatchTitle')}
-              description={t('ads.campaigns.noMatchDescription')}
               action={
                 <Button onClick={() => set({ networks: undefined, status: undefined, show: undefined, q: undefined, ...NO_PERIOD })} data-testid="ads-campaigns-clear">
                   {t('ads.campaigns.clearFilters')}
@@ -139,7 +132,6 @@ export function CampaignsTab({ subAccountId, search, set }: AdTabProps) {
             <EmptyState
               icon={Megaphone}
               title={t('ads.campaigns.emptyTitle')}
-              description={t('ads.campaigns.emptyDescription')}
               action={
                 <AdIf tool="ad-campaigns.create">
                   <Button variant="primary" onClick={() => set({ create: true })} data-testid="ads-campaigns-empty-create">
@@ -165,9 +157,7 @@ export function CampaignsTab({ subAccountId, search, set }: AdTabProps) {
                     <TableHead>{t('ads.campaigns.col.status')}</TableHead>
                     <TableHead>{t('ads.campaigns.col.created')}</TableHead>
                     <TableHead>{t('ads.campaigns.col.updated')}</TableHead>
-                    <TableHead>
-                      <WithHint label={t('ads.campaigns.col.madeIn')} hint={t('ads.campaigns.col.madeIn.hint')} />
-                    </TableHead>
+                    <TableHead>{t('ads.campaigns.col.madeIn')}</TableHead>
                     <TableHead className="w-12">
                       <span className="sr-only">{t('ads.campaigns.col.actions')}</span>
                     </TableHead>

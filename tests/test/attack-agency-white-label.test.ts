@@ -208,7 +208,7 @@ describe("Harbor Digital's white label and Payments on the web", () => {
     expect([made.provider, made.subAccountId], 'the Account itself owns it, through the fake provider').toEqual([P.FAKE_PROVIDER, null]);
     await report(made.id);
     await page.goto('/agency/settings/payment-accounts');
-    const row = page.getByTestId('payment-accounts').getByTestId(`payment-account-${P.FAKE_PROVIDER}`).filter({ hasText: made.providerAccountId });
+    const row = page.getByTestId('payment-accounts').locator(`[data-testid="payment-account-${P.FAKE_PROVIDER}"][data-account="${made.id}"]`);
     await row.waitFor({ state: 'visible', timeout: WAIT });
 
     await page.goto('/agency/settings/brands');

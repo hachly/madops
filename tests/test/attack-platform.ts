@@ -4,7 +4,8 @@
 
 import { randomBytes } from 'node:crypto';
 import { SubAccountMoveError, addPublicToken, moveSubAccount, offerSubAccountMove, removePublicToken, withdrawSubAccountMove } from '@mados/db';
-import { createPermissionCheck, type AppInstall, type PermissionCheckOptions, type WorkflowIdentity } from '@mados/roles';
+import { fixturePermissionCheck } from '../src/rust-permissions.ts';
+import { type AppInstall, type PermissionCheckOptions, type WorkflowIdentity } from '@mados/roles';
 import { newId, type TenantContext } from '@mados/shared';
 import {
   ToolError,
@@ -319,7 +320,7 @@ export function withAppsAndWorkflows(hooks: PlatformHooks, h: () => Harness | nu
         apps: { find: () => Promise.resolve(hooks.app) },
         workflows: { find: () => Promise.resolve(hooks.workflow) },
       };
-      made ??= createPermissionCheck({ db: harness.db, sources });
+      made ??= fixturePermissionCheck({ db: harness.db, sources });
       return made.check(request);
     },
   });

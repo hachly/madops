@@ -110,7 +110,12 @@ for (const size of [PHONE, WIDE]) {
       if (wide) {
         await page.keyboard.press('Enter');
         await page.getByRole('option', { name: 'Pro', exact: true }).waitFor({ timeout: WAIT });
-        for (let i = 0; i < 4 && (await focused(page)).name !== 'Pro'; i++) await page.keyboard.press('ArrowDown');
+        await page.waitForFunction("document.activeElement?.getAttribute('role') === 'option'", undefined, { timeout: WAIT });
+        for (let i = 0; i < 4 && (await focused(page)).name !== 'Pro'; i++) {
+          const from = (await focused(page)).name;
+          await page.keyboard.press('ArrowDown');
+          await page.waitForFunction(`(document.activeElement?.textContent ?? '').trim() !== ${JSON.stringify(from)}`, undefined, { timeout: WAIT });
+        }
         await page.keyboard.press('Enter');
       } else {
         await page.getByRole('combobox', { name: 'Plan (required)', exact: true }).click();
@@ -246,7 +251,7 @@ for (const size of [PHONE, WIDE]) {
       });
       await once(h, doc.id, (d) => d.status === 'completed', 'the agreement to complete');
       const adaPage = await open(linkOf(doc, ada.id), size);
-      const download = adaPage.getByRole('button', { name: 'Download the signed copy', exact: true });
+      const download = adaPage.getByRole('button', { name: 'Download signed copy', exact: true });
       await download.waitFor({ timeout: WAIT });
       const [saved] = await Promise.all([adaPage.waitForEvent('download', { timeout: WAIT }), download.click()]);
       expect({

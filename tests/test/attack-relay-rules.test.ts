@@ -608,12 +608,8 @@ describe('a relay that refuses its disconnect call, or does not answer it', () =
     expect(await told.by(4910 + 3 * 3600)).toEqual({ asks: 7, items: [] });
   }, 300_000);
 
-  it('regression: the Needs attention item raised at the third ask that fails said the relay refused or did not answer 2 times, and every half hour: it counts the asks that failed, this one included, and says when the relay is asked next', async () => {
-    const says = async (raised: () => Promise<Item[]>) =>
-      (await raised()).map((item) => {
-        const found = /it refused or did not answer (\d+) times\. It is asked again (.+?), and this goes once it has\./.exec(item.detail);
-        return found ? { count: found[1], next: found[2] } : { detail: item.detail };
-      });
+  it('the Needs attention item raised at the third ask that fails says the relay still holds the sign-in, and says the same at the fourth', async () => {
+    const says = async (raised: () => Promise<Item[]>) => (await raised()).map((item) => (/ sends nothing from here, but the relay has not ended its sign-in at the network$/.test(item.detail) ? 'holds it' : item.detail));
     const told = await refusedFor(async (by, raised) => ({
       second: await by(70),
       third: { ...(await by(380)), says: await says(raised) },
@@ -621,8 +617,8 @@ describe('a relay that refuses its disconnect call, or does not answer it', () =
     }));
     const KEPT = ['relay-sign-in-kept'];
     expect({ third: told.seen.third, fourth: told.seen.fourth }).toEqual({
-      third: { asks: 3, items: KEPT, says: [{ count: '3', next: 'in 15 minutes, then every half hour' }] },
-      fourth: { asks: 4, items: KEPT, says: [{ count: '4', next: 'every half hour' }] },
+      third: { asks: 3, items: KEPT, says: ['holds it'] },
+      fourth: { asks: 4, items: KEPT, says: ['holds it'] },
     });
   }, 300_000);
 });

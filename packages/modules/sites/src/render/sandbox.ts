@@ -6,6 +6,7 @@ import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import { rolldown, type Plugin } from 'rolldown';
 import { NO_HOSTS, type CodeLimits, type CodeRuntime } from '@mados/code-runtime';
+import { browserFile } from '../browser-scripts.ts';
 import type { ComponentInfo } from '../components.ts';
 import { isSitePackage } from '../components.ts';
 import { StylesFailure, tailwindCss, usesTailwind } from './packages.ts';
@@ -103,20 +104,6 @@ async function bundle(entry: string, plugin: Plugin, options: { name: string; fo
   }
 }
 
-let runtimeSource: Promise<string> | null = null;
-
-function runtime(): Promise<string> {
-  runtimeSource ??= (async () => {
-    const entry = fileURLToPath(new URL('./entry.ts', import.meta.url));
-    const built = await rolldown({ input: entry, platform: 'browser', logLevel: 'silent', transform: { define: { 'process.env.NODE_ENV': '"production"' } } });
-    const out = await built.generate({ format: 'iife', minify: true });
-    await built.close();
-    const chunk = out.output[0];
-    return chunk.type === 'chunk' ? chunk.code : '';
-  })();
-  return runtimeSource;
-}
-
 export interface BuildJob {
   tenant: string;
   files: Readonly<Record<string, string>>;
@@ -141,7 +128,7 @@ export async function buildSite(codeRuntime: CodeRuntime, job: BuildJob): Promis
   const imports = names.map((name, i) => `import C${i} from './${name}';`).join('\n');
   const map = `export default { ${names.map((name, i) => `${JSON.stringify(name)}: C${i}`).join(', ')} };`;
   const componentCode = names.length > 0 ? await bundle(`${imports}\n${map}`, projectPlugin(job.files, 'shim'), { name: '__sitesComponents', format: 'iife', minify: false }) : 'var __sitesComponents = { default: {} };';
-  const source = `${await runtime()}\n${componentCode}\nfunction main(inputs) {\n  try { return { ok: true, files: __site.renderSite(inputs, __sitesComponents.default) }; }\n  catch (error) { return { ok: false, error: String(error && error.message || error), component: (error && error.component) || null }; }\n}\n`;
+  const source = `${(await browserFile('runtime')).toString('utf8')}\n${componentCode}\nfunction main(inputs) {\n  try { return { ok: true, files: __site.renderSite(inputs, __sitesComponents.default) }; }\n  catch (error) { return { ok: false, error: String(error && error.message || error), component: (error && error.component) || null }; }\n}\n`;
   const inputs: RenderInputs = { ...job.inputs, islands: names };
   if (usesTailwind(inputs.code.css)) {
     try {

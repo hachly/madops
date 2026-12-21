@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Checkbox, Label, Notice, Textarea } from '@mados/ui';
+import { Button, Checkbox, Label, Notice, Textarea } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import type { ToolOutput } from '../../api/tools.generated.ts';
@@ -11,7 +11,7 @@ import { visitorForLink, type VisitorClient } from '../../api/visitor.ts';
 import { useApp } from '../../app-context.tsx';
 import { addMicros } from '../../i18n/format.ts';
 import { errorOf, useLocalDate, useMoney } from '../common.tsx';
-import { VisitorPage } from './visitor-page.tsx';
+import { VisitorPage, pageBusiness } from './visitor-page.tsx';
 
 type EstimatePage = ToolOutput<'payments.estimate-pages.get'>;
 type Line = EstimatePage['estimate']['lines'][number];
@@ -90,6 +90,7 @@ export function EstimatePageScreen() {
       width="lg"
       testId="estimate-page"
       theme={page?.theme}
+      business={pageBusiness(page)}
     >
       {failure ? (
         failure.code === 'not_found' || failure.code === 'unauthenticated' ? (
@@ -101,10 +102,7 @@ export function EstimatePageScreen() {
         <p className="text-body text-text-muted">{t('money.estimatePage.loading')}</p>
       ) : (
         <>
-          <p className="text-body text-text-muted">
-            {open ? t('money.estimatePage.from', { business: page.business, date: localDate(est.expiresOn) }) : t('money.estimatePage.fromOnly', { business: page.business })}
-          </p>
-          {open && est.lines.some((l) => l.optional) ? <p className="text-body text-text-muted">{t('money.estimatePage.optionalHint')}</p> : null}
+          {open ? <p className="text-body text-text-muted">{t('money.estimatePage.from', { date: localDate(est.expiresOn) })}</p> : null}
           <ul className="flex flex-col gap-2" data-testid="estimate-lines">
             {est.lines.map((line) => {
               const counts = open ? !line.optional || chosen.has(line.id) : line.chosen;
@@ -120,10 +118,7 @@ export function EstimatePageScreen() {
                   ) : (
                     <span className={counts ? 'min-w-0' : 'min-w-0 text-text-muted'}>{describe(line)}</span>
                   )}
-                  <span className="flex shrink-0 items-center gap-2">
-                    {line.optional ? <Badge>{t('money.estimatePage.optional')}</Badge> : null}
-                    <span className={counts ? undefined : 'text-text-muted'}>{money(line.total)}</span>
-                  </span>
+                  <span className={counts ? 'shrink-0' : 'shrink-0 text-text-muted'}>{money(line.total)}</span>
                 </li>
               );
             })}
@@ -157,7 +152,7 @@ export function EstimatePageScreen() {
               <Notice
                 tone="success"
                 title={t('money.estimatePage.accepted')}
-                description={est.answeredBy === 'you' ? t('money.estimatePage.acceptedYou', { business: page.business }) : t('money.estimatePage.acceptedOther')}
+                {...(est.answeredBy === 'you' ? {} : { description: t('money.estimatePage.acceptedOther') })}
               />
               {page.payUrl ? (
                 <Button variant="primary" asChild>
@@ -169,17 +164,12 @@ export function EstimatePageScreen() {
             <Notice
               tone="info"
               title={t('money.estimatePage.declined')}
-              description={
-                est.answeredBy === 'you'
-                  ? [t('money.estimatePage.declinedYou', { business: page.business }), est.declineReason ? t('money.estimatePage.yourReason', { reason: est.declineReason }) : null].filter(Boolean).join(' ')
-                  : t('money.estimatePage.declinedOther')
-              }
+              {...(est.answeredBy !== 'you' ? { description: t('money.estimatePage.declinedOther') } : est.declineReason ? { description: t('money.estimatePage.yourReason', { reason: est.declineReason }) } : {})}
             />
           ) : est.status === 'expired' ? (
             <Notice tone="warning" title={t('money.estimatePage.expired', { date: localDate(est.expiresOn) })} description={t('money.estimatePage.expiredDescription', { business: page.business })} />
           ) : open ? (
             <div className="flex flex-col gap-3">
-              {est.convertToInvoice ? <p className="text-body text-text-muted">{t('money.estimatePage.invoiceAfter', { business: page.business })}</p> : null}
               {error ? <Notice tone="danger" title={t('money.estimatePage.refused')} description={error} /> : null}
               {declining ? (
                 <form

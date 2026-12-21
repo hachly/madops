@@ -502,7 +502,7 @@ describe('the Update dialog: added, changed, edited there and warnings, against 
       elmChanged: has(cards['elm']?.changed ?? '', [names.reminder]),
       elmChangedNotEdited: !(cards['elm']?.changed ?? '').includes(names.hours),
       elmReplace: cards['elm']?.replace,
-      elmEditedWord: (cards['elm']?.text ?? '').includes('Edited there'),
+      elmEditedWord: (cards['elm']?.text ?? '').includes('edited there'),
       duneWarnings: cards['dune']?.warnings,
       elmWarnings: cards['elm']?.warnings,
     }).toEqual({

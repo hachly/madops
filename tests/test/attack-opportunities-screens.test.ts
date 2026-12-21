@@ -152,7 +152,12 @@ function decimal(micros: bigint): string {
 }
 
 function usd(micros: bigint | number, currency = 'USD'): string {
-  return new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(decimal(BigInt(micros)) as Intl.StringNumericLiteral);
+  const money = new Intl.NumberFormat('en-US', { style: 'currency', currency });
+  const value = BigInt(micros);
+  const unit = 10n ** BigInt(6 - (money.resolvedOptions().maximumFractionDigits ?? 2));
+  const size = value < 0n ? -value : value;
+  if (size > 0n && size * 2n < unit) return `${value < 0n ? '-' : ''}<${money.format(decimal(unit) as Intl.StringNumericLiteral)}`;
+  return money.format(decimal(value) as Intl.StringNumericLiteral);
 }
 
 function cents(n: bigint): string {
@@ -965,7 +970,7 @@ describe('the list', () => {
       const ids = deals.map((d) => d.id);
       await editField3(page, 'Stage', (dialog) => choose(page, dialog.locator('#bulk-field-value'), `${p.name} · Quoted`));
       const out = await confirmThenUndo(page, () => all(ids, (d) => d.stageId === stageOf(p, 'Quoted')), () => all(ids, (d) => d.stageId === stageOf(p, 'New lead')));
-      expect(out).toEqual({ preview: 'This changes 3 Opportunities.', applied: true, undone: true, restored: true });
+      expect(out).toEqual({ preview: 'This changes 3 Opportunities', applied: true, undone: true, restored: true });
     });
 
     it('mark Won', async () => {
@@ -973,7 +978,7 @@ describe('the list', () => {
       const ids = deals.map((d) => d.id);
       await editField3(page, 'Status', (dialog) => choose(page, dialog.locator('#bulk-field-value'), 'Won'));
       const out = await confirmThenUndo(page, () => all(ids, (d) => d.status === 'won'), () => all(ids, (d) => d.status === 'open'));
-      expect(out).toEqual({ preview: 'This changes 3 Opportunities.', applied: true, undone: true, restored: true });
+      expect(out).toEqual({ preview: 'This changes 3 Opportunities', applied: true, undone: true, restored: true });
     });
 
     it('mark Lost with the reason Timing', async () => {
@@ -984,7 +989,7 @@ describe('the list', () => {
         await choose(page, dialog.getByTestId('bulk-lost-reason'), 'Timing');
       });
       const out = await confirmThenUndo(page, () => all(ids, (d) => d.status === 'lost' && d.lostReason === 'Timing'), () => all(ids, (d) => d.status === 'open' && (d.lostReason ?? null) === null));
-      expect(out).toEqual({ preview: 'This changes 3 Opportunities.', applied: true, undone: true, restored: true });
+      expect(out).toEqual({ preview: 'This changes 3 Opportunities', applied: true, undone: true, restored: true });
     });
 
     it('set the value', async () => {
@@ -999,7 +1004,7 @@ describe('the list', () => {
         () => all(ids, (d) => d.value?.amountMicros === 7_500_000_000),
         async () => (await Promise.all(ids.map((id) => get(id)))).map((d) => d.value?.amountMicros).join() === values.join(),
       );
-      expect(out).toEqual({ preview: 'This changes 3 Opportunities.', applied: true, undone: true, restored: true });
+      expect(out).toEqual({ preview: 'This changes 3 Opportunities', applied: true, undone: true, restored: true });
     });
 
     it('assign an owner', async () => {
@@ -1011,7 +1016,7 @@ describe('the list', () => {
       await pickPerson(page, dialog.locator('#bulk-owner'), 'Kim');
       await dialog.getByTestId('bulk-owner-next').click();
       const out = await confirmThenUndo(page, () => all(ids, (d) => d.ownerId === userId(h, 'Kim')), () => all(ids, (d) => d.ownerId === null));
-      expect(out).toEqual({ preview: 'This changes 3 Opportunities.', applied: true, undone: true, restored: true });
+      expect(out).toEqual({ preview: 'This changes 3 Opportunities', applied: true, undone: true, restored: true });
     });
 
     it('add a tag', async () => {
@@ -1023,7 +1028,7 @@ describe('the list', () => {
       await dialog.getByRole('button', { name: 'Next' }).click();
       const has = (d: Deal) => d.tags.some((t) => t.name.toLowerCase() === 'spring promo');
       const out = await confirmThenUndo(page, () => all(ids, has), () => all(ids, (d) => !has(d)));
-      expect(out).toEqual({ preview: 'This changes 3 Opportunities.', applied: true, undone: true, restored: true });
+      expect(out).toEqual({ preview: 'This changes 3 Opportunities', applied: true, undone: true, restored: true });
     });
   });
 });
@@ -1314,7 +1319,7 @@ describe('the forecast', () => {
         const expected = await until(() => statOf(page, 'Expected'), (v) => v !== '');
         const hint = await page.locator('[data-slot="stat"]').evaluateAll((stats: El[]) => {
           const stat = stats.find((s) => (s.querySelector('span.truncate')?.textContent ?? '').trim() === 'Expected');
-          const spans = stat ? Array.from(stat.querySelectorAll('span.truncate')) : [];
+          const spans = stat ? Array.from(stat.querySelectorAll('span')) : [];
           return (spans[spans.length - 1]?.textContent ?? '').trim();
         });
         return { months: forecast.months === undefined, undated: forecast.undated === undefined, weighted: forecast.weighted?.amountMicros, expected, hint };
@@ -1355,10 +1360,10 @@ describe('the forecast', () => {
       ['expectedCloseDate'],
     );
     expect(told).toEqual({
-      noDateRow: "Close dates hidden for your Role Your Role can't see expected close dates, so open Opportunities missing one or past it aren't listed here.",
+      noDateRow: 'Close dates hidden for your Role',
       overdueRows: 0,
       zeroWords: false,
-      timeline: "Your Role can't see expected close dates, so the forecast isn't split by month for you.",
+      timeline: "Not split by month: your Role can't see expected close dates",
       noneWords: false,
       months: 0,
     });

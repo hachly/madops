@@ -28,7 +28,7 @@ export function MemberCatalogueScreen() {
   const list = useToolQuery('memberships.catalogue.list', { surface: 'web' });
   return (
     <div className="flex flex-col gap-4" data-testid="member-catalogue">
-      <MemberTitle title={t('portal.m.shop.title')} description={t('portal.m.shop.hint')} />
+      <MemberTitle title={t('portal.m.shop.title')} />
       <MemberRead query={list} empty={(d) => d.offers.length === 0} icon={ShoppingBag} emptyTitle={t('portal.m.shop.none')}>
         {(d) => (
           <ul className="grid grid-cols-1 gap-3 md:grid-cols-2">
@@ -168,9 +168,9 @@ export function MemberBookingsScreen() {
                       <a href={b.checkout.url} className="inline-flex h-control items-center rounded-md bg-accent px-3 text-body-medium text-accent-text" data-testid="member-booking-pay">
                         {t('portal.m.pay')}
                       </a>
-                    ) : (
-                      <Badge tone={b.status === 'cancelled' ? 'neutral' : 'success'}>{t(`portal.m.book.status.${b.status === 'cancelled' ? 'cancelled' : 'booked'}` as MessageKey)}</Badge>
-                    )}
+                    ) : b.status === 'cancelled' ? (
+                      <Badge tone="neutral">{t('portal.m.book.status.cancelled')}</Badge>
+                    ) : null}
                     {b.status === 'cancelled' ? null : (
                       <span className="flex gap-2">
                         <Button size="sm" onClick={() => setMoving(b)} data-testid="member-booking-move">

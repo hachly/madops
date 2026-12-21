@@ -101,12 +101,14 @@ function AddToPipelineDialog({ bulk, subAccountId, open, onClose }: { bulk: Bulk
       return rows;
     }
     const selection = bulk.selection();
-    if (!selection || !('filter' in selection)) return [];
+    if (!selection || 'ids' in selection) return [];
+    const filter = 'matching' in selection ? selection.matching : selection.filter;
+    const excluded = new Set('matching' in selection ? selection.excluded : []);
     const rows: RecordRow[] = [];
     let cursor: string | null = null;
     do {
-      const page: ToolOutput<'contacts.list'> = await api.call('contacts.list', { filter: selection.filter, limit: PAGE, ...(cursor ? { cursor } : {}) });
-      for (const row of page.contacts) rows.push(row);
+      const page: ToolOutput<'contacts.list'> = await api.call('contacts.list', { filter, limit: PAGE, ...(cursor ? { cursor } : {}) });
+      for (const row of page.contacts) if (!excluded.has(row.id)) rows.push(row);
       cursor = page.cursor;
       if (rows.length > MOST) return 'too-many';
     } while (cursor !== null);
@@ -177,7 +179,7 @@ function AddToPipelineDialog({ bulk, subAccountId, open, onClose }: { bulk: Bulk
   const where = pipeline ? t('crm.addToPipeline.where', { pipeline: pipeline.name, stage: pipeline.stages.find((s) => s.id === stageId)?.name ?? '' }) : '';
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : close())}>
-      <DialogContent title={t('crm.addToPipeline.title')} description={t('crm.addToPipeline.description', { count: format.number(bulk.count) })} closeLabel={t('shell.close')} data-testid="add-to-pipeline-dialog">
+      <DialogContent title={t('crm.addToPipeline.title')} closeLabel={t('shell.close')} data-testid="add-to-pipeline-dialog">
         <div className="flex flex-col gap-4">
           {step.name === 'input' ? (
             pipelines.length === 0 ? (

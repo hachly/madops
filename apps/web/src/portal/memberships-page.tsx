@@ -53,9 +53,9 @@ function Memberships({ subAccountId, part }: { subAccountId: string; part: Part 
   const Body = BODIES[part ?? 'courses'];
   return (
     <div className="flex min-h-full flex-col" data-testid="module-memberships">
-      <PageHeader title={t(moduleText('memberships').name)} description={t(moduleText('memberships').description)} actions={api ? <PortalStatus subAccountId={subAccountId} /> : undefined} />
+      <PageHeader title={t(moduleText('memberships').name)} actions={api ? <PortalStatus subAccountId={subAccountId} /> : undefined} />
       <div className="min-w-0 flex-1 px-4 py-4 md:px-6 md:py-5" data-testid={`portal-part-${part ?? 'courses'}`}>
-        {!api ? <EmptyState icon={LogIn} title={t('settings.signInTitle')} description={t('settings.signInDescription')} /> : <Body subAccountId={subAccountId} />}
+        {!api ? <EmptyState icon={LogIn} title={t('settings.signInTitle')} /> : <Body subAccountId={subAccountId} />}
       </div>
     </div>
   );
@@ -73,9 +73,9 @@ function PortalStatus({ subAccountId }: { subAccountId: string }) {
     );
   return (
     <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1" data-testid="portal-status" aria-label={t('portal.status.title')} role="group">
-      {p ? (
-        <Badge tone={p.published ? 'success' : 'neutral'} className="whitespace-nowrap" {...(p.published ? {} : { title: t('portal.status.notLiveHint') })}>
-          {t(p.published ? 'portal.status.live' : 'portal.status.notLive')}
+      {p && !p.published ? (
+        <Badge tone="neutral" className="whitespace-nowrap">
+          {t('portal.status.notLive')}
         </Badge>
       ) : null}
       {p?.published && p.url ? (

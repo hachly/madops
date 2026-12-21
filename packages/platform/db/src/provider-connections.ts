@@ -117,23 +117,6 @@ export async function addProviderConnection(
   return id;
 }
 
-export async function ensureProviderConnection(db: Queryable, connection: { provider: string; ref: string; secrets: readonly string[] }, gate?: ConnectionGate): Promise<void> {
-  if (await findProviderConnection(db, connection.provider, connection.ref)) return;
-  await db.query('SAVEPOINT ensure_provider_connection');
-  try {
-    await addProviderConnection(db, connection, gate);
-    await db.query('RELEASE SAVEPOINT ensure_provider_connection');
-  } catch (error) {
-    await db.query('ROLLBACK TO SAVEPOINT ensure_provider_connection');
-    if ((error as { code?: unknown }).code === '42501') return;
-    if (!(await findProviderConnection(db, connection.provider, connection.ref))) throw error;
-  }
-}
-
-export function secretsWith(secret: string, kept: readonly string[]): string[] {
-  return [secret, ...kept.filter((s) => s !== secret)].slice(0, 3);
-}
-
 export async function rotateProviderSecrets(db: Queryable, id: string, secrets: readonly string[], gate?: ConnectionGate): Promise<boolean> {
   checkSecrets(secrets);
   const { rows } = await db.query<SealedRow>(`SELECT ${SEALED_COLUMNS} FROM tenancy.provider_connection_current($1::uuid)`, [id]);

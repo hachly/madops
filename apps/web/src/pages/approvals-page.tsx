@@ -11,6 +11,7 @@ import { useApp } from '../app-context.tsx';
 import { actionWords } from '../shared/actions.ts';
 import { SelectionView, type ApprovalSelection } from '../shared/approval-selection.tsx';
 import { ReadNotice } from '../settings/access.tsx';
+import type { MessageKey } from '../i18n/translator.ts';
 
 interface Approval {
   id: string;
@@ -26,6 +27,33 @@ interface Approval {
   selection?: ApprovalSelection | null;
   createdAt: string;
   expiresAt: string;
+  requestedBy: { kind: string; id: string };
+  requester?: { assistant: string | null; person: string | null } | null;
+  decider?: string | null;
+  decidedAt: string | null;
+  decisionReason: string | null;
+}
+
+const REQUESTER_WORDS: Readonly<Record<string, MessageKey>> = {
+  user: 'activity.principal.user',
+  'connected-assistant': 'activity.principal.connected-assistant',
+  'in-app-assistant': 'activity.principal.in-app-assistant',
+  'live-ai-agent': 'activity.principal.live-ai-agent',
+  routine: 'activity.principal.routine',
+  'workflow-ai-step': 'activity.principal.workflow-ai-step',
+  workflow: 'activity.principal.workflow',
+  app: 'activity.principal.app',
+};
+
+function addressesIn(input: unknown): string[] {
+  if (typeof input !== 'object' || input === null) return [];
+  const value = input as Record<string, unknown>;
+  const out: string[] = [];
+  for (const key of ['to', 'cc', 'bcc']) {
+    const given = value[key];
+    for (const one of Array.isArray(given) ? given : [given]) if (typeof one === 'string' && one.trim() !== '' && !out.includes(one)) out.push(one);
+  }
+  return out;
 }
 
 function recordIdsOf(input: unknown): string[] {
@@ -33,6 +61,20 @@ function recordIdsOf(input: unknown): string[] {
   const value = input as Record<string, unknown>;
   const ids = value['ids'] ?? value['recordIds'] ?? value['contactIds'];
   return Array.isArray(ids) ? ids.filter((id): id is string => typeof id === 'string') : typeof value['id'] === 'string' ? [value['id']] : [];
+}
+
+function conversationIn(input: unknown): string | null {
+  if (typeof input !== 'object' || input === null) return null;
+  const id = (input as Record<string, unknown>)['conversationId'];
+  return typeof id === 'string' ? id : null;
+}
+
+function ConversationContact({ id }: { id: string }) {
+  const conversation = useToolQuery('conversations.get', { id });
+  const contactId = conversation.data?.contactId ?? null;
+  const contact = useToolQuery('contacts.get', contactId === null ? null : { id: contactId });
+  const name = contact.data ? [contact.data.firstName, contact.data.lastName].filter(Boolean).join(' ') || contact.data.email || contact.data.phone || '' : '';
+  return name ? <span data-testid="approval-conversation-contact">{name}</span> : null;
 }
 
 export function ApprovalRequest({ approval }: { approval: Approval }) {
@@ -43,6 +85,20 @@ export function ApprovalRequest({ approval }: { approval: Approval }) {
   const ids = recordIdsOf(approval.input);
   const { session } = useSession();
   const place = approval.subAccountId ? (session?.subAccounts.find((c) => c.id === approval.subAccountId)?.name ?? null) : null;
+  const waiting = approval.status === 'waiting';
+  const who = approval.requester?.assistant ?? t(REQUESTER_WORDS[approval.requestedBy.kind] ?? 'activity.principal.agent');
+  const asker = approval.requester?.person ? t('approvals.askedByFor', { who, person: approval.requester.person }) : t('approvals.askedBy', { who });
+  const recipients = addressesIn(approval.input);
+  const conversation = approval.inputHidden ? null : conversationIn(approval.input);
+  const decidedWhen = approval.decidedAt ? format.dateTime(new Date(approval.decidedAt)) : null;
+  const decided = (() => {
+    if (approval.status === 'expired') return t('approvals.expiredOn', { when: format.dateTime(new Date(approval.expiresAt)) });
+    if (approval.status === 'withdrawn') return t('approvals.withdrawnByAsker');
+    if (waiting || decidedWhen === null) return null;
+    const rejected = approval.status === 'rejected';
+    if (approval.decider) return t(rejected ? 'approvals.rejectedBy' : 'approvals.approvedBy', { name: approval.decider, when: decidedWhen });
+    return t(rejected ? 'approvals.rejectedOn' : 'approvals.approvedOn', { when: decidedWhen });
+  })();
   const decide = async (decision: 'approve' | 'reject') => {
     setBusy(true);
     setProblem(null);
@@ -58,21 +114,28 @@ export function ApprovalRequest({ approval }: { approval: Approval }) {
   return (
     <Card data-testid="approval" data-approval-id={approval.id} data-status={approval.status}>
       <div className="flex flex-col gap-3 p-4">
-        <div className="flex flex-wrap items-start justify-between gap-2">
-          <div className="flex min-w-0 flex-col gap-0.5">
+        <div className="flex min-w-0 flex-col gap-0.5">
+          <div className="flex flex-wrap items-center gap-2">
             <p className="text-body-medium text-text" data-testid="approval-summary">
               {approval.count === null ? actionWords(approval.tool) : t('approvals.heading', { action: actionWords(approval.tool), count: approval.count })}
             </p>
-            {place ? <p className="text-small text-text-secondary">{place}</p> : null}
-            <p className="text-small text-text-muted">{approval.reason}</p>
+            {approval.status === 'used' ? <Badge tone="success">{t('approvals.status.used')}</Badge> : null}
           </div>
-          <Badge tone={approval.status === 'waiting' ? 'warning' : approval.status === 'approved' || approval.status === 'used' ? 'success' : 'neutral'}>{t(`approvals.status.${approval.status}`)}</Badge>
+          {place ? <p className="text-small text-text-secondary">{place}</p> : null}
+          <p className="text-small text-text-secondary" data-testid="approval-asker">
+            {asker}
+          </p>
+          {waiting ? <p className="text-small text-text-muted">{approval.reason}</p> : null}
         </div>
         <dl className="grid grid-cols-1 gap-x-4 gap-y-1 text-small sm:grid-cols-4">
-          <dt className="text-text-muted">{t('approvals.action')}</dt>
-          <dd className="text-text sm:col-span-3" data-testid="approval-action">
-            {approval.selection ? <SelectionView selection={approval.selection} fallbackAction={actionWords(approval.tool)} /> : actionWords(approval.tool)}
-          </dd>
+          {approval.selection ? (
+            <>
+              <dt className="text-text-muted">{t('approvals.action')}</dt>
+              <dd className="text-text sm:col-span-3" data-testid="approval-action">
+                <SelectionView selection={approval.selection} fallbackAction={actionWords(approval.tool)} />
+              </dd>
+            </>
+          ) : null}
           {ids.length && !approval.selection ? (
             <>
               <dt className="text-text-muted">{t('approvals.records', { count: ids.length })}</dt>
@@ -85,6 +148,15 @@ export function ApprovalRequest({ approval }: { approval: Approval }) {
               </dd>
             </>
           ) : null}
+          {recipients.length || conversation !== null ? (
+            <>
+              <dt className="text-text-muted">{t('approvals.to')}</dt>
+              <dd className="flex flex-wrap gap-x-2 break-words text-text sm:col-span-3" data-testid="approval-recipients">
+                {conversation !== null ? <ConversationContact id={conversation} /> : null}
+                {recipients.length ? <span>{format.list(recipients)}</span> : null}
+              </dd>
+            </>
+          ) : null}
           {approval.amount ? (
             <>
               <dt className="text-text-muted">{t('approvals.cost')}</dt>
@@ -93,10 +165,28 @@ export function ApprovalRequest({ approval }: { approval: Approval }) {
               </dd>
             </>
           ) : null}
-          <dt className="text-text-muted">{t('approvals.expires')}</dt>
-          <dd className="text-text sm:col-span-3">
-            <Mono>{format.dateTime(new Date(approval.expiresAt))}</Mono>
-          </dd>
+          {waiting ? (
+            <>
+              <dt className="text-text-muted">{t('approvals.expires')}</dt>
+              <dd className="text-text sm:col-span-3">
+                <Mono>{format.dateTime(new Date(approval.expiresAt))}</Mono>
+              </dd>
+            </>
+          ) : null}
+          {decided ? (
+            <>
+              <dt className="text-text-muted">{t('approvals.decision')}</dt>
+              <dd className="text-text sm:col-span-3" data-testid="approval-decided">
+                {decided}
+              </dd>
+            </>
+          ) : null}
+          {decided && approval.decisionReason ? (
+            <>
+              <dt className="text-text-muted">{t('approvals.why')}</dt>
+              <dd className="text-text sm:col-span-3">{approval.decisionReason}</dd>
+            </>
+          ) : null}
         </dl>
         {approval.inputHidden ? <p className="text-small text-text-muted">{t('approvals.hidden')}</p> : null}
         {problem ? <Notice tone="danger" title={t('approvals.refused')} description={problem} /> : null}
@@ -123,7 +213,6 @@ export function ApprovalsPage() {
     <div className="flex flex-col" data-testid="approvals-page" data-protected="">
       <PageHeader
         title={t('approvals.title')}
-        description={t('approvals.description')}
         actions={
           <Button variant="ghost" size="sm" onClick={() => setWaiting((w) => !w)} aria-pressed={!waiting} data-testid="approvals-all">
             {waiting ? t('approvals.showAll') : t('approvals.showWaiting')}
@@ -133,7 +222,7 @@ export function ApprovalsPage() {
       <div className="flex max-w-180 flex-col gap-3 px-4 py-4 md:px-6">
         {list.error ? <ReadNotice title={t('approvals.readError')} error={list.error} /> : null}
         {!list.data && !list.error ? <Skeleton className="h-24 w-full" /> : null}
-        {list.data && list.data.approvals.length === 0 ? <EmptyState icon={CheckCheck} title={t('approvals.empty')} description={t('approvals.emptyDescription')} /> : null}
+        {list.data && list.data.approvals.length === 0 ? <EmptyState icon={CheckCheck} title={t('approvals.empty')} /> : null}
         {list.data?.approvals.map((a) => <ApprovalRequest key={a.id} approval={a} />)}
       </div>
     </div>

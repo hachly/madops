@@ -33,7 +33,3 @@ async function put(db: Queryable, values: unknown[]): Promise<void> {
 export async function putAppReach(db: Queryable, reach: AppReach): Promise<void> {
   await put(db, [reach.appId, reach.subAccountIds === null, [...(reach.subAccountIds ?? [])], false]);
 }
-
-export async function revokeAppReach(db: Queryable, appId: string): Promise<void> {
-  await put(db, [appId, false, [], true]);
-}

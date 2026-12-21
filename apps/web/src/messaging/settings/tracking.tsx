@@ -2,75 +2,63 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Icon, Skeleton, Switch } from '@mados/ui';
-import { Lock } from 'lucide-react';
+import { Skeleton, Switch } from '@mados/ui';
 import type { ReactNode } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
-import type { MessageKey } from '../../i18n/translator.ts';
 import { SettingsToggle } from '../../settings/section.tsx';
 import { useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 
 type Read = ToolOutput<'settings.get'>;
-type Switchable = 'opens' | 'clicks';
+export type Switchable = 'opens' | 'clicks' | 'marketingOpens' | 'marketingClicks';
 
-const BUILT_IN: Record<Switchable, boolean> = { opens: true, clicks: true };
+const BUILT_IN: Record<Switchable, boolean> = { opens: false, clicks: false, marketingOpens: true, marketingClicks: true };
+const BASE_OF: Partial<Record<Switchable, Switchable>> = { marketingOpens: 'opens', marketingClicks: 'clicks' };
+export const TRACKING_FIELDS: readonly Switchable[] = ['marketingOpens', 'marketingClicks', 'opens', 'clicks'];
 
 const TRACKING_READS = ['settings.get'] as const;
 
 type Source = Read['source'];
 
-export function SettingSource({ source, locked, field, className }: { source: Source; locked: boolean; field?: string; className?: string }) {
-  const { t } = useApp();
-  return (
-    <span className={className ?? 'inline-flex items-center gap-1 text-small text-text-muted'} data-testid="setting-source" data-source={source} data-field={field}>
-      {locked ? <Icon icon={Lock} size="xs" /> : null}
-      {t(`privacy.source.${source}` as MessageKey)}
-    </span>
-  );
-}
-
-export function fieldSource(read: Read, field: string): Source {
+function fieldSource(read: Read, field: string): Source {
   const held = read.sources?.[field];
   return typeof held === 'string' ? held : read.source;
 }
 
+function shownField(read: Read, field: Switchable): Switchable {
+  const base = BASE_OF[field];
+  return base !== undefined && fieldSource(read, field) === 'default' && fieldSource(read, base) !== 'default' ? base : field;
+}
+
 function valueOf(read: Read, field: Switchable): boolean {
   const value: unknown = read.value;
-  const held: unknown = typeof value === 'object' && value !== null ? Reflect.get(value, field) : undefined;
+  const shown = shownField(read, field);
+  const held: unknown = typeof value === 'object' && value !== null ? Reflect.get(value, shown) : undefined;
   return typeof held === 'boolean' ? held : BUILT_IN[field];
 }
 
-export function rulesOf(read: Read): number {
-  const value: unknown = read.value;
-  const rules: unknown = typeof value === 'object' && value !== null ? Reflect.get(value, 'emailRules') : undefined;
-  return Array.isArray(rules) ? rules.length : 0;
+export function chosenHere(read: Read): boolean {
+  return TRACKING_FIELDS.some((field) => fieldSource(read, field) === 'sub-account');
 }
 
 export function useTracking() {
   return useToolQuery('settings.get', { key: 'tracking' });
 }
 
-export function TrackingToggle({ read, field, label, hint, testId }: { read: Read; field: Switchable; label: string; hint: string; testId: string }) {
+export function TrackingToggle({ read, field, label, testId }: { read: Read; field: Switchable; label: string; testId: string }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const { refused } = useSettingsAccess();
   const id = `tracking-${field}`;
   const flip = (on: boolean) => {
-    const input: ToolInput<'tracking.set'> = field === 'opens' ? { opens: on } : { clicks: on };
+    const input: ToolInput<'tracking.set'> = { [field]: on };
     void change({ tool: 'tracking.set', input, done: () => t(on ? 'messaging.trackingSwitch.on' : 'messaging.trackingSwitch.off', { setting: label }), refresh: TRACKING_READS });
   };
   return (
     <SettingsToggle
       htmlFor={id}
       label={label}
-      hint={
-        <>
-          {hint}
-          <SettingSource source={fieldSource(read, field)} locked={read.locked} field={field} className="mt-1 flex items-center gap-1 text-small text-text-muted" />
-        </>
-      }
       control={<Switch id={id} checked={valueOf(read, field)} disabled={refused !== null || read.locked || !read.editable} onCheckedChange={flip} data-testid={testId} />}
     />
   );

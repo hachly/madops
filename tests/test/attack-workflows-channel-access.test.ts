@@ -662,14 +662,12 @@ describe("grant steps racing staff's edits of the channel", () => {
 
 type Win = { document: { documentElement: { classList: { contains(name: string): boolean } } } };
 
-const HINT = "Only a Member of the channel's group can be given it; the step says so and skips anyone else.";
-
 describe('the Add action panel and the step panel', () => {
   for (const [theme, entryId, action, other] of [
     ['light', 'grant-channel', 'grant', 'revoke'],
     ['dark', 'revoke-channel', 'revoke', 'grant'],
   ] as const) {
-    it(`"Grant private channel access" and "Revoke private channel access" are entries of the Add action panel's Courses and memberships group; choosing one adds a ${action} channel-access step whose panel says what it does, offers Acme's private channels after their group's name (never an open channel or Birch's), shows its hint on a grant only, saves the channel and the action picked, and publishes (${theme})`, async () => {
+    it(`"Grant private channel access" and "Revoke private channel access" are entries of the Add action panel's Courses and memberships group; choosing one adds a ${action} channel-access step whose panel offers Acme's private channels after their group's name (never an open channel or Birch's), saves the channel and the action picked, and publishes (${theme})`, async () => {
       const coaches = await channel(studio.id, 'Head coaches');
       const step = { id: key('note'), kind: 'note', body: 'New member onboarding started', next: null };
       const made = ok<{ id: string }>(await owner().call('workflows.create', { name: `Channel onboarding ${theme} ${TAG}-${key('w')}`, type: 'marketing', from: { format: 1, triggers: [], steps: [step], settings: {} } }), 'drafting a workflow');
@@ -700,10 +698,7 @@ describe('the Add action panel and the step panel', () => {
         const actionBox = panel.getByRole('combobox', { name: 'Action', exact: true });
         const channelBox = panel.getByRole('combobox', { name: 'Private channel', exact: true });
         await channelBox.waitFor({ state: 'visible', timeout: WAIT });
-        const text = async () => (await panel.innerText()).replace(/\s+/g, ' ');
-        seen['about'] = (await text()).includes('Gives the Contact a private channel of a community group, or takes them out of it.');
         seen['action'] = (await actionBox.innerText()).trim();
-        seen['hint'] = (await text()).includes(HINT);
         await channelBox.click({ timeout: WAIT });
         await page.getByRole('option').first().waitFor({ state: 'visible', timeout: WAIT });
         await page.waitForLoadState('networkidle');
@@ -724,7 +719,7 @@ describe('the Add action panel and the step panel', () => {
         seen['actions'] = (await options.allInnerTexts()).map((t) => t.trim());
         await page.getByRole('option', { name: other === 'grant' ? 'Give access' : 'Take access away', exact: true }).click({ timeout: WAIT });
         for (let i = 0; i < 60 && (await access())[0]?.action !== other; i++) await pause(250);
-        seen['switched'] = { saved: await access(), action: (await actionBox.innerText()).trim(), hint: (await text()).includes(HINT) };
+        seen['switched'] = { saved: await access(), action: (await actionBox.innerText()).trim() };
       } finally {
         await page?.context().close().catch(() => undefined);
       }
@@ -736,14 +731,12 @@ describe('the Add action panel and the step panel', () => {
           'grant-channel': { text: 'Grant private channel access', group: 'Courses and memberships' },
           'revoke-channel': { text: 'Revoke private channel access', group: 'Courses and memberships' },
         },
-        about: true,
         action: words(action),
-        hint: action === 'grant',
         offered: { coaches: true, inner: true, general: false, birch: false },
         offeredText: undefined,
         saved: [{ action, channelId: coaches.id }],
         actions: ['Give access', 'Take access away'],
-        switched: { saved: [{ action: other, channelId: coaches.id }], action: words(other), hint: other === 'grant' },
+        switched: { saved: [{ action: other, channelId: coaches.id }], action: words(other) },
         published: true,
       });
     }, SLOW);

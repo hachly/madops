@@ -2,17 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createMarketplace } from '@mados/marketplace';
 import { defineHarnessModule } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 export default defineHarnessModule({
   name: 'marketplace',
   after: ['records', 'platform'],
-  compose({ pools }) {
-    const marketplace = createMarketplace({ pools });
+  compose() {
     return {
-      tools: marketplace.tools,
-      undoTargets: marketplace.undoTargets,
+      tools: moduleTools('marketplace'),
       makers: {
         'marketplace.reviews:developerApp': async ({ call }) => {
           const made = await call('developer-apps.create', {

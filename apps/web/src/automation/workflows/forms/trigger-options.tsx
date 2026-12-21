@@ -152,6 +152,11 @@ function useDateFields(on: boolean) {
 export const optionWords = (name: string, t: Translate, kind = ''): string =>
   (kind ? t(`automation.trigger.option.${kind}.${name}` as MessageKey) : '') || t(`automation.trigger.option.${name}` as MessageKey) || plainKey(name);
 
+const MAPPING_WORDS = {
+  email: { label: 'automation.trigger.mapping.email', example: 'automation.trigger.mapping.emailExample' },
+  phone: { label: 'automation.trigger.mapping.phone', example: 'automation.trigger.mapping.phoneExample' },
+} as const satisfies Record<'email' | 'phone', Record<'label' | 'example', MessageKey>>;
+
 export function OptionField({ option, trigger, value, onChange, readOnly }: { option: Option; trigger: Trigger; value: unknown; onChange: (v: unknown, soon?: boolean) => void; readOnly: boolean }) {
   const { t } = useApp();
   const fieldId = useId();
@@ -173,10 +178,7 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
     return (
       <div className="flex flex-col gap-2">
         <div className="flex items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-col">
-            <Label htmlFor={fieldId}>{t('automation.trigger.option.website.includeUnverified')}</Label>
-            <span className="text-caption text-text-muted">{t('automation.trigger.option.website.includeUnverifiedHint')}</span>
-          </div>
+          <Label htmlFor={fieldId}>{t('automation.trigger.option.website.includeUnverified')}</Label>
           <Switch id={fieldId} checked={value === true} disabled={readOnly} onCheckedChange={(on) => set(on ? true : undefined)} data-testid="trigger-option-includeUnverified" />
         </div>
         {value === true ? (
@@ -296,12 +298,11 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
         <legend className="text-small-medium text-text">{label}</legend>
         <div className="flex flex-col gap-2">
           {(['email', 'phone'] as const).map((field) => (
-            <Field key={field} label={t(`automation.trigger.mapping.${field}` as MessageKey)}>
-              {(id) => <Input id={id} value={str(mapping[field])} placeholder={t(`automation.trigger.mapping.${field}Example` as MessageKey)} readOnly={readOnly} onChange={(e) => write(field, e.target.value)} />}
+            <Field key={field} label={t(MAPPING_WORDS[field].label)}>
+              {(id) => <Input id={id} value={str(mapping[field])} placeholder={t(MAPPING_WORDS[field].example)} readOnly={readOnly} onChange={(e) => write(field, e.target.value)} />}
             </Field>
           ))}
         </div>
-        <p className="text-caption text-text-muted">{t('automation.trigger.mapping.hint')}</p>
       </fieldset>
     );
   }
@@ -317,7 +318,6 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
           onChange={(e) => onChange(e.target.value.split(',').map((v) => v.trim()).filter((v) => v !== ''), true)}
         />
       ),
-      t('automation.trigger.keepHint'),
     );
   }
   if (option.type === 'match') {
@@ -351,12 +351,11 @@ export function OptionField({ option, trigger, value, onChange, readOnly }: { op
           ) : null}
         </>
       ),
-      t(`automation.trigger.option.website.${option.name}Hint` as MessageKey),
     );
   }
   if (trigger.kind === 'lead-form.submitted' && option.name === 'formId') {
     return (
-      <Field label={t('automation.trigger.onlyLeadForm')} hint={t('automation.trigger.anyLeadForm')}>
+      <Field label={t('automation.trigger.onlyLeadForm')}>
         {(id) => <Input id={id} value={text} placeholder={t('automation.trigger.anyLeadFormShort')} readOnly={readOnly} data-testid="trigger-option-formId" onChange={(e) => onChange(e.target.value.trim() === '' ? undefined : e.target.value.trim())} />}
       </Field>
     );

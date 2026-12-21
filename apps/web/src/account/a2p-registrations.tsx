@@ -46,7 +46,6 @@ export function A2pRegistrationsSection() {
     <div className="flex flex-col gap-4" data-testid="settings-a2p-registrations">
       <SectionHeader
         title={t('settings.section.a2p-registrations')}
-        description={t('settings.section.a2p-registrations.description')}
         actions={
           <Select value={status} onValueChange={(v) => setStatus(v as Status | 'all')}>
             <SelectTrigger className="w-52" aria-label={t('a2pRegistrations.filter')} data-testid="a2p-registrations-status">
@@ -66,7 +65,7 @@ export function A2pRegistrationsSection() {
       <Loaded query={first}>
         {(data) =>
           data.registrations.length === 0 ? (
-            <EmptyState icon={BadgeCheck} title={t('a2pRegistrations.empty')} description={t('a2pRegistrations.emptyDescription')} />
+            <EmptyState icon={BadgeCheck} title={t('a2pRegistrations.empty')} />
           ) : (
             <Table data-testid="a2p-registrations">
               <TableHeader>

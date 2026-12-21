@@ -41,7 +41,7 @@ export function OpportunityForm({ step, set, readOnly }: FormProps) {
       <TextField
         label={t('automation.panel.opportunityName')}
         value={str(step['opportunityName'])}
-        hint={t('automation.panel.opportunityName.hint')}
+        placeholder={t('automation.panel.opportunityName.hint')}
         readOnly={readOnly}
         onChange={(name, soon) => set({ opportunityName: name === '' ? undefined : name }, soon)}
       />

@@ -7,6 +7,10 @@ if [ -e .env ]; then
   echo "selfhost/.env exists already; it holds your install's secrets, so it is left as it is." >&2
   exit 1
 fi
+if ! command -v openssl >/dev/null 2>&1; then
+  echo "Install the OpenSSL command-line tools before running this script." >&2
+  exit 1
+fi
 umask 077
 key=$(mktemp "${TMPDIR:-/tmp}/mados-key.XXXXXX")
 trap 'rm -f "$key"' EXIT
@@ -18,7 +22,7 @@ secret() { openssl rand -base64 32; }
 while IFS= read -r line; do
   case "$line" in
     POSTGRES_PASSWORD= | MADOS_DB_APP_PASSWORD= | MADOS_DB_MIGRATOR_PASSWORD= | ZITADEL_DB_PASSWORD= | \
-    MADOS_KEY_SEED= | MEILI_MASTER_KEY= | LIVE_API_KEY= | LIVE_TOKEN_SECRET=)
+    MADOS_KEY_SEED= | LIVE_TOKEN_SECRET=)
       printf '%s%s\n' "$line" "$(secret)" ;;
     MADOS_SECRETS_KEYS=) printf 'MADOS_SECRETS_KEYS=local1:%s\n' "$(secret)" ;;
     ZITADEL_MASTERKEY=) printf 'ZITADEL_MASTERKEY=%s\n' "$(openssl rand -hex 16)" ;;

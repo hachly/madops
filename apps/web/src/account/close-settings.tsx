@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Card, Icon, Input, Label, Mono, Notice } from '@mados/ui';
+import { Button, Card, Icon, Input, Label, Notice } from '@mados/ui';
 import { Download, TriangleAlert } from 'lucide-react';
 import { useId, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
@@ -27,7 +27,7 @@ interface Closed {
   walletNotice: string;
 }
 
-export function ExportOffer({ title, description, card = false }: { title?: string; description?: string; card?: boolean } = {}) {
+export function ExportOffer({ title, card = false }: { title?: string; card?: boolean } = {}) {
   const { t } = useApp();
   const api = useApi();
   const [started, setStarted] = useState<DataExport | null>(null);
@@ -57,20 +57,19 @@ export function ExportOffer({ title, description, card = false }: { title?: stri
     ) : (
       <Button variant="secondary" size={card ? 'md' : 'sm'} onClick={() => void start()} disabled={busy || shown?.status === 'running'} data-testid="close-export-start">
         <Icon icon={Download} size="sm" />
-        {shown?.status === 'running' ? t('account.close.export.running') : t('account.close.export.start')}
+        {shown?.status === 'running' ? t('account.close.export.running') : t(card ? 'account.close.export.short' : 'account.close.export.start')}
       </Button>
     );
   const refused = error ? <Notice tone="danger" title={t('account.refused')} description={error.message} /> : null;
   if (card)
     return (
-      <SettingsCard title={title ?? t('account.close.export.title')} description={description ?? t('account.close.export.description')} footer={action} data-testid="close-export">
+      <SettingsCard title={title ?? t('account.close.export.title')} footer={action} data-testid="close-export">
         {refused ? <div className="px-6 py-4">{refused}</div> : null}
       </SettingsCard>
     );
   return (
     <div className="flex flex-col gap-2 rounded-md border border-border bg-surface-subtle p-3" data-testid="close-export">
       <p className="text-body-medium text-text">{title ?? t('account.close.export.title')}</p>
-      <p className="text-body text-text-muted">{description ?? t('account.close.export.description')}</p>
       <div className="flex flex-wrap items-center gap-2">{action}</div>
       {refused}
     </div>
@@ -86,9 +85,7 @@ function WalletWarning() {
       tone="warning"
       title={t('account.close.wallet.title')}
       description={
-        <span data-testid="close-wallet-notice">
-          {balance ? t('account.close.wallet.balance', { amount: format.micros(balance.amountMicros, balance.currency) }) : t('account.close.wallet.description')}
-        </span>
+        balance ? <span data-testid="close-wallet-notice">{t('account.close.wallet.balance', { amount: format.micros(balance.amountMicros, balance.currency) })}</span> : null
       }
     />
   );
@@ -148,7 +145,7 @@ export function ClosedAccount({ closedAt, purgeAt }: { closedAt: string; purgeAt
   return (
     <div className="flex max-w-180 flex-col gap-4 px-4 py-5 md:px-6" data-testid="agency-closed">
       {reopened ? null : <ClosedNotice closed={{ closedAt, purgeAt, walletNotice: '' }} onReopened={() => setReopened(true)} />}
-      <ExportOffer card title={t('account.closed.export.title')} description={t('account.closed.export.description')} />
+      <ExportOffer card title={t('account.closed.export.title')} />
       <div>
         <Button asChild size="sm" variant="secondary">
           <AppLink href={BILLING_HREF}>{t('account.billing.open')}</AppLink>
@@ -175,7 +172,7 @@ export function CloseAccountSection() {
 
   return (
     <div className="flex max-w-180 flex-col gap-4" data-testid="settings-close-account">
-      <SectionHeader title={t('account.close.title')} description={t('account.close.description')} />
+      <SectionHeader title={t('account.close.title')} />
       <Card title={t('account.close.what')}>
         <ul className="flex list-disc flex-col gap-1 py-3 ps-8 pe-4 text-body text-text-secondary">
           <li>{t('account.close.point.pause')}</li>
@@ -211,7 +208,6 @@ export function CloseAccountSection() {
         open={open}
         onClose={() => setOpen(false)}
         title={t('account.close.confirmTitle', { name })}
-        description={t('account.close.confirmDescription')}
         submit={t('account.close.confirm')}
         tone="danger"
         disabled={name === '' || typed.trim() !== name}
@@ -236,11 +232,6 @@ export function CloseAccountSection() {
               <Label htmlFor={field}>{t('account.close.typeName', { name })}</Label>
               <Input id={field} value={typed} onChange={(e) => setTyped(e.target.value)} autoComplete="off" data-testid="close-account-name" />
               {error?.fieldMessage('confirmName') ? <p className="text-small text-danger">{error.fieldMessage('confirmName')}</p> : null}
-              {name ? (
-                <p className="text-small text-text-muted">
-                  {t('account.close.typeHint')} <Mono>{name}</Mono>
-                </p>
-              ) : null}
             </div>
           </>
         )}

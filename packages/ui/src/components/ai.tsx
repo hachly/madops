@@ -217,7 +217,7 @@ export function AiComposer({
 export interface ModelOption {
   key: string;
   name: string;
-  description: string;
+  description?: string | undefined;
 }
 
 export interface ModelPickerProps {
@@ -283,7 +283,7 @@ export function ModelPicker({ options, value, onValueChange, label, disabled = f
               >
                 <span className="flex min-w-0 flex-1 flex-col">
                   <span className="text-body text-text">{option.name}</span>
-                  <span className="text-small text-text-muted">{option.description}</span>
+                  {option.description ? <span className="text-small text-text-muted">{option.description}</span> : null}
                 </span>
                 {option.key === current.key ? <Icon icon={Check} size="sm" className="mt-0.5 text-text-accent" /> : null}
               </button>

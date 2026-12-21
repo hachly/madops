@@ -57,10 +57,10 @@ export default {
       const found = await failureNotices(h, expect, KIM, name);
       return found.length > 0 ? found : null;
     }, `a Notification to Kim naming ${name}`);
-    expect.equal(kim.length, 1, 'Kim gets one Notification');
+    expect.equal(kim.reduce((sum, n) => sum + n.count, 0), 1, 'Kim gets one Notification');
     const told = `${kim[0]?.title ?? ''} ${kim[0]?.body ?? ''}`;
     expect.ok(told.includes(name) && told.includes('First tip'), `it names the workflow and the step: ${told}`);
-    expect.equal((await failureNotices(h, expect, USER, name)).length, 0, 'Sam gets none');
+    expect.equal((await failureNotices(h, expect, USER, name)).reduce((sum, n) => sum + n.count, 0), 0, 'Sam gets none');
   },
   'workflows.errors.ac1': async ({ h, expect }) => {
     const from = await sender(h, expect);

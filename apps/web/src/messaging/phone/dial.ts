@@ -14,11 +14,17 @@ export interface DialAsk {
 type DialListener = (ask: DialAsk) => void;
 
 const listeners = new WeakMap<ReadCache, Set<DialListener>>();
+const waiting = new WeakMap<ReadCache, DialAsk>();
 
 export function onDial(cache: ReadCache, listener: DialListener): () => void {
   let heard = listeners.get(cache);
   if (!heard) listeners.set(cache, (heard = new Set()));
   heard.add(listener);
+  const asked = waiting.get(cache);
+  if (asked) {
+    waiting.delete(cache);
+    listener(asked);
+  }
   return () => {
     heard.delete(listener);
   };
@@ -29,7 +35,9 @@ export function useDial(): (ask: { contactId?: string; number?: string }) => voi
   return useCallback(
     (ask) => {
       const made: DialAsk = { ...ask, at: Date.now() };
-      listeners.get(api.cache)?.forEach((listener) => listener(made));
+      const heard = listeners.get(api.cache);
+      if (heard && heard.size > 0) heard.forEach((listener) => listener(made));
+      else waiting.set(api.cache, made);
     },
     [api.cache],
   );

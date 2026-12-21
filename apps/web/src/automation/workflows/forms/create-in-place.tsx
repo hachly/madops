@@ -39,7 +39,6 @@ export function useNewPipeline(onMade: (id: string) => void): { footer: ReactNod
       <NameDialog
         open={open}
         title={t('automation.newPipeline')}
-        description={t('automation.newPipelineDescription')}
         label={t('automation.newPipelineName')}
         initial=""
         submit={t('automation.newPipelineCreate')}

@@ -167,8 +167,8 @@ export function rang(h: Harness, carrierId: string): string[] {
 }
 
 export async function notes(h: Harness, expect: Expect, who: string, ids: readonly string[]): Promise<number> {
-  const list = expect.done<{ notifications: { recordId: string | null }[] }>(await rest(h, who).call('notifications.list', {}), `reading ${who}'s Notifications`);
-  return list.notifications.filter((n) => n.recordId !== null && ids.includes(n.recordId)).length;
+  const list = expect.done<{ notifications: { recordId: string | null; count: number }[] }>(await rest(h, who).call('notifications.list', {}), `reading ${who}'s Notifications`);
+  return list.notifications.filter((n) => n.recordId !== null && ids.includes(n.recordId)).reduce((sum, n) => sum + n.count, 0);
 }
 
 export function carried(h: Harness, carrierId: string) {

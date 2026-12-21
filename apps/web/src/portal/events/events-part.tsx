@@ -73,7 +73,6 @@ export function EventsPart() {
         empty={(d) => d.events.length === 0}
         icon={CalendarDays}
         emptyTitle={t('portal.events.empty')}
-        emptyDescription={t('portal.events.emptyDescription')}
         emptyAction={
           <Button variant="primary" onClick={() => setEditing('new')}>
             {t('portal.event.new')}

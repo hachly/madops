@@ -20,6 +20,13 @@ import { useBusinessZone } from '../../shared/business-zone.ts';
 const KINDS = ['personal', 'round-robin', 'class', 'collective', 'menu'] as const;
 type Kind = (typeof KINDS)[number];
 const ICONS = { personal: User, 'round-robin': Repeat, class: GraduationCap, collective: Users, menu: Store } as const;
+const WORDS = {
+  personal: ['calendars.new.personal', 'calendars.new.personal.what'],
+  'round-robin': ['calendars.new.round-robin', 'calendars.new.round-robin.what'],
+  class: ['calendars.new.class', 'calendars.new.class.what'],
+  collective: ['calendars.new.collective', 'calendars.new.collective.what'],
+  menu: ['calendars.new.menu', 'calendars.new.menu.what'],
+} as const satisfies Record<Kind, readonly [MessageKey, MessageKey]>;
 
 export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: boolean; onClose: () => void; onCreated: (id: string) => void; onMenu: () => void }) {
   const { t } = useApp();
@@ -42,7 +49,7 @@ export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: 
     setError(null);
     onClose();
   };
-  const options: ChoiceCardOption[] = KINDS.map((k) => ({ value: k, icon: ICONS[k], title: t(`calendars.new.${k}` as MessageKey), description: t(`calendars.new.${k}.what` as MessageKey), example: t(`calendars.new.${k}.example` as MessageKey) }));
+  const options: ChoiceCardOption[] = KINDS.map((k) => ({ value: k, icon: ICONS[k], title: t(WORDS[k][0]), description: t(WORDS[k][1]) }));
   const next = () => {
     if (kind === 'menu') {
       close();
@@ -82,7 +89,7 @@ export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: 
   };
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : close())}>
-      <DialogContent title={step === 'kind' ? t('calendars.settings.new') : t(`calendars.new.${kind ?? 'personal'}` as MessageKey)} closeLabel={t('shell.close')} className="sm:max-w-200" data-testid="create-calendar-dialog">
+      <DialogContent title={step === 'kind' ? t('calendars.settings.new') : t(WORDS[kind ?? 'personal'][0])} closeLabel={t('shell.close')} className="sm:max-w-200" data-testid="create-calendar-dialog">
         {step === 'kind' ? (
           <div className="flex flex-col gap-4">
             <ChoiceCards label={t('calendars.new.kinds')} options={options} value={kind} onValueChange={(v) => setKind(v as Kind)} />
@@ -110,7 +117,6 @@ export function NewCalendarDialog({ open, onClose, onCreated, onMenu }: { open: 
             ) : (
               <PersonPicker label={t('calendars.settings.teamMember')} value={userIds[0] ?? null} onChange={(id) => setUserIds(id ? [id] : [])} />
             )}
-            <p className="text-small text-text-muted">{t('calendars.new.later')}</p>
             <CreateFooter onBack={() => setStep('kind')} onCancel={close} action={t('calendars.createSubmit')} disabled={!name.trim() || (many && userIds.length === 0)} busy={busy} testId="create-calendar-submit" />
           </form>
         )}

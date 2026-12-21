@@ -28,13 +28,11 @@ export function ReportShareDialog({ report, onClose }: { report: Report; onClose
   return (
     <Frame
       title={t('money.report.share')}
-      description={t('money.reports.shareDescription')}
       testId="report-share-dialog"
       error={error}
       onClose={onClose}
       onSave={() => void run({ tool: 'reports.update', input: { id: report.id, version: report.version, shares }, done: (r) => t('money.report.shared', { name: r.name }) })}
     >
-      {shares.length === 0 ? <p className="text-body text-text-muted">{t('money.reports.sharedWithNoOne')}</p> : null}
       <ul className="flex flex-col gap-2" aria-label={t('money.report.sharedWith')}>
         {shares.map((s) => (
           <li key={s.userId ?? `role:${s.roleId ?? ''}`} className="flex flex-wrap items-center justify-between gap-2" data-testid="report-share-row" data-kind={s.userId ? 'user' : 'role'}>

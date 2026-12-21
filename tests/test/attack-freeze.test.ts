@@ -2,11 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createTenantDatabase, type TenantDatabase } from '@mados/db';
 import { appendAction } from '@mados/outbox';
 import { newId } from '@mados/shared';
 import type { ToolContext } from '@mados/tools';
-import pg from 'pg';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { Harness } from '../src/index.ts';
 import { approvalOf } from './attack-approvals.ts';
@@ -315,25 +313,11 @@ describe('appendAction with tenantEntered', () => {
 
 describe('named statements and the seal on one pooled connection', () => {
   let one: Harness;
-  let pool: pg.Pool | null = null;
-
   beforeAll(async () => {
-    const holder = { url: '' };
-    let single: TenantDatabase | null = null;
-    one = await bootFreeze({
-      runtimeDatabase: () => ({
-        withTenantClient: (ctx, fn) => {
-          pool ??= new pg.Pool({ connectionString: holder.url, max: 1 });
-          single ??= createTenantDatabase(pool);
-          return single.withTenantClient(ctx, fn);
-        },
-      }),
-    });
-    holder.url = one.database.app;
+    one = await bootFreeze({ runtimeFault: 'single-client' });
   });
 
   afterAll(async () => {
-    await pool?.end();
     await one.close();
   });
 

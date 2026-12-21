@@ -19,18 +19,24 @@ interface Kind {
   tool: ToolName;
   key: string;
   icon: LucideIcon;
+  about?: MessageKey;
+  shows?: (row: Record<string, unknown>) => boolean;
 }
+
+const ON_CHANNELS_PAGE = new Set(['whatsapp', 'facebook', 'instagram', 'telegram', 'tiktok']);
+const onChannelsPage = (row: Record<string, unknown>) => typeof row['channel'] === 'string' && (ON_CHANNELS_PAGE.has(row['channel']) || row['channel'].startsWith('provider:'));
+const notRidingAlong = (row: Record<string, unknown>) => row['provider'] !== 'google-meet';
 
 const KINDS: readonly Kind[] = [
   { id: 'payments', section: 'payment-accounts', tool: 'payments.accounts.list', key: 'accounts', icon: CreditCard },
   { id: 'phone', section: 'phone-numbers', tool: 'phone-numbers.list', key: 'numbers', icon: Phone },
-  { id: 'channels', section: 'channels', tool: 'channel-accounts.list', key: 'channelAccounts', icon: MessagesSquare },
-  { id: 'email', section: 'email', tool: 'mailboxes.list', key: 'mailboxes', icon: Mail },
-  { id: 'calendars', section: 'calendar-sync', tool: 'calendars.connections.list', key: 'connections', icon: CalendarSync },
+  { id: 'channels', section: 'channels', tool: 'channel-accounts.list', key: 'channelAccounts', icon: MessagesSquare, about: 'connections.channels.description', shows: onChannelsPage },
+  { id: 'email', section: 'email', tool: 'mailboxes.list', key: 'mailboxes', icon: Mail, about: 'connections.email.description' },
+  { id: 'calendars', section: 'calendar-sync', tool: 'calendars.connections.list', key: 'connections', icon: CalendarSync, about: 'connections.calendars.description', shows: notRidingAlong },
   { id: 'social', section: 'social-accounts', tool: 'social-accounts.list', key: 'accounts', icon: Share2 },
   { id: 'reviews', section: 'review-sites', tool: 'review-sources.list', key: 'sources', icon: Star },
   { id: 'ads', section: 'ad-accounts', tool: 'ad-accounts.list', key: 'adAccounts', icon: Megaphone },
-  { id: 'ai', section: 'ai-connectors', tool: 'connectors.list', key: 'connectors', icon: Bot },
+  { id: 'ai', section: 'ai-connectors', tool: 'connectors.list', key: 'connectors', icon: Bot, about: 'connections.ai.description' },
   { id: 'slack', section: 'slack', tool: 'slack.connections.list', key: 'connections', icon: Hash },
 ];
 
@@ -43,7 +49,7 @@ export function ConnectionsSection() {
   return (
     <SettingsSection data-testid="connections">
       {probe}
-      <SectionHeader title={t('settings.section.connections')} description={t('settings.section.connections.description')} />
+      <SectionHeader title={t('settings.section.connections')} />
       <ul className="grid grid-cols-1 gap-6 md:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
         {shown.map((k) => (
           <ConnectionCard key={k.id} kind={k} />
@@ -53,12 +59,19 @@ export function ConnectionsSection() {
   );
 }
 
+const LIVE = new Set(['connected', 'healthy', 'ready', 'active']);
+const TO_RECONNECT = new Set(['needs-reconnect', 'revoked', 'failing', 'broken']);
+
+const statusOf = (row: unknown): string | null => (typeof row === 'object' && row !== null && typeof (row as { status?: unknown }).status === 'string' ? (row as { status: string }).status : null);
+
 function ConnectionCard({ kind }: { kind: Kind }) {
   const { t } = useApp();
   const { subAccountId } = useParams({ strict: false });
   const read = useNamedToolQuery<Record<string, unknown>>(kind.tool, {});
   const list = read.data?.[kind.key];
-  const count = Array.isArray(list) ? list.length : null;
+  const rows: unknown[] | null = Array.isArray(list) ? list.filter((r) => !kind.shows || (typeof r === 'object' && r !== null && kind.shows(r as Record<string, unknown>))) : null;
+  const count = rows === null ? null : rows.filter((r) => statusOf(r) === null || LIVE.has(statusOf(r) ?? '')).length;
+  const toReconnect = rows === null ? 0 : rows.filter((r) => TO_RECONNECT.has(statusOf(r) ?? '')).length;
   return (
     <li className="flex flex-col gap-4 rounded-lg border border-border bg-surface p-6 shadow-card" data-testid={`connection-${kind.id}`} data-count={count ?? undefined}>
       <div className="flex items-center gap-3">
@@ -66,13 +79,19 @@ function ConnectionCard({ kind }: { kind: Kind }) {
           <Icon icon={kind.icon} className="size-icon-lg" />
         </span>
         <span className="min-w-0 flex-1 truncate text-heading text-text">{t(`connections.${kind.id}` as MessageKey)}</span>
-        {count === null ? null : count > 0 ? <Badge tone="success">{t('connections.connected', { count: String(count) })}</Badge> : <Badge>{t('connections.none')}</Badge>}
+        {toReconnect > 0 ? (
+          <Badge tone="danger" data-testid={`connection-${kind.id}-to-reconnect`}>
+            {t('connections.toReconnect', { count: String(toReconnect) })}
+          </Badge>
+        ) : count ? (
+          <Badge tone="success">{t('connections.connected', { count: String(count) })}</Badge>
+        ) : null}
       </div>
-      <p className="flex-1 text-small text-text-muted">{t(`connections.${kind.id}.description` as MessageKey)}</p>
+      {kind.about ? <p className="text-small text-text-muted">{t(kind.about)}</p> : null}
       {subAccountId ? (
-        <Button asChild variant="secondary" className="w-full">
+        <Button asChild variant="secondary" className="mt-auto w-full">
           <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section: kind.section }} data-testid={`connection-${kind.id}-open`}>
-            {count === 0 ? t('connections.connect') : t('connections.manage')}
+            {count === 0 && toReconnect === 0 ? t('connections.connect') : t('connections.manage')}
           </Link>
         </Button>
       ) : null}

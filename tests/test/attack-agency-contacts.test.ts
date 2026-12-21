@@ -159,28 +159,27 @@ describe('Create Sub-account, step two', () => {
     }
   }, 300_000);
 
-  it('an address with a street and no city is stopped at the city field before anything is sent; with its city and country it goes to clients.create, and clients.get answers it', async () => {
+  it("an address with a street and no country is stopped at the country field before anything is sent; with its country and no city it goes to clients.create as given, in the country's currency, and clients.get answers it", async () => {
     const o = await createDialog();
     try {
       const name = 'Quayside Opticians';
       await o.page.locator('#client-name').fill(name);
       await o.page.locator('#client-street').fill('14 Quay Street');
       await o.page.getByTestId('create-client-submit').click();
-      const cityAlert = rowOf(o.page, '#client-city').getByRole('alert');
-      const stopped = await cityAlert.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
-      expect(stopped, `the city field asks for a city; the page says: ${await words(o.page)}`).toBe(true);
-      expect(bodiesOf(o.sent, 'clients.create'), 'nothing sent while the city is missing').toEqual([]);
-      await o.page.locator('#client-city').fill('Bristol');
+      const countryAlert = rowOf(o.page, '#client-country').getByRole('alert');
+      const stopped = await countryAlert.waitFor({ state: 'visible', timeout: 10_000 }).then(() => true, () => false);
+      expect(stopped, `the country field asks for a country; the page says: ${await words(o.page)}`).toBe(true);
+      expect(bodiesOf(o.sent, 'clients.create'), 'nothing sent while the country is missing').toEqual([]);
       await o.page.locator('#client-postal').fill('BS1 4DJ');
       await o.page.locator('#client-country').click();
       await o.page.keyboard.type('United Kingdom');
       await o.page.getByRole('option', { name: /United Kingdom/ }).first().click();
       const { status, body } = await submitted(o);
       expect(status, `created; the page says: ${await words(o.page)}`).toBe(200);
-      const sentAddress = bodiesOf(o.sent, 'clients.create').map((b) => [b['address'], b['country']]);
-      expect(sentAddress, 'one clients.create with the address and its country').toEqual([[{ lines: ['14 Quay Street'], city: 'Bristol', postalCode: 'BS1 4DJ', region: null, country: 'GB' }, 'GB']]);
-      const got = ok<{ address: unknown }>(await rest(h, OWNER).call('clients.get', { id: answered(body, 'id') }), 'the new client read back');
-      expect(got.address).toMatchObject({ lines: ['14 Quay Street'], city: 'Bristol', postalCode: 'BS1 4DJ', country: 'GB' });
+      const sent = bodiesOf(o.sent, 'clients.create').map((b) => [b['address'], b['country'], b['currency']]);
+      expect(sent, "one clients.create with the address as given, its country and the country's currency").toEqual([[{ lines: ['14 Quay Street'], city: '', postalCode: 'BS1 4DJ', region: null, country: 'GB' }, 'GB', 'GBP']]);
+      const got = ok<{ address: unknown; currency: string }>(await rest(h, OWNER).call('clients.get', { id: answered(body, 'id') }), 'the new client read back');
+      expect({ address: got.address, currency: got.currency }).toMatchObject({ address: { lines: ['14 Quay Street'], city: '', postalCode: 'BS1 4DJ', country: 'GB' }, currency: 'GBP' });
     } finally {
       await o.page.close();
     }

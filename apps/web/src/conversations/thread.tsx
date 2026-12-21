@@ -6,10 +6,12 @@ import { UNREAD_FILE, UNREAD_SENT_FILE, isWalletStop } from '@mados/shared';
 import { Avatar, Badge, Button, Dialog, DialogContent, Icon, Input, Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger, Mono, Notice, Popover, PopoverContent, PopoverTrigger, Skeleton, Tooltip, cn } from '@mados/ui';
 import { Link, useNavigate } from '@tanstack/react-router';
 import { AlarmClock, ArrowLeft, Ban, CalendarClock, CalendarDays, Check, CircleAlert, Copy, CreditCard, ExternalLink, FileText, ListChecks, MessageSquareQuote, Newspaper, NotebookPen, Play, type LucideIcon, CheckCheck, Clock, Download, EyeOff, Eye, Link2, Mail, MoreHorizontal, Phone, PhoneIncoming, PhoneMissed, PhoneOutgoing, Reply, RotateCcw, Send, ShieldAlert, Sparkles, Star, Trash2, UserMinus, UserPlus, UserRound, Voicemail, X } from 'lucide-react';
-import { Fragment, useRef, useState, type PointerEvent } from 'react';
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type PointerEvent } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
-import type { ToolInput, ToolName, ToolOutput } from '../api/tools.generated.ts';
+import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
+import { usePrepareOnIntent } from '../routes/intent.ts';
+import { contactPanel } from '../routes/screens.ts';
 import { channelIcon } from './channel-icon.ts';
 import { ChatText } from './chat-text.tsx';
 import { EmailBody } from './email-body.tsx';
@@ -21,31 +23,17 @@ import { RecordingPlayer, TranscriptButton } from '../messaging/phone/recording.
 import { useDial } from '../messaging/phone/dial.ts';
 import { DropDialog } from '../messaging/phone/voicemail-drop.tsx';
 import { clock } from '../messaging/phone/types.ts';
-import { useChange } from '../records/page/side-cards.tsx';
 import { photoOf } from '../shared/contact-avatar.tsx';
 import { ProfileHandle } from './social-profile.tsx';
 import { ContactAvatar, ContactName, useExport } from './inbox-list.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { contactKind } from '../records/kinds.ts';
 import { SendAgainButton, TopUpLink } from './not-sent.tsx';
-import { channelText, CONVERSATION_READS, NOT_SENT, type Conversation, type Message, type MessageStatus } from './types.ts';
+import { channelText, NOT_SENT, type Conversation, type Message, type MessageStatus } from './types.ts';
 import { ReadNotice } from '../settings/access.tsx';
 import { PersonPicker, usePeople } from '../shared/people.tsx';
 
-export function useConversationChange() {
-  const api = useApi();
-  const change = useChange();
-  return <N extends ToolName>(tool: N, input: ToolInput<N>, done: string, answered?: (result: ToolOutput<N>) => void) =>
-    change({
-      tool,
-      input,
-      done,
-      after: (result) => {
-        if (result !== null) answered?.(result);
-        api.cache.invalidate(...CONVERSATION_READS, 'tickets.get');
-      },
-    });
-}
+import { useConversationChange } from './change.ts';
 
 function placeMessage(api: ReturnType<typeof useApi>, message: ToolOutput<'social-comments.hide'>): void {
   api.cache.update<ToolOutput<'conversations.messages.list'>>('conversations.messages.list', (data) => ({
@@ -55,7 +43,7 @@ function placeMessage(api: ReturnType<typeof useApi>, message: ToolOutput<'socia
 }
 
 function assigneeText(t: ReturnType<typeof useApp>['t'], assigneeId: string | null, me: string, nameOf: (id: string) => string | undefined, namesLoading: boolean): string | null {
-  if (assigneeId === null) return t('conversations.assignee.nobody');
+  if (assigneeId === null) return null;
   if (assigneeId === me) return t('conversations.assignee.you');
   const name = nameOf(assigneeId);
   if (name !== undefined) return t('conversations.assignee.named', { name });
@@ -144,6 +132,7 @@ export function ThreadHeader({ conversation, onContact }: { conversation: Conver
   const navigate = useNavigate();
   const dial = useDial();
   const exportAs = useExport();
+  const contactIntent = usePrepareOnIntent(onContact ? contactPanel.prepare : null);
   const [dropping, setDropping] = useState(false);
   const [linking, setLinking] = useState(false);
   const [assigning, setAssigning] = useState(false);
@@ -182,9 +171,11 @@ export function ThreadHeader({ conversation, onContact }: { conversation: Conver
           <Icon icon={channelIcon(conversation.channel)} size="xs" className="hidden shrink-0 max-sm:inline" aria-hidden />
           <span className="truncate max-sm:sr-only">{t(channelText(conversation.channel))}</span>
           <ProfileHandle conversation={conversation} />
-          <span className={cn('shrink-0', spam && 'text-danger')} data-testid="conversation-status">
-            {t(`conversations.status.${conversation.status}` as MessageKey)}
-          </span>
+          {conversation.status === 'open' ? null : (
+            <span className={cn('shrink-0', spam && 'text-danger')} data-testid="conversation-status">
+              {t(`conversations.status.${conversation.status}` as MessageKey)}
+            </span>
+          )}
           {assignment !== null ? <span className="hidden truncate sm:inline" data-testid="conversation-assignee">{assignment}</span> : null}
         </div>
       </div>
@@ -232,7 +223,7 @@ export function ThreadHeader({ conversation, onContact }: { conversation: Conver
           </Button>
         )}
         {onContact ? (
-          <Button size="icon-sm" variant="ghost" className={cn('xl:hidden', TAP)} aria-label={t('conversations.contact.label')} onClick={onContact} data-testid="contact-open-panel">
+          <Button size="icon-sm" variant="ghost" className={cn('xl:hidden', TAP)} aria-label={t('conversations.contact.label')} {...contactIntent} onClick={onContact} data-testid="contact-open-panel">
             <Icon icon={UserRound} size="sm" />
           </Button>
         ) : null}
@@ -391,20 +382,21 @@ function MessageProblems({ message }: { message: Message }) {
   if (message.status === 'blocked') {
     const reason = message.statusReason ?? null;
     const words = reason === null ? undefined : NOT_SENT[reason];
+    const olderTexting = reason === null && (message.channel === 'sms' || message.channel === 'mms') && /\bA2P\b/.test(message.statusDetail ?? '');
     return (
       <Notice
         tone="danger"
         className="mt-1"
         data-testid="message-blocked"
         title={t('conversations.state.blockedTitle')}
-        description={words ? t(words) : message.statusDetail ? message.statusDetail.replace(/^Not sent[:.]\s*/i, '') : t('conversations.state.blocked')}
+        description={words ? t(words) : olderTexting ? t('conversations.notSent.texting') : message.statusDetail ? message.statusDetail.replace(/^Not sent[:.]\s*/i, '') : t('conversations.state.blocked')}
         action={
           isWalletStop(reason) ? (
-            <span className="flex flex-wrap items-center gap-2">
+            <span className="flex max-w-80 flex-wrap items-center gap-2">
               <TopUpLink reason={reason} detail={message.statusDetail} />
               <SendAgainButton messageId={message.id} />
             </span>
-          ) : reason === 'texting-held' ? (
+          ) : reason === 'texting-held' || olderTexting ? (
             <span className="flex flex-wrap items-center gap-2">
               <Button asChild size="sm" variant="secondary" className="pointer-coarse:h-control">
                 <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId: api.subAccountId, section: 'phone-registration' }} data-testid="message-register">
@@ -420,8 +412,7 @@ function MessageProblems({ message }: { message: Message }) {
   }
   if (NOT_REACHED.has(message.status)) {
     return (
-      <span className="flex items-center gap-1 text-caption text-danger" data-testid="message-failed">
-        <Icon icon={CircleAlert} size="xs" className="shrink-0" />
+      <span className="text-caption text-danger" data-testid="message-failed">
         {message.statusDetail ?? t(`conversations.state.${message.status}` as MessageKey)}
       </span>
     );
@@ -429,7 +420,6 @@ function MessageProblems({ message }: { message: Message }) {
   if (message.status === 'scheduled') {
     return (
       <span className="flex items-center gap-1 text-caption text-text-muted" data-testid="message-scheduled">
-        <Icon icon={Clock} size="xs" className="shrink-0" />
         {message.scheduledFor ? t('conversations.state.scheduledFor', { time: format.dateTime(new Date(message.scheduledFor)) }) : t('conversations.state.scheduled')}
         <Button size="sm" variant="ghost" className="pointer-coarse:h-control" data-testid="cancel-scheduled" onClick={() => void run('conversations.scheduled.cancel', { messageId: message.id }, t('conversations.scheduled.cancelled'))}>
           <Icon icon={X} size="sm" />
@@ -537,7 +527,9 @@ function useSwipeToReply(onReply: () => void) {
 function OpenOnFacebook({ message }: { message: Message }) {
   const { t } = useApp();
   const post = usePost(message);
-  const url = message.channel === 'facebook' ? (post.data?.commentUrl ?? null) : null;
+  if (message.channel !== 'facebook') return null;
+  if (post.loading) return <span aria-hidden className="size-control-sm shrink-0 pointer-coarse:size-control" />;
+  const url = post.data?.commentUrl ?? null;
   if (url === null) return null;
   return (
     <Button asChild size="icon-sm" variant="ghost" className={TAP}>
@@ -559,21 +551,31 @@ const QUOTE = 'flex h-12 w-72 max-w-full min-w-0 items-center gap-2 rounded-sm b
 function CommentPostQuote({ message }: { message: Pick<Message, 'id' | 'channel'> }) {
   const { t } = useApp();
   const post = usePost(message);
-  const [broken, setBroken] = useState(false);
+  const src = post.data?.found ? post.data.imageUrl : null;
+  const [thumbnail, setThumbnail] = useState<{ src: string; state: 'ready' | 'failed' | 'slow' } | null>(null);
+  const waiting = src !== null && thumbnail?.src !== src;
+  useEffect(() => {
+    if (!waiting) return;
+    const timer = setTimeout(() => setThumbnail({ src, state: 'slow' }), 150);
+    return () => clearTimeout(timer);
+  }, [src, waiting]);
   const label = <span className="truncate text-caption-medium text-text-accent">{t('conversations.comment.onPost')}</span>;
   if (!POST_CHANNELS.has(message.channel) || post.error) return <span className="flex min-w-0">{label}</span>;
+  const placeholder = (
+    <span className="flex min-w-0 flex-1 flex-col gap-1.5">
+      <Skeleton className="w-24" />
+      <Skeleton className="w-full" />
+    </span>
+  );
   if (!post.data) {
     return (
       <span className={QUOTE} role="status" aria-label={t('conversations.comment.post.loading')} data-testid="comment-post-loading">
         <Skeleton className="size-9 shrink-0 rounded-xs" />
-        <span className="flex min-w-0 flex-1 flex-col gap-1.5">
-          <Skeleton className="w-24" />
-          <Skeleton className="w-full" />
-        </span>
+        {placeholder}
       </span>
     );
   }
-  const { found, text, imageUrl, video, url } = post.data;
+  const { found, text, video, url } = post.data;
   const network = t(channelText(message.channel));
   if (!found) {
     return (
@@ -583,31 +585,47 @@ function CommentPostQuote({ message }: { message: Pick<Message, 'id' | 'channel'
       </span>
     );
   }
-  const picture = imageUrl !== null && !broken;
+  const picture = src !== null && (thumbnail?.src !== src || thumbnail.state !== 'failed');
+  const state = waiting ? 'comment-post-loading' : 'comment-post';
   const body = (
     <>
       <span className="relative flex size-9 shrink-0 items-center justify-center overflow-hidden rounded-xs bg-chip text-text-muted">
-        {picture ? <img src={imageUrl} alt="" loading="lazy" referrerPolicy="no-referrer" className="size-full object-cover" onError={() => setBroken(true)} data-testid="comment-post-image" /> : <Icon icon={Newspaper} size="sm" />}
-        {video ? (
+        {picture ? (
+          <img
+            key={src}
+            src={src}
+            alt=""
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            className="size-full object-cover"
+            onLoad={() => setThumbnail({ src, state: 'ready' })}
+            onError={() => setThumbnail({ src, state: 'failed' })}
+            data-testid="comment-post-image"
+          />
+        ) : <Icon icon={Newspaper} size="sm" />}
+        {waiting ? <Skeleton className="absolute inset-0 size-full" /> : null}
+        {video && !waiting ? (
           <span className="glass absolute inset-0 m-auto flex size-4 items-center justify-center rounded-full text-text" data-testid="comment-post-video">
             <Icon icon={Play} size="xs" />
           </span>
         ) : null}
       </span>
-      <span className="flex min-w-0 flex-1 flex-col">
-        {label}
-        <span className="truncate text-small text-text-secondary" data-testid="comment-post-text">
-          {text ?? t('conversations.comment.post.open')}
+      {waiting ? placeholder : (
+        <span className="flex min-w-0 flex-1 flex-col">
+          {label}
+          <span className="truncate text-small text-text-secondary" data-testid="comment-post-text">
+            {text ?? t('conversations.comment.post.open')}
+          </span>
         </span>
-      </span>
+      )}
     </>
   );
   return url ? (
-    <a href={url} target="_blank" rel="noopener noreferrer" className={cn(QUOTE, 'transition-colors hover:bg-hover')} aria-label={t('conversations.comment.post.openOn', { network })} data-testid="comment-post">
+    <a href={url} target="_blank" rel="noopener noreferrer" className={cn(QUOTE, 'transition-colors hover:bg-hover')} aria-label={t('conversations.comment.post.openOn', { network })} aria-busy={waiting || undefined} data-testid={state}>
       {body}
     </a>
   ) : (
-    <span className={QUOTE} data-testid="comment-post">
+    <span className={QUOTE} aria-busy={waiting || undefined} data-testid={state}>
       {body}
     </span>
   );
@@ -676,7 +694,6 @@ function CallBody({ message }: { message: Message }) {
         {call?.logged ? <Badge>{t('conversations.call.logged')}</Badge> : null}
       </span>
       {call?.outcome ? <span className="text-caption">{t('conversations.call.outcome', { outcome: call.outcome })}</span> : null}
-      {call?.noVoicemail ? <span className="text-caption" data-testid="call-no-voicemail">{t('conversations.call.noVoicemail')}</span> : null}
       {call?.recordingUnavailable || call?.recordingState === 'failed' ? <span className="text-caption">{t('conversations.call.recordingFailed')}</span> : null}
       {call?.recordingState === 'not-consented' ? <span className="text-caption">{t('conversations.call.notConsented')}</span> : null}
       {call && (call.recording || words) ? (
@@ -718,9 +735,9 @@ function AiInfoBody({ messageId }: { messageId: string }) {
     <div className="flex flex-col gap-2 text-small" data-testid="ai-info">
       <span className="text-title-sm text-text">{t('conversations.ai.title')}</span>
       <span className="text-text-secondary">{t('conversations.ai.agent', { name: data.agent.name, version: data.agent.version })}</span>
-      <div className="flex flex-col gap-1">
-        <span className="text-caption-medium text-text-muted">{t('conversations.ai.sources')}</span>
-        {data.sources.length ? (
+      {data.sources.length ? (
+        <div className="flex flex-col gap-1">
+          <span className="text-caption-medium text-text-muted">{t('conversations.ai.sources')}</span>
           <ul className="flex flex-col gap-0.5">
             {data.sources.map((source) => (
               <li key={`${source.kind}:${source.id}`} className="truncate text-text">
@@ -728,13 +745,11 @@ function AiInfoBody({ messageId }: { messageId: string }) {
               </li>
             ))}
           </ul>
-        ) : (
-          <span className="text-text-muted">{t('conversations.ai.noSources')}</span>
-        )}
-      </div>
-      <div className="flex flex-col gap-1">
-        <span className="text-caption-medium text-text-muted">{t('conversations.ai.tools')}</span>
-        {data.tools.length ? (
+        </div>
+      ) : null}
+      {data.tools.length ? (
+        <div className="flex flex-col gap-1">
+          <span className="text-caption-medium text-text-muted">{t('conversations.ai.tools')}</span>
           <span className="flex flex-wrap gap-1">
             {data.tools.map((tool) => (
               <Badge key={tool}>
@@ -742,10 +757,8 @@ function AiInfoBody({ messageId }: { messageId: string }) {
               </Badge>
             ))}
           </span>
-        ) : (
-          <span className="text-text-muted">{t('conversations.ai.noTools')}</span>
-        )}
-      </div>
+        </div>
+      ) : null}
       <span className="flex items-center justify-between gap-2 border-t border-border pt-2">
         <span className="text-text-muted">{t('conversations.ai.cost')}</span>
         <Mono className="text-mono-meta text-text">{format.micros(data.cost.amountMicros, data.cost.currency)}</Mono>
@@ -754,10 +767,7 @@ function AiInfoBody({ messageId }: { messageId: string }) {
   );
 }
 
-interface Place {
-  first: boolean;
-  last: boolean;
-}
+const NO_MESSAGES: readonly Message[] = [];
 
 function BubbleMeta({ message, channel }: { message: Message; channel: string }) {
   const { t, format } = useApp();
@@ -792,24 +802,24 @@ function BubbleMeta({ message, channel }: { message: Message; channel: string })
   );
 }
 
-function Entry({
+const Entry = memo(function Entry({
   message,
   onReply,
   repliesWanted = false,
   folded = false,
   channel,
-  place = { first: true, last: true },
-  name = '',
-  messages = [],
+  first,
+  last,
+  quote,
 }: {
   message: Message;
   onReply: (message: Message) => void;
   repliesWanted?: boolean;
   folded?: boolean;
   channel: string;
-  place?: Place;
-  name?: string;
-  messages?: readonly Message[];
+  first: boolean;
+  last: boolean;
+  quote: { name: string; messages: readonly Message[] } | null;
 }) {
   const { t, format } = useApp();
   const api = useApi();
@@ -881,7 +891,6 @@ function Entry({
         <div className={cn('flex items-center gap-1 text-caption text-text-muted', email && outbound && 'self-end')}>
           {message.channel !== channel ? <span>{t(channelText(message.channel))}</span> : null}
           <time dateTime={message.at}>{format.dateTime(at)}</time>
-          {email && outbound && message.mailboxId !== null && message.author === null ? <span data-testid="message-from-mailbox">{t('conversations.email.fromMailbox')}</span> : null}
           {message.writtenByAi ? <AiInfoButton messageId={message.id} /> : null}
           <StatusMark message={message} />
           {actions}
@@ -908,8 +917,8 @@ function Entry({
     if (lines.at(-1) === (outbound ? UNREAD_SENT_FILE : UNREAD_FILE)) body = lines.slice(0, -1).join('\n');
   }
   return (
-    <li className={cn('group/message flex items-end gap-2 outline-none first:mt-0', place.first ? 'mt-4' : 'mt-1', outbound && 'flex-row-reverse')} tabIndex={-1} data-testid="message" data-direction={message.direction}>
-      {inbound ? place.last ? <ContactAvatar contactId={message.contactId} size={30} /> : <span aria-hidden className="w-avatar-30 shrink-0" /> : null}
+    <li className={cn('group/message flex items-end gap-2 outline-none first:mt-0', first ? 'mt-4' : 'mt-1', outbound && 'flex-row-reverse')} tabIndex={-1} data-testid="message" data-direction={message.direction}>
+      {inbound ? last ? <ContactAvatar contactId={message.contactId} size={30} /> : <span aria-hidden className="w-avatar-30 shrink-0" /> : null}
       <div className={cn('flex min-w-0 flex-col gap-1', outbound ? 'items-end' : 'items-start')}>
         <div className={cn('flex min-w-0 max-w-full items-center gap-1 pointer-coarse:flex-wrap', outbound && 'flex-row-reverse')}>
           <div
@@ -926,7 +935,7 @@ function Entry({
               </span>
             ) : null}
             {message.comment ? <CommentPostQuote message={message} /> : null}
-            {message.commentReply === 'public' ? <ReplyQuote message={message} name={name} messages={messages} /> : null}
+            {quote ? <ReplyQuote message={message} {...quote} /> : null}
             {message.kind === 'feedback' ? (
               <span className="text-caption-medium" data-testid="feedback-entry">
                 {message.rating === null ? t('conversations.feedback.title') : t('conversations.feedback.rated', { rating: message.rating })}
@@ -961,7 +970,7 @@ function Entry({
       {linkDialog}
     </li>
   );
-}
+});
 
 const ACTIVITY_ICONS = {
   appointment: CalendarClock,
@@ -975,6 +984,22 @@ const ACTIVITY_ICONS = {
 type ActivityType = keyof typeof ACTIVITY_ICONS;
 const ACTIVITY_TYPES = Object.keys(ACTIVITY_ICONS) as ActivityType[];
 
+const ActivityEntry = memo(function ActivityEntry({ type, summary, at }: { type: ActivityType; summary: string; at: string }) {
+  const { format } = useApp();
+  return (
+    <li className="mt-4 flex justify-center first:mt-0" data-testid="thread-activity" data-type={type}>
+      <span className="inline-flex max-w-full items-center gap-2 text-small text-text-muted">
+        <Icon icon={ACTIVITY_ICONS[type]} size="sm" className="shrink-0 text-text-muted" />
+        <span className="min-w-0 truncate">{summary}</span>
+        <span aria-hidden className="shrink-0">
+          ·
+        </span>
+        <Mono className="shrink-0 text-mono-meta text-text-muted">{format.time(new Date(at))}</Mono>
+      </span>
+    </li>
+  );
+});
+
 type ThreadShow = 'all' | 'messages' | 'activity';
 const SHOWS: readonly ThreadShow[] = ['all', 'messages', 'activity'];
 
@@ -982,7 +1007,38 @@ type ThreadItem = { kind: 'message'; at: string; message: Message } | { kind: 'a
 
 const bubbleOf = (m: Message) => !(m.channel === 'email' && m.kind === 'message') && m.kind !== 'call' && m.kind !== 'voicemail' && !(m.kind === 'comment' && m.direction === 'internal');
 
-export function Thread({ conversation, onReply, repliesWanted = false, newCount = 0 }: { conversation: Conversation; onReply: (message: Message) => void; repliesWanted?: boolean; newCount?: number }) {
+function useReadWhenVisible(id: string, messageId: string | undefined) {
+  const api = useApi();
+  const view = useRef<HTMLDivElement>(null);
+  const lastRead = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const element = view.current;
+    if (!messageId || !element || lastRead.current === messageId) return;
+    let active = true;
+    const observer = new IntersectionObserver(([entry]) => {
+      if (!active || !entry?.isIntersecting || !entry.intersectionRect.height || document.hidden || lastRead.current === messageId || view.current !== element) return;
+      lastRead.current = messageId;
+      observer.disconnect();
+      void api.call('conversations.get', { id }).then(() => api.cache.invalidate('conversations.list'), () => {
+        if (lastRead.current === messageId) lastRead.current = undefined;
+      });
+    });
+    const observe = () => {
+      observer.disconnect();
+      if (!document.hidden && lastRead.current !== messageId) observer.observe(element);
+    };
+    observe();
+    document.addEventListener('visibilitychange', observe);
+    return () => {
+      active = false;
+      document.removeEventListener('visibilitychange', observe);
+      observer.disconnect();
+    };
+  }, [id, messageId, api]);
+  return view;
+}
+
+export function Thread({ conversation, onReply, markWhenVisible = false, repliesWanted = false, newCount = 0 }: { conversation: Conversation; onReply: (message: Message) => void; repliesWanted?: boolean; newCount?: number; markWhenVisible?: boolean }) {
   const { t, format } = useApp();
   const [show, setShow] = useState<ThreadShow>('all');
   const entries = useToolQuery('conversations.messages.list', { conversationId: conversation.id, limit: 200 });
@@ -990,13 +1046,20 @@ export function Thread({ conversation, onReply, repliesWanted = false, newCount 
   const contact = useToolQuery('contacts.get', { id: conversation.contactId });
   const photo = photoOf(contact.data);
   const filesKnown = contact.data !== undefined || contact.error !== null;
-  const messages = entries.data?.messages ?? [];
+  const messages = entries.data?.messages ?? NO_MESSAGES;
+  const unread = markWhenVisible && conversation.unreadCount > 0 && show !== 'activity' ? conversation.lastMessage?.id : undefined;
+  const view = useReadWhenVisible(conversation.id, unread && messages.some((m) => m.id === unread) ? unread : undefined);
   const name = contact.data ? contactKind.name(contact.data) : '';
+  const quote = useMemo(() => ({ name, messages }), [name, messages]);
   const attached = new Set(messages.flatMap((m) => m.attachments.flatMap((a) => (a.fileId ? [a.fileId] : []))));
-  const firstNewRef = useRef<string | null | undefined>(undefined);
+  const lastAtOpen = useRef(conversation.lastMessage?.id);
+  const firstNewRef = useRef<string | null | undefined>(newCount > 0 ? undefined : null);
   if (firstNewRef.current === undefined && entries.data) {
-    const incoming = messages.filter((m) => m.direction === 'inbound');
-    firstNewRef.current = newCount > 0 ? (incoming[Math.max(0, incoming.length - newCount)]?.id ?? null) : null;
+    const end = lastAtOpen.current ? messages.findIndex((m) => m.id === lastAtOpen.current) : messages.length - 1;
+    if (end >= 0) {
+      const incoming = messages.slice(0, end + 1).filter((m) => m.direction === 'inbound');
+      firstNewRef.current = incoming[Math.max(0, incoming.length - newCount)]?.id ?? null;
+    }
   }
   const firstNew = firstNewRef.current ?? null;
   const newestEmail = messages.findLast((m) => m.channel === 'email' && m.kind === 'message')?.id ?? null;
@@ -1026,7 +1089,7 @@ export function Thread({ conversation, onReply, repliesWanted = false, newCount 
           </Button>
         ))}
       </div>
-      <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto px-3 py-4 md:px-6" data-testid="thread">
+      <div className="flex min-h-0 flex-1 flex-col-reverse overflow-y-auto px-3 py-4 md:px-6" ref={view} data-testid="thread">
         <div className="flex flex-col gap-4">
           {entries.error ? <ReadNotice title={t('conversations.thread.error')} error={entries.error} /> : null}
           {entries.loading ? <Skeleton className="h-16 w-1/2" /> : null}
@@ -1040,7 +1103,6 @@ export function Thread({ conversation, onReply, repliesWanted = false, newCount 
               const joins = (other: ThreadItem | undefined) =>
                 item.kind === 'message' && other?.kind === 'message' && bubbleOf(item.message) && bubbleOf(other.message) && other.message.direction === item.message.direction && new Date(other.at).toDateString() === day;
               const firstNewHere = item.kind === 'message' && item.message.id === firstNew;
-              const place = { first: !joins(before) || firstNewHere, last: !joins(after) || (after?.kind === 'message' && after.message.id === firstNew) };
               return (
                 <Fragment key={item.kind === 'message' ? item.message.id : `activity-${item.id}`}>
                   {before === undefined || new Date(before.at).toDateString() !== day ? (
@@ -1054,16 +1116,7 @@ export function Thread({ conversation, onReply, repliesWanted = false, newCount 
                     </li>
                   ) : null}
                   {item.kind === 'activity' ? (
-                    <li className="mt-4 flex justify-center first:mt-0" data-testid="thread-activity" data-type={item.type}>
-                      <span className="inline-flex max-w-full items-center gap-2 text-small text-text-muted">
-                        <Icon icon={ACTIVITY_ICONS[item.type]} size="sm" className="shrink-0 text-text-muted" />
-                        <span className="min-w-0 truncate">{item.summary}</span>
-                        <span aria-hidden className="shrink-0">
-                          ·
-                        </span>
-                        <Mono className="shrink-0 text-mono-meta text-text-muted">{format.time(new Date(item.at))}</Mono>
-                      </span>
-                    </li>
+                    <ActivityEntry type={item.type} summary={item.summary} at={item.at} />
                   ) : (
                     <>
                       {item.message.id === firstNew ? (
@@ -1078,9 +1131,9 @@ export function Thread({ conversation, onReply, repliesWanted = false, newCount 
                         repliesWanted={repliesWanted}
                         folded={item.message.channel === 'email' && item.message.id !== newestEmail}
                         channel={conversation.channel}
-                        place={place}
-                        name={name}
-                        messages={messages}
+                        first={!joins(before) || firstNewHere}
+                        last={!joins(after) || (after?.kind === 'message' && after.message.id === firstNew)}
+                        quote={item.message.commentReply === 'public' ? quote : null}
                       />
                     </>
                   )}

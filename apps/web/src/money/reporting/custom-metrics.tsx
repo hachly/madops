@@ -2,8 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
-import { ChartLine, Ellipsis, Plus } from 'lucide-react';
+import { Badge, Button, Dialog, DialogContent, FieldRow, Icon, Input, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton } from '@mados/ui';
+import { Ellipsis, Plus } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
@@ -39,7 +39,6 @@ export function CustomMetricsSection() {
     <SettingsSection width="form" data-testid="custom-metrics">
       <SectionHeader
         title={t('settings.section.custom-metrics')}
-        description={t('settings.section.custom-metrics.description')}
         actions={
           <Button variant="primary" onClick={() => setEditing('new')} data-testid="custom-metric-new">
             <Icon icon={Plus} size="sm" />
@@ -51,7 +50,6 @@ export function CustomMetricsSection() {
       {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       <SettingsList>
         {!query.data && !query.error ? <Skeleton className="m-4 h-24" /> : null}
-        {query.data && custom.length === 0 ? <EmptyState icon={ChartLine} title={t('money.metric.empty')} description={t('money.metric.emptyDescription')} data-testid="custom-metrics-empty" /> : null}
         {custom.length ? (
           <ul className="flex flex-col divide-y divide-border" aria-label={t('settings.section.custom-metrics')}>
             {custom.map((m) => (
@@ -152,7 +150,7 @@ function MetricDialog({ metric, all, onClose }: { metric: CustomMetric | null; a
   const fieldError = (path: string) => error?.fieldMessage(path) ?? null;
   return (
     <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={metric ? t('money.metric.edit') : t('money.metric.new')} description={t('money.metric.dialogDescription')} closeLabel={t('shell.close')} data-testid="custom-metric-dialog">
+      <DialogContent title={metric ? t('money.metric.edit') : t('money.metric.new')} closeLabel={t('shell.close')} data-testid="custom-metric-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {

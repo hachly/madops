@@ -87,7 +87,7 @@ export function CallOutcomesSection() {
   };
   return (
     <SettingsSection width="form" data-testid="settings-call-outcomes">
-      <SectionHeader title={t('settings.section.call-outcomes')} description={t('settings.section.call-outcomes.description')} />
+      <SectionHeader title={t('settings.section.call-outcomes')} />
       <ReadOnlyNotice />
       {list.error ? <ReadError error={list.error} onRetry={() => void list.refresh()} /> : null}
       <SettingsList
@@ -116,7 +116,7 @@ export function CallOutcomesSection() {
         {list.loading ? (
           <Skeleton className="m-4 h-16" />
         ) : outcomes.length === 0 ? (
-          <EmptyState icon={ListChecks} title={t('messaging.outcomes.none')} description={t('messaging.outcomes.noneDescription')} />
+          <EmptyState icon={ListChecks} title={t('messaging.outcomes.none')} />
         ) : (
           <ul className="flex flex-col divide-y divide-border" aria-label={t('settings.section.call-outcomes')}>
             {outcomes.map((o) => (
@@ -339,7 +339,7 @@ export function TicketSlaSection() {
   const version = read.data ? JSON.stringify(read.data) : '';
   return (
     <SettingsSection width="form" data-testid="settings-ticket-sla">
-      <SectionHeader title={t('settings.section.ticket-sla')} description={t('settings.section.ticket-sla.description')} />
+      <SectionHeader title={t('settings.section.ticket-sla')} />
       <ReadOnlyNotice />
       {read.error ? <ReadError error={read.error} onRetry={() => void read.refresh()} /> : null}
       {read.data ? <SlaForm key={version} policy={read.data} readOnly={refused !== null} /> : read.error ? null : <Skeleton className="h-40 w-full" />}

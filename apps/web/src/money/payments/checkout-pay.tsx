@@ -17,7 +17,7 @@ import { errorOf, useMoney, type Money } from '../common.tsx';
 import { BankCheckFrame, bankCheckOver } from './bank-check.tsx';
 import { type CheckoutTheme, payWords } from './checkout-theme.ts';
 import { feeFor } from './processing-fee.ts';
-import { VisitorPage } from './visitor-page.tsx';
+import { VisitorPage, pageBusiness } from './visitor-page.tsx';
 
 interface CheckoutLine {
   id: string;
@@ -41,8 +41,10 @@ interface Checkout {
 interface CheckoutPage {
   theme: CheckoutTheme;
   business: string;
+  businessLogoUrl: string | null;
   checkout: Checkout;
   fieldsUrl: string | null;
+  provider: string | null;
   returnUrl: string | null;
   agreement: string | null;
   askPayer: boolean;
@@ -264,7 +266,7 @@ export function CheckoutPayScreen() {
 
   const c = page?.checkout;
   return (
-    <VisitorPage title={t('money.checkout.title')} testId="checkout-pay" theme={page?.theme}>
+    <VisitorPage title={t('money.checkout.title')} testId="checkout-pay" theme={page?.theme} business={pageBusiness(page)}>
       {missing ? (
         <Notice tone="danger" title={t('money.checkout.notFound')} description={t('money.checkout.notFoundDescription')} />
       ) : page === null || c === undefined ? (
@@ -311,12 +313,11 @@ export function CheckoutPayScreen() {
           </dl>
           {check ? (
             <div className="flex flex-col gap-3">
-              <Notice tone="info" title={t('money.check.title')} description={t('money.check.description')} />
+              <Notice tone="info" title={t('money.check.title')} />
               <BankCheckFrame url={check} title={t('money.check.title')} frame={checkFrame} />
             </div>
           ) : page.check && client ? (
             <div className="flex flex-col gap-3">
-              <Notice tone="info" title={t('money.check.title')} description={t('money.check.description')} />
               {error ? <Notice tone="danger" title={t('money.checkout.refused')} description={error} /> : null}
               <Button variant="primary" disabled={busy} onClick={() => page.check && void confirm(client, page, [page.check.url])}>
                 {t('money.check.title')}
@@ -324,7 +325,7 @@ export function CheckoutPayScreen() {
             </div>
           ) : page.awaiting ? (
             <div className="flex flex-col gap-2" data-testid="checkout-awaiting">
-              <Notice tone="info" title={t('money.checkout.awaiting', { method: t(`money.method.${page.awaiting.method}` as MessageKey) })} description={t('money.checkout.awaitingDescription', { business: page.business })} />
+              <Notice tone="info" title={t('money.checkout.awaiting', { method: t(`money.method.${page.awaiting.method}` as MessageKey) })} description={t('money.checkout.awaitingDescription')} />
               {page.awaiting.instructions ? <p className="text-body whitespace-pre-line text-text">{page.awaiting.instructions}</p> : null}
             </div>
           ) : c.status === 'closed' ? (
@@ -334,7 +335,7 @@ export function CheckoutPayScreen() {
               <Notice
                 tone="success"
                 title={t('money.checkout.paid')}
-                description={t(processing ? 'money.checkout.processing' : 'money.checkout.paidDescription', { business: page.business })}
+                description={t(processing ? 'money.checkout.processing' : 'money.checkout.paidDescription')}
               />
               {added ? <Notice tone="success" title={t('money.checkout.upsellAdded', { name: added })} /> : null}
               {error ? <Notice tone="danger" title={t('money.checkout.refused')} description={error} /> : null}
@@ -367,7 +368,6 @@ export function CheckoutPayScreen() {
                 void pay();
               }}
             >
-              <p className="text-body text-text-muted">{t('money.checkout.description', { business: page.business })}</p>
               {page.askPayer ? (
                 <fieldset className="grid grid-cols-2 gap-3" data-testid="checkout-payer">
                   <div className="flex flex-col gap-1">

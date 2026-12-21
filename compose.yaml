@@ -39,46 +39,5 @@ services:
       retries: 30
     restart: unless-stopped
 
-  meilisearch:
-    image: getmeili/meilisearch:v1.55.0@sha256:ff546679970126f8822e15d1b6a06bfbff1f2ce2e43f810cfb5258012f92de5c
-    environment:
-      MEILI_ENV: development
-      MEILI_NO_ANALYTICS: "true"
-      MEILI_MAX_INDEXING_MEMORY: ${MADOS_MEILI_INDEXING_MEMORY:-512Mb}
-      MEILI_MAX_INDEXING_THREADS: ${MADOS_MEILI_INDEXING_THREADS:-2}
-    ports:
-      - "127.0.0.1:${MADOS_MEILI_PORT:-57700}:7700"
-    mem_limit: ${MADOS_MEILI_MEMORY:-1g}
-    cpus: ${MADOS_MEILI_CPUS:-2}
-    volumes:
-      - meilidata:/meili_data
-    healthcheck:
-      test: ["CMD", "curl", "--fail", "--silent", "http://127.0.0.1:7700/health"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-    restart: unless-stopped
-
-  centrifugo:
-    profiles: [live]
-    image: centrifugo/centrifugo:v6.10.2@sha256:34b84f823515927266ce3abfb840fd9e0acabb58805e7e896f5de731217a627d
-    command: ["centrifugo", "--config", "/centrifugo/config.yaml"]
-    environment:
-      CENTRIFUGO_HTTP_API_KEY: ${LIVE_API_KEY:-local-live-api-key}
-      CENTRIFUGO_CLIENT_TOKEN_HMAC_SECRET_KEY: ${LIVE_TOKEN_SECRET:-local-live-token-secret}
-    ports:
-      - "127.0.0.1:${MADOS_LIVE_PORT:-58000}:8000"
-    volumes:
-      - ./packages/platform/live/centrifugo.yaml:/centrifugo/config.yaml:ro
-    mem_limit: 256m
-    cpus: 1
-    healthcheck:
-      test: ["CMD", "wget", "--quiet", "--spider", "http://127.0.0.1:8000/health"]
-      interval: 2s
-      timeout: 3s
-      retries: 30
-    restart: unless-stopped
-
 volumes:
   pgdata-debian:
-  meilidata:

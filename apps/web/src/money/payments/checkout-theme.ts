@@ -26,12 +26,21 @@ export interface PageLook {
   logoUrl: string | null;
 }
 
-export function pageLook(theme: CheckoutTheme | null | undefined, brand: Pick<Brand, 'logoUrl' | 'background'>): PageLook {
+export function pageLook(theme: CheckoutTheme | null | undefined, businessLogoUrl: string | null, brand: Pick<Brand, 'background'>): PageLook {
   const accent = theme?.accent && HEX.test(theme.accent) ? theme.accent.toLowerCase() : null;
   const text = accent ? accentText(accent) : null;
   const css = accent && text ? brandStyleSheet({ light: { accent, accentText: text } }, `[${THEME_SCOPE}]`) : '';
   const background = theme?.background && HEX.test(theme.background) ? theme.background.toLowerCase() : (brand.background ?? null);
-  return { css, background, logoUrl: theme?.logoUrl ?? brand.logoUrl ?? null };
+  return { css, background, logoUrl: theme?.logoUrl ?? businessLogoUrl };
+}
+
+export function darkBackground(background: string): boolean {
+  const n = Number.parseInt(background.slice(1), 16);
+  const [r, g, b] = [(n >> 16) & 255, (n >> 8) & 255, n & 255].map((c) => {
+    const v = c / 255;
+    return v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+  }) as [number, number, number];
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b < 0.18;
 }
 
 export function payWords(theme: CheckoutTheme | null | undefined, amount: string): string | null {

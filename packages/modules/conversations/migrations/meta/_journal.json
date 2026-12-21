@@ -372,6 +372,27 @@
       "when": 1798600600100,
       "tag": "0053_missed_calls_have_no_recording",
       "breakpoints": false
+    },
+    {
+      "idx": 53,
+      "version": "7",
+      "when": 1798600700100,
+      "tag": "0054_inbox_status_counts",
+      "breakpoints": false
+    },
+    {
+      "idx": 54,
+      "version": "7",
+      "when": 1798600800100,
+      "tag": "0055_waiting_messages",
+      "breakpoints": false
+    },
+    {
+      "idx": 55,
+      "version": "7",
+      "when": 1798600801100,
+      "tag": "0056_cloud_setup",
+      "breakpoints": false
     }
   ]
 }

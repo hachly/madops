@@ -97,12 +97,10 @@ function MessagePreview({ header, body, buttons, examples, testId }: { header: H
 export function TemplateSheet({ template, readOnly, onClose }: { template: Template | null; readOnly: boolean; onClose: () => void }) {
   const { t } = useApp();
   const named = useTemplateName();
-  const languageName = useLanguageName();
   return (
     <Sheet open={template !== null} onOpenChange={(next) => (next ? null : onClose())}>
       <SheetContent
         title={template ? named(template.name) : ''}
-        {...(template ? { description: `${languageName(template.language)} · ${t(`messaging.templates.kind.${template.category}` as MessageKey)}` } : {})}
         closeLabel={t('shell.close')}
         className="md:w-120"
         data-testid="template-details"
@@ -136,7 +134,6 @@ function TemplateDetails({ template: tpl, readOnly, onClose }: { template: Templ
         </span>
         {tpl.status === 'rejected' ? <Notice tone="danger" title={t('messaging.templates.rejectedTitle')} description={tpl.rejectionReason ?? t('messaging.templates.noReason')} data-testid="template-rejected" /> : null}
         {tpl.status === 'paused' ? <Notice tone="warning" title={t('messaging.templates.pausedTitle')} description={tpl.rejectionReason ?? t('messaging.templates.noReason')} data-testid="template-paused" /> : null}
-        {tpl.status === 'pending' ? <Notice tone="info" title={t('messaging.templates.pendingTitle')} description={t('messaging.templates.pendingHint')} /> : null}
         {tpl.categoryChanged ? <Notice tone="info" title={t('messaging.templates.categoryChanged', { category })} /> : null}
       </div>
       <section className="flex flex-col gap-2">

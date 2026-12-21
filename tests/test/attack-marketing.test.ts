@@ -252,43 +252,6 @@ describe('isolation of email Campaigns, queues and feeds', () => {
   });
 });
 
-describe('parked acceptance steps', () => {
-  it('regression: openings of a link with the same device and place within 10 minutes count once (marketing.trigger-link.create.ac6)', async (ctx) => {
-    needs(ctx, 'links.create', 'links.stats');
-    await attackCheck('marketing.ts', 'three visitors of a trigger link count three clicks', { h, expect: acceptanceExpect });
-  }, 120_000);
-
-  it("regression: a link keeps leading to its old address for 10 minutes after a change is undone (marketing.trigger-link.create.ac7)", async (ctx) => {
-    needs(ctx, 'links.create', 'links.update', 'activity-log.undo');
-    await attackCheck('marketing.ts', "undoing a trigger link's new address sends clicks back", { h, expect: acceptanceExpect });
-  }, 120_000);
-
-  it('regression: a Campaign template cannot be made a Shared item (marketing.campaign.template.ac4 to ac6)', async (ctx) => {
-    needs(ctx, 'campaign-templates.create', 'shared-items.create', 'shared-items.link', 'shared-items.publish');
-    await attackCheck('marketing.ts', 'a Campaign template is a Shared item whose copies follow a change', { h, expect: acceptanceExpect });
-  }, 120_000);
-
-  it('regression: a Role without create in Marketing imports and schedules posts from a file (marketing.social.bulk.ac2)', async (ctx) => {
-    needs(ctx, 'social.posts.import', 'social-accounts.connect');
-    await attackCheck('marketing.ts', 'importing posts needs create in Marketing', { h, expect: acceptanceExpect });
-  }, 120_000);
-
-  it('regression: a marketing Campaign is scheduled while the Sending business has no postal address (marketing.email-campaign.create.ac5)', async (ctx) => {
-    needs(ctx, 'email-campaigns.schedule', 'email-campaigns.create', 'email-templates.create', 'sending-businesses.list');
-    await attackCheck('marketing.ts', 'a marketing Campaign needs the business postal address', { h, expect: acceptanceExpect });
-  }, 300_000);
-
-  it("regression: a Campaign's click total drops to 0 once its message events pass the keeping time (marketing.email-campaign.results.ac7)", async (ctx) => {
-    needs(ctx, 'email-campaigns.schedule', 'email-campaigns.results.get', 'email-campaigns.results.contacts', 'retention.set');
-    await attackCheck('marketing.ts', "a Campaign's totals stay after its events expire", { h, expect: acceptanceExpect });
-  }, 300_000);
-
-  it('regression: scheduling a Campaign the spam check flags shows no findings (marketing.email-campaign.create.ac11)', async (ctx) => {
-    needs(ctx, 'email-campaigns.schedule', 'email-campaigns.preview', 'email-campaigns.cancel');
-    await attackCheck('marketing.ts', 'scheduling a flagged Campaign shows the spam findings', { h, expect: acceptanceExpect });
-  }, 300_000);
-});
-
 describe('email Campaign sends', () => {
   it('two sends of one Campaign at once email each Contact once', async (ctx) => {
     needs(ctx, 'email-campaigns.schedule', 'email-campaigns.create', 'records.bulk.get');

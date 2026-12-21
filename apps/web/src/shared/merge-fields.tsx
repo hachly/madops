@@ -61,7 +61,7 @@ export function MergeFieldPicker({ for: kind = 'message', onPick, disabled = fal
   const fields = list.data?.fields ?? [];
   const extra = useContext(ExtraMergeFields).filter((group) => group.fields.length > 0);
   return (
-    <Menu>
+    <Menu modal={false}>
       <MenuTrigger asChild>
         {compact ? (
           <Button size="icon-sm" variant="ghost" disabled={disabled} aria-label={t('shared.mergeFields.insert')} title={t('shared.mergeFields.insert')} data-testid="merge-fields-open">

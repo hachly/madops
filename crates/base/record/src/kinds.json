@@ -1,0 +1,417 @@
+[
+ [
+  "contact",
+  {
+   "module": "contacts",
+   "word": "contact",
+   "words": "contacts",
+   "table": "contacts",
+   "columns": {
+    "firstName": "first_name",
+    "lastName": "last_name",
+    "email": "email",
+    "phone": "phone",
+    "city": "city",
+    "type": "type",
+    "companyName": "company_name",
+    "dateOfBirth": "date_of_birth",
+    "source": "source",
+    "timeZone": "time_zone",
+    "lastActivityAt": "last_activity_at",
+    "emailStatus": "email_status",
+    "emailCheckedAt": "email_checked_at",
+    "engagementScore": "(coalesce((SELECT cs.score FROM contact_scores cs WHERE cs.sub_account_id = tt.sub_account_id AND cs.account_id = tt.account_id AND cs.contact_id = tt.id), 0))"
+   },
+   "readable": {
+    "address": "address",
+    "emails": "emails",
+    "phones": "phones"
+   },
+   "name": "coalesce(nullif(btrim(coalesce(t.first_name, '') || ' ' || coalesce(t.last_name, '')), ''), t.email, t.phone)",
+   "nameParts": [
+    [
+     "firstName",
+     "lastName"
+    ],
+    [
+     "email"
+    ],
+    [
+     "phone"
+    ]
+   ],
+   "dateColumns": [
+    "dateOfBirth"
+   ],
+   "timeColumns": [
+    "lastActivityAt",
+    "emailCheckedAt"
+   ],
+   "numberColumns": [
+    "engagementScore"
+   ],
+   "beside": {
+    "engagementScore": {
+     "table": "contact_scores",
+     "record": "contact_id",
+     "value": "score",
+     "missing": 0,
+     "lines": "contact-score"
+    }
+   },
+   "listColumns": {
+    "email": "emails",
+    "phone": "phones"
+   },
+   "folded": {
+    "firstName": "first_name_folded",
+    "lastName": "last_name_folded",
+    "city": "city_folded",
+    "companyName": "company_name_folded"
+   },
+   "valueTables": {
+    "email": {
+     "table": "contact_values",
+     "record": "contact_id",
+     "value": "value",
+     "kind": "email"
+    },
+    "phone": {
+     "table": "contact_values",
+     "record": "contact_id",
+     "value": "value",
+     "kind": "phone"
+    }
+   },
+   "searched": [
+    "firstName",
+    "lastName",
+    "city",
+    "companyName",
+    "email",
+    "phone"
+   ]
+  }
+ ],
+ [
+  "company",
+  {
+   "module": "companies",
+   "word": "company",
+   "words": "companies",
+   "table": "companies",
+   "columns": {
+    "name": "name",
+    "domain": "domain",
+    "phone": "phone",
+    "email": "email",
+    "city": "city"
+   },
+   "folded": {
+    "name": "name_folded",
+    "city": "city_folded",
+    "domain": "domain",
+    "email": "email",
+    "phone": "phone"
+   },
+   "searched": [
+    "name",
+    "city",
+    "domain",
+    "email",
+    "phone"
+   ],
+   "name": "t.name",
+   "nameParts": [
+    [
+     "name"
+    ]
+   ]
+  }
+ ],
+ [
+  "opportunity",
+  {
+   "module": "opportunities",
+   "word": "opportunity",
+   "words": "opportunities",
+   "table": "opportunities",
+   "logged": {
+    "value": [
+     "amountMicros"
+    ],
+    "stageEnteredAt": [
+     "stageHistory"
+    ]
+   },
+   "sortSnapshotKeys": {
+    "value": "amountMicros"
+   },
+   "columns": {
+    "name": "name",
+    "pipelineId": "pipeline_id",
+    "stageId": "stage_id",
+    "status": "status",
+    "lostReason": "lost_reason",
+    "value": "amount_micros",
+    "contactId": "contact_id",
+    "companyId": "company_id",
+    "expectedCloseDate": "expected_close_date",
+    "closedOn": "closed_on",
+    "source": "source",
+    "probability": "probability",
+    "stageEnteredAt": "stage_entered_at",
+    "statusChangedAt": "status_changed_at",
+    "updatedAt": "updated_at",
+    "closeDateSlips": "close_date_slips",
+    "closeDateSlipDays": "close_date_slip_days",
+    "forecastProbability": "((SELECT coalesce(CASE WHEN p.own_probability THEN tt.probability END,\n  (SELECT (s.st ->> 'probability')::numeric FROM jsonb_array_elements(p.stages) s(st) WHERE s.st ->> 'id' = tt.stage_id::text LIMIT 1), 0)\n  FROM pipelines p WHERE p.sub_account_id = tt.sub_account_id AND p.account_id = tt.account_id AND p.id = tt.pipeline_id)::float8)",
+    "daysSinceStageChange": "(greatest(0, (now() AT TIME ZONE 'UTC')::date - (tt.stage_entered_at AT TIME ZONE 'UTC')::date))",
+    "daysSinceStatusChange": "(greatest(0, (now() AT TIME ZONE 'UTC')::date - (tt.status_changed_at AT TIME ZONE 'UTC')::date))",
+    "daysSinceUpdate": "(greatest(0, (now() AT TIME ZONE 'UTC')::date - (tt.updated_at AT TIME ZONE 'UTC')::date))"
+   },
+   "figures": {
+    "weightedValue": {
+     "column": "(floor((tt.amount_micros::numeric * (SELECT coalesce(CASE WHEN p.own_probability THEN tt.probability END,\n  (SELECT (s.st ->> 'probability')::numeric FROM jsonb_array_elements(p.stages) s(st) WHERE s.st ->> 'id' = tt.stage_id::text LIMIT 1), 0)\n  FROM pipelines p WHERE p.sub_account_id = tt.sub_account_id AND p.account_id = tt.account_id AND p.id = tt.pipeline_id) + 50) / 100))",
+     "money": true
+    },
+    "daysToWin": {
+     "column": "(CASE WHEN tt.status = 'won' AND tt.closed_on IS NOT NULL THEN greatest(0, tt.closed_on - (SELECT (r2.created_at AT TIME ZONE 'UTC')::date\n  FROM records r2 WHERE r2.sub_account_id = tt.sub_account_id AND r2.account_id = tt.account_id AND r2.id = tt.id)) END)"
+    },
+    "stagesEntered": {
+     "column": "(SELECT string_agg(DISTINCT h.e ->> 'stageId', ',' ORDER BY h.e ->> 'stageId') FROM jsonb_array_elements(tt.stage_history) h(e))"
+    }
+   },
+   "name": "t.name",
+   "nameParts": [
+    [
+     "name"
+    ]
+   ],
+   "numberColumns": [
+    "value",
+    "probability",
+    "closeDateSlips",
+    "closeDateSlipDays",
+    "forecastProbability",
+    "daysSinceStageChange",
+    "daysSinceStatusChange",
+    "daysSinceUpdate"
+   ],
+   "moneyColumns": [
+    "value"
+   ],
+   "lowercaseColumns": [
+    "status"
+   ],
+   "uuidColumns": [
+    "pipelineId",
+    "stageId",
+    "contactId",
+    "companyId"
+   ],
+   "dateColumns": [
+    "expectedCloseDate",
+    "closedOn"
+   ],
+   "timeColumns": [
+    "expectedCloseDate",
+    "closedOn",
+    "stageEnteredAt",
+    "statusChangedAt",
+    "updatedAt"
+   ],
+   "references": {
+    "contact": "contact_id",
+    "company": "company_id"
+   }
+  }
+ ],
+ [
+  "task",
+  {
+   "module": "tasks",
+   "word": "task",
+   "words": "tasks",
+   "table": "tasks",
+   "columns": {
+    "title": "title",
+    "statusId": "status_id",
+    "done": "done",
+    "overdue": "(tt.due_at < now() AND NOT tt.done)",
+    "priority": "priority",
+    "dueAt": "due_at",
+    "projectId": "project_id",
+    "parentId": "parent_id",
+    "assigneeIds": "assignee_ids",
+    "recordIds": "record_ids"
+   },
+   "name": "t.title",
+   "nameParts": [
+    [
+     "title"
+    ]
+   ],
+   "booleanColumns": [
+    "done",
+    "overdue"
+   ],
+   "timeColumns": [
+    "dueAt"
+   ],
+   "uuidColumns": [
+    "statusId",
+    "projectId",
+    "parentId"
+   ],
+   "arrayColumns": [
+    "assigneeIds",
+    "recordIds"
+   ]
+  }
+ ],
+ [
+  "project",
+  {
+   "module": "projects",
+   "word": "project",
+   "words": "projects",
+   "table": "projects",
+   "columns": {
+    "name": "name",
+    "recordId": "record_id",
+    "private": "private",
+    "folderId": "folder_id",
+    "startOn": "start_on",
+    "dueOn": "due_on",
+    "memberIds": "member_ids"
+   },
+   "name": "t.name",
+   "nameParts": [
+    [
+     "name"
+    ]
+   ],
+   "booleanColumns": [
+    "private"
+   ],
+   "dateColumns": [
+    "startOn",
+    "dueOn"
+   ],
+   "timeColumns": [
+    "startOn",
+    "dueOn"
+   ],
+   "uuidColumns": [
+    "recordId",
+    "folderId"
+   ],
+   "arrayColumns": [
+    "memberIds"
+   ]
+  }
+ ],
+ [
+  "ticket",
+  {
+   "module": "tickets",
+   "word": "ticket",
+   "words": "tickets",
+   "table": "tickets",
+   "columns": {
+    "subject": "subject"
+   },
+   "name": "t.subject",
+   "nameParts": [
+    [
+     "subject"
+    ]
+   ]
+  }
+ ],
+ [
+  "booking",
+  {
+   "module": "calendars",
+   "word": "booking",
+   "words": "bookings",
+   "table": "bookings",
+   "columns": {
+    "status": "status"
+   },
+   "noCustomFields": true
+  }
+ ],
+ [
+  "product",
+  {
+   "module": "payments",
+   "word": "product",
+   "words": "products",
+   "table": "payments.products",
+   "columns": {
+    "name": "name",
+    "description": "description",
+    "price": "(SELECT min(pp.amount_micros) FROM payments.prices pp WHERE pp.sub_account_id = tt.sub_account_id AND pp.account_id = tt.account_id AND pp.product_id = tt.id AND pp.active AND pp.deleted_at IS NULL)"
+   },
+   "name": "t.name",
+   "nameParts": [
+    [
+     "name"
+    ]
+   ],
+   "numberColumns": [
+    "price"
+   ],
+   "moneyColumns": [
+    "price"
+   ]
+  }
+ ],
+ [
+  "prospect",
+  {
+   "module": "marketing",
+   "word": "prospect",
+   "words": "prospects",
+   "table": "prospects",
+   "columns": {
+    "name": "name",
+    "category": "category",
+    "city": "city",
+    "address": "address",
+    "phone": "phone",
+    "email": "email",
+    "website": "website"
+   },
+   "folded": {
+    "name": "name_folded",
+    "city": "city_folded",
+    "category": "category_folded"
+   },
+   "name": "t.name",
+   "nameParts": [
+    [
+     "name"
+    ]
+   ]
+  }
+ ],
+ [
+  "affiliate",
+  {
+   "module": "marketing",
+   "word": "affiliate",
+   "words": "affiliates",
+   "table": "affiliates",
+   "columns": {
+    "programId": "program_id",
+    "contactId": "contact_id",
+    "status": "status",
+    "coupon": "coupon"
+   },
+   "name": "(SELECT p.name FROM affiliate_programs p WHERE p.sub_account_id = t.sub_account_id AND p.account_id = t.account_id AND p.id = t.program_id)"
+  }
+ ]
+]

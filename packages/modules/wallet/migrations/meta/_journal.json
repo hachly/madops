@@ -281,6 +281,13 @@
       "when": 1797980013000,
       "tag": "0040_exchange_rates",
       "breakpoints": false
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797980014000,
+      "tag": "0041_cloud_overview",
+      "breakpoints": false
     }
   ]
 }

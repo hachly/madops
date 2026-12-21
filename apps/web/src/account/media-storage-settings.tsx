@@ -34,7 +34,6 @@ export function MediaStorageSection() {
     <div className="flex flex-col gap-4" data-testid="settings-media-storage">
       <SectionHeader
         title={t('settings.section.media-storage')}
-        description={t('settings.section.media-storage.description')}
         actions={
           <div className="relative w-60" role="search">
             <Icon icon={Search} size="sm" className="pointer-events-none absolute start-2.5 top-1/2 -translate-y-1/2 text-text-muted" />

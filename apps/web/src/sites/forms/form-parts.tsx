@@ -107,9 +107,8 @@ export function FormSettings({ form }: { form: Form }) {
               ))}
           </FieldRow>
           <FieldRow label={t('sites.form.contactless')} htmlFor="form-contactless">
-            <div className="flex min-h-control items-center gap-2">
+            <div className="flex min-h-control items-center">
               <Switch id="form-contactless" checked={contactless} onCheckedChange={setContactless} />
-              <span className="text-small text-text-muted">{t('sites.form.contactlessHint')}</span>
             </div>
           </FieldRow>
         </div>
@@ -146,18 +145,15 @@ export function FormSettings({ form }: { form: Form }) {
   );
 }
 
-export function FormChecks({ form }: { form: Form }) {
+export function FormChecks({ form, onFix }: { form: Form; onFix: (fix: string) => void }) {
   const { t } = useApp();
   const act = useAct();
   const checks = useToolQuery('sites.forms.check', { id: form.id });
   return (
     <section className="flex max-w-3xl flex-col gap-3" data-testid="form-checks" aria-labelledby="form-checks-title">
-      <div className="flex flex-col gap-0.5">
-        <h2 id="form-checks-title" className="text-title-sm text-text">
-          {t('sites.form.checks')}
-        </h2>
-        <p className="text-body text-text-muted">{t('sites.form.checksDescription')}</p>
-      </div>
+      <h2 id="form-checks-title" className="text-title-sm text-text">
+        {t('sites.form.checks')}
+      </h2>
       {checks.error ? <ReadNotice title={t('sites.list.readError')} error={checks.error} /> : null}
       {!checks.data && !checks.error ? <Skeleton className="h-row w-full" /> : null}
       {checks.data && checks.data.checks.filter((c) => !c.dismissed).length === 0 ? (
@@ -172,9 +168,11 @@ export function FormChecks({ form }: { form: Form }) {
           .map((check) => (
             <li key={check.id} className="flex items-start gap-3 rounded-md border border-border p-3" data-testid="form-check" data-level={check.level}>
               <Icon icon={check.level === 'error' ? CircleAlert : Lightbulb} size="sm" className={check.level === 'error' ? 'mt-0.5 shrink-0 text-danger' : 'mt-0.5 shrink-0 text-warning'} />
-              <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <div className="flex min-w-0 flex-1 flex-col items-start gap-1">
                 <span className="text-body text-text">{check.message}</span>
-                <span className="text-small text-text-muted">{check.fix}</span>
+                <Button size="sm" variant="ghost" className="-ms-2.5 text-text-accent" onClick={() => onFix(check.fix)} data-testid="form-check-fix">
+                  {t('sites.form.fix')}
+                </Button>
               </div>
               {check.level === 'recommendation' ? (
                 <Button size="sm" variant="ghost" onClick={() => void act({ tool: 'sites.forms.check', input: { id: form.id, dismiss: check.id }, done: () => t('sites.form.checkDismissed'), refresh: FORM_READS })}>
@@ -202,13 +200,10 @@ export function FormShare({ form }: { form: Form }) {
     );
   return (
     <section className="flex max-w-3xl flex-col gap-4" data-testid="form-share" aria-labelledby="form-share-title">
-      <div className="flex flex-col gap-0.5">
-        <h2 id="form-share-title" className="text-title-sm text-text">
-          {t('sites.form.share')}
-        </h2>
-        <p className="text-body text-text-muted">{t('sites.form.shareDescription')}</p>
-      </div>
-      {form.status === 'draft' ? <Notice tone="info" title={t('sites.form.publishFirst')} description={t('sites.form.publishFirstDescription')} /> : null}
+      <h2 id="form-share-title" className="text-title-sm text-text">
+        {t('sites.form.share')}
+      </h2>
+      {form.status === 'draft' ? <Notice tone="info" title={t('sites.form.publishFirst')} /> : null}
       {form.url ? (
         <Card title={t('sites.form.link')}>
           <div className="flex flex-wrap items-center gap-2 p-3">

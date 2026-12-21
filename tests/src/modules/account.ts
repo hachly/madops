@@ -2,14 +2,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHash, createHmac, randomUUID } from 'node:crypto';
+import { createHmac, randomUUID } from 'node:crypto';
 import { FAKE_SECRET } from '@mados/payments';
-import { NEUTRAL_DOMAIN } from './brands.ts';
-import { signupHosts } from '../seed.ts';
-import { createAccount, createModuleSwitches, createPlanPrincipals, signupMade, signupOwnerHost, workspaceAddresses, startPlanSetup } from '@mados/account';
-import { createWalletPricing } from '@mados/wallet';
-import { brandAppHost } from '@mados/brands';
+import { createModuleSwitches, createPlanPrincipals } from '@mados/account';
 import { defineHarnessModule, type ExampleFill, type ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 export const SETUP_TOKEN = 'harness-setup-token-for-tests-only-0123456789abcdef';
 
@@ -19,14 +16,12 @@ interface Assigned {
   price: { amountMicros: number; currency: string };
 }
 
-const RESOLD = 'branded-app';
+const RESOLD = 'reputation-ai';
 
 export default defineHarnessModule({
   name: 'account',
   after: ['records', 'brands'],
-  compose({ pools, runtime, onError, options, fakes, harness, now }) {
-    const account = createAccount({ guidePrice: () => harness().workerParts.reservations?.guidePrice ?? null, rebillPricing: createWalletPricing({ migrator: pools.migrator, now }), workspaceAddresses: workspaceAddresses(pools.migrator, NEUTRAL_DOMAIN), restartQuotePool: pools.migrator, ...(options.turnstile ? { turnstile: options.turnstile } : {}), signupHosts: signupHosts(options.empty), signupOwnerHost: signupOwnerHost(pools.migrator, brandAppHost({ migrator: pools.migrator, liveOnly: true })), signupMade: signupMade(pools.migrator, brandAppHost({ migrator: pools.migrator })), handoverKey: Buffer.from('test signup handover key'), setupTokenSha256: createHash('sha256').update(SETUP_TOKEN, 'utf8').digest('hex') });
-    const planSetup = startPlanSetup({ migrator: pools.migrator, runtime, pollMs: 50, onError: (error) => onError('account.plan-setup (worker)', error) });
+  compose({ pools, fakes, harness }) {
     const { migrator } = pools;
     const tag = () => randomUUID().slice(0, 8);
 
@@ -77,6 +72,12 @@ export default defineHarnessModule({
     const newClient = async (context: Pick<ObjectMakerContext, 'call'>, name = `Client ${tag()}`): Promise<string> => String((await context.call('clients.create', { name, timeZone: 'UTC' }))['id']);
 
     const exampleFills: Record<string, ExampleFill> = {
+      'accounts.partner-cloud.update': async () => {
+        await migrator.query('UPDATE partners.settings SET data = data || $1::jsonb WHERE id', [
+          { mode: 'both', cloudUrl: 'https://cloud.example.org/agency/partners' },
+        ]);
+        return {};
+      },
       'rebilling.set': async (context) => {
         await sells(context);
         return { target: { subAccountId: await newClient(context) }, rebill: true, markupBps: 15_000 };
@@ -114,8 +115,7 @@ export default defineHarnessModule({
     };
 
     return {
-      tools: account.tools,
-      undoTargets: account.undoTargets,
+      tools: moduleTools('account'),
       principals: { sources: { switches: createModuleSwitches(pools.migrator), workflows: createPlanPrincipals(pools.migrator) } },
       exampleFills,
       makers: {
@@ -224,17 +224,6 @@ export default defineHarnessModule({
           );
           return rows[0]?.id ?? randomUUID();
         },
-      },
-      settle: () => planSetup.settle(),
-      close: () => planSetup.stop(),
-      advance: async (ms) => {
-        const by = "make_interval(secs => $1::double precision / 1000)";
-        await pools.migrator.query(`UPDATE accounts SET closed_at = closed_at - ${by} WHERE closed_at IS NOT NULL`, [ms]);
-        await pools.migrator.query(`UPDATE account_state SET closed_at = closed_at - ${by}, purge_at = purge_at - ${by} WHERE closed_at IS NOT NULL`, [ms]);
-        await pools.migrator.query(`UPDATE sub_accounts SET deleted_at = deleted_at - ${by} WHERE deleted_at IS NOT NULL AND purged_at IS NULL`, [ms]);
-        await pools.migrator.query(`UPDATE client_settings SET deleted_at = deleted_at - ${by} WHERE deleted_at IS NOT NULL`, [ms]);
-        const { rows } = await pools.migrator.query<{ there: boolean }>("SELECT to_regclass('public.account_signups') IS NOT NULL AS there");
-        if (rows[0]?.there) await pools.migrator.query(`UPDATE account_signups SET created_at = created_at - ${by}, expires_at = expires_at - ${by}`, [ms]);
       },
     };
   },

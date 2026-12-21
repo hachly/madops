@@ -10,7 +10,7 @@ import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { ToolCallError } from '../../api/tools.ts';
 import type { ToolInput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
-import { deviceTimeZone, hourCycleOf } from '../../i18n/format.ts';
+import { clockOptions, deviceTimeZone } from '../../i18n/format.ts';
 import { visitorForLink, type LinkLookup, type VisitorClient } from '../../api/visitor.ts';
 import { QuestionsForm, answersToSend, checkAnswers, startingAnswers, type Answers, type Problem } from '../../shared/questions/questions-form.tsx';
 import type { FormField as SharedField } from '@mados/shared/form-fields';
@@ -272,10 +272,10 @@ function BookingPage({ slug }: { slug: string }) {
   }, [client, calendarId, month, zone, duration, reread, linkToken, today, visiting, laterKey, serviceAddOnsKey, ownAddOnsKey, choosing]);
 
   const open = useMemo(() => new Set((slots ?? []).map((s) => s.local.date)), [slots]);
-  const dayLabel = (date: string) => new Intl.DateTimeFormat(prefs.locale, { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(`${date}T00:00:00Z`));
-  const hourCycle = hourCycleOf(page?.country) ?? prefs.hourCycle;
+  const dayLabel = (date: string) => new Intl.DateTimeFormat(prefs.dateLocale, { timeZone: 'UTC', weekday: 'long', day: 'numeric', month: 'long' }).format(new Date(`${date}T00:00:00Z`));
+  const hourCycle = prefs.hourCycle;
   const weekStart = weekStartOf(page?.country);
-  const slotTime = (s: Slot) => new Intl.DateTimeFormat(prefs.locale, { timeZone: zone, hour: 'numeric', minute: '2-digit', hourCycle }).format(new Date(s.start));
+  const slotTime = (s: Slot) => new Intl.DateTimeFormat(prefs.dateLocale, { timeZone: zone, ...clockOptions(hourCycle) }).format(new Date(s.start));
   const onDay = (date: string) => (slots ?? []).filter((s) => s.local.date === date);
   const zones = useMemo(() => timeZoneNames(zone).map((z) => ({ id: z, label: z.replace(/_/g, ' ') })), [zone]);
 
@@ -677,7 +677,7 @@ function BookingPage({ slug }: { slug: string }) {
                         setDay(d);
                         setSlot(null);
                       }}
-                      locale={prefs.locale}
+                      locale={prefs.dateLocale}
                       {...(weekStart === null ? {} : { weekStart })}
                       today={today}
                       min={today}
@@ -807,7 +807,6 @@ function BookingPage({ slug }: { slug: string }) {
                 <div className="flex flex-col items-center gap-3 py-10 text-center" role="status" data-testid="booking-confirmed">
                   <Icon icon={CalendarCheck} size="md" className="text-success" />
                   <h2 className="text-title-sm text-text">{t('booking.confirmed')}</h2>
-                  <p className="text-body text-text-secondary">{t('booking.confirmedAt', { day: dayLabel(booked.slot.local.date), time: `${slotTime(booked.slot)} (${zone.replace(/_/g, ' ')})` })}</p>
                   {booked.total ? (
                     <p className="text-body text-text" data-testid="booking-total">
                       {totalWords(booked.total)}

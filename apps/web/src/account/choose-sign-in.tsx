@@ -53,7 +53,6 @@ export function ChooseSignIn() {
         <Notice
           tone="info"
           title={t('chooseSignIn.title')}
-          description={t('chooseSignIn.body')}
           data-testid="choose-sign-in"
           action={
             <div className="flex flex-wrap gap-2">
@@ -85,7 +84,6 @@ export function ChooseSignIn() {
         onClose={() => setSetting(false)}
         testId="choose-password"
         title={t('chooseSignIn.passwordTitle')}
-        description={t('chooseSignIn.passwordHelp')}
         submit={t('chooseSignIn.passwordSave')}
         disabled={password === ''}
         fields={['password']}

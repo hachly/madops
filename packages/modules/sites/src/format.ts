@@ -62,7 +62,7 @@ export const pageIdOf = (path: string) => PAGE_FILE.exec(path)?.[1] ?? null;
 export const componentPath = (name: string, files: Files) => (Object.hasOwn(files, `components/${name}.tsx`) ? `components/${name}.tsx` : `components/${name}.jsx`);
 export const contentPath = (language: string, pageId: string) => `content/${language}/${pageId}.json`;
 
-export const visibleFile = (path: string) => path !== SITE_FILE;
+export const visibleFile = (path: string) => path !== SITE_FILE && path !== 'static.upload';
 
 export const FILES_HELD = 'styles.json, pages/<page id>.json, components/<Name>.jsx, content/<language>/<page id>.json and assets/<path>';
 

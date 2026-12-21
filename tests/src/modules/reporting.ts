@@ -2,24 +2,15 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { randomBytes } from 'node:crypto';
-import { AFFILIATE_METRICS } from '@mados/affiliates';
-import { brandLinkHost, brandSender } from '@mados/brands';
-import { postgresFileStore } from '@mados/records';
-import { MARKETING_METRICS } from '@mados/marketing';
-import { createReporting, reportRecipientLink } from '@mados/reporting';
-import { NEUTRAL_DOMAIN } from './brands.ts';
 import { defineHarnessModule } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 const WEEKLY = { rule: 'FREQ=WEEKLY;BYDAY=MO', timeZone: 'UTC', startsOn: '2026-01-05', startsAt: '08:00' };
 
 export default defineHarnessModule({
   name: 'reporting',
   after: ['records'],
-  compose({ pools, db, now, runtime }) {
-    const links = { key: randomBytes(32), host: brandLinkHost({ migrator: pools.migrator, neutralDomain: NEUTRAL_DOMAIN }), origin: 'https://links.mail.example.net', sender: brandSender({ migrator: pools.migrator, neutralDomain: NEUTRAL_DOMAIN }) };
-    const reporting = createReporting({ pools, db, files: postgresFileStore(pools.migrator), now, links, runtime, metrics: [...MARKETING_METRICS, ...AFFILIATE_METRICS] });
-    const unsubscribe = reporting.unsubscribe;
+  compose({ pools }) {
     const acme = async (): Promise<string> => {
       const { rows } = await pools.migrator.query<{ id: string }>("SELECT id FROM sub_accounts WHERE name = 'Acme'");
       const id = rows[0]?.id;
@@ -28,19 +19,7 @@ export default defineHarnessModule({
     };
 
     return {
-      tools: reporting.tools,
-      undoTargets: reporting.undoTargets,
-      fileOwners: reporting.fileOwners,
-      close: async () => {
-        await reporting.rollups.stop();
-        await reporting.facts.stop();
-      },
-      settle: () => reporting.rollups.settle(),
-      drain: () => reporting.rollups.settle(),
-      recipientLinks: () => (unsubscribe ? [reportRecipientLink(unsubscribe)] : []),
-      advance: async () => {
-        await reporting.facts.runDue();
-      },
+      tools: moduleTools('reporting'),
       makers: {
         async 'reports:schedule'({ call }) {
           const report = await call('reports.create', { name: 'Checks', library: 'monthly-summary' });

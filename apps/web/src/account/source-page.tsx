@@ -31,7 +31,6 @@ export function SourcePage() {
   }, []);
   return (
     <SignInFrame title={t('source.title')} testId="source-page">
-      <p className="text-body text-text-secondary">{t('source.intro')}</p>
       {install === null ? null : install.source ? (
         <dl className="flex flex-col gap-1 text-body">
           <dt className="text-caption text-text-muted">{t('source.where')}</dt>

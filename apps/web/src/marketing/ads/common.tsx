@@ -19,15 +19,10 @@ export type AdSetRow = ToolOutput<'ad-sets.list'>['adSets'][number];
 export type AdRow = ToolOutput<'ads.list'>['ads'][number];
 export type AdFigures = AdCampaignRow['figures'];
 
-const MAKES_ADS_NOTE: Readonly<Record<Exclude<AdAccountRow['makesAds'], 'yes'>, MessageKey>> = {
-  unverified: 'marketing.adAccounts.makesAds.unverified',
-  no: 'marketing.adAccounts.makesAds.no',
-};
-
 export function MakesAdsNote({ account, network, inline = false }: { account: Pick<AdAccountRow, 'makesAds' | 'name'>; network: string; inline?: boolean }) {
   const { t } = useApp();
-  if (account.makesAds === 'yes') return null;
-  const words = t(MAKES_ADS_NOTE[account.makesAds], { network });
+  if (account.makesAds !== 'no') return null;
+  const words = t('marketing.adAccounts.makesAds.no', { network });
   const testId = `ad-account-makes-ads-${account.name}`;
   return inline ? (
     <span className="max-w-64 truncate text-small text-text-muted" title={words} data-testid={testId}>

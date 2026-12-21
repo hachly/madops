@@ -166,8 +166,8 @@ export default {
     await page.getByTestId('tracking-number').click();
     await page.getByTestId(`tracking-number-${numberOf(SALES)}`).click();
     await page.getByTestId('tracking-save').click();
-    expect.ok(await said('now has its own number'), `assigning ${SALES} to '${name}' on the web`);
-    await toast('now has its own number').getByRole('button', { name: 'Undo' }).click({ timeout: 20_000 });
+    expect.ok(await said(`${name} added`), `assigning ${SALES} to '${name}' on the web`);
+    await toast(`${name} added`).getByRole('button', { name: 'Undo' }).click({ timeout: 20_000 });
     const listedRow = page.locator(`[data-testid="tracking-row"][data-name="${name}"]`);
     expect.ok(await listedRow.waitFor({ state: 'detached', timeout: 20_000 }).then(() => true, () => false), 'after the undo the number has no source again: the source is gone from the list');
     const { period } = await window(h, () => ring(h, expect, 1, numberOf(SALES)));

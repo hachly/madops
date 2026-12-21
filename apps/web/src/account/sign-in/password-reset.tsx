@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Input, Label, Notice, Skeleton } from '@mados/ui';
-import { Link } from '@tanstack/react-router';
+import { Link, useSearch } from '@tanstack/react-router';
 import { useEffect, useMemo, useState, type FormEvent } from 'react';
 import { ToolCallError } from '../../api/tools.ts';
 import { visitorClient } from '../../api/visitor.ts';
@@ -13,7 +13,7 @@ import { ProblemNotice, problemOf, SignInFrame, useSecondsLeft, type Problem } f
 function BackToSignIn() {
   const { t } = useApp();
   return (
-    <Link to="/sign-in" className="text-body-medium text-text-accent underline" data-testid="back-to-sign-in">
+    <Link to="/sign-in" className="self-start text-body-medium text-text-accent hover:underline" data-testid="back-to-sign-in">
       {t('signIn.backToSignIn')}
     </Link>
   );
@@ -54,12 +54,12 @@ export function PasswordResetRequest({ email: given }: { email?: string }) {
   const emailError = problem?.fields['email'];
   return (
     <SignInFrame title={t('signIn.reset.title')} testId="password-reset-request">
-      <p className="text-body text-text-secondary">{t('signIn.reset.help')}</p>
       <form className="flex flex-col gap-3" onSubmit={(e) => void submit(e)} noValidate>
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1.5">
           <Label htmlFor="reset-email">{t('signIn.email')}</Label>
           <Input
             id="reset-email"
+            className="h-control-lg rounded-md text-message"
             name="email"
             type="email"
             autoComplete="username"
@@ -76,8 +76,8 @@ export function PasswordResetRequest({ email: given }: { email?: string }) {
             </p>
           ) : null}
         </div>
-        <ProblemNotice problem={problem} seconds={seconds} title={t('signIn.reset.failed')} />
-        <Button type="submit" variant="primary" disabled={busy || seconds > 0 || email.trim() === ''} data-testid="password-reset-submit">
+        <ProblemNotice problem={problem} seconds={seconds} />
+        <Button size="lg" className="w-full text-heading" type="submit" variant="primary" disabled={busy || seconds > 0 || email.trim() === ''} data-testid="password-reset-submit">
           {busy ? t('signIn.sending') : t('signIn.reset.send')}
         </Button>
       </form>
@@ -87,10 +87,9 @@ export function PasswordResetRequest({ email: given }: { email?: string }) {
 }
 
 export function PasswordResetOpen({ token }: { token: string }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const client = useMemo(() => visitorClient(null), []);
   const [state, setState] = useState<'loading' | 'gone' | 'open' | 'done'>('loading');
-  const [expiresAt, setExpiresAt] = useState<string | null>(null);
   const [password, setPassword] = useState('');
   const [again, setAgain] = useState('');
   const [mismatch, setMismatch] = useState(false);
@@ -106,10 +105,8 @@ export function PasswordResetOpen({ token }: { token: string }) {
     }
     client
       .call('auth.password-reset.open', { token })
-      .then((link) => {
-        if (!live) return;
-        setExpiresAt(link.expiresAt);
-        setState('open');
+      .then(() => {
+        if (live) setState('open');
       })
       .catch(() => {
         if (live) setState('gone');
@@ -153,8 +150,8 @@ export function PasswordResetOpen({ token }: { token: string }) {
   if (state === 'gone') {
     return (
       <SignInFrame title={t('signIn.reset.chooseTitle')} testId="password-reset-open">
-        <Notice tone="warning" title={t('signIn.reset.gone')} description={t('signIn.reset.goneDescription')} data-testid="password-reset-gone" />
-        <Link to="/sign-in/reset" className="text-body-medium text-text-accent underline">
+        <Notice tone="warning" title={t('signIn.reset.gone')} data-testid="password-reset-gone" />
+        <Link to="/sign-in/reset" className="self-start text-body-medium text-text-accent hover:underline">
           {t('signIn.reset.askAgain')}
         </Link>
       </SignInFrame>
@@ -163,7 +160,7 @@ export function PasswordResetOpen({ token }: { token: string }) {
   if (state === 'done') {
     return (
       <SignInFrame title={t('signIn.reset.chooseTitle')} testId="password-reset-open">
-        <Notice tone="success" title={t('signIn.reset.done')} description={t('signIn.reset.doneDescription')} data-testid="password-reset-done" />
+        <Notice tone="success" title={t('signIn.reset.done')} data-testid="password-reset-done" />
         <BackToSignIn />
       </SignInFrame>
     );
@@ -172,12 +169,12 @@ export function PasswordResetOpen({ token }: { token: string }) {
   const passwordError = problem?.fields['password'];
   return (
     <SignInFrame title={t('signIn.reset.chooseTitle')} testId="password-reset-open">
-      {expiresAt !== null ? <p className="text-body text-text-secondary">{t('signIn.reset.until', { time: format.time(new Date(expiresAt)) })}</p> : null}
       <form className="flex flex-col gap-3" onSubmit={(e) => void submit(e)} noValidate>
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1.5">
           <Label htmlFor="reset-password">{t('signIn.reset.newPassword')}</Label>
           <Input
             id="reset-password"
+            className="h-control-lg rounded-md text-message"
             name="password"
             type="password"
             autoComplete="new-password"
@@ -194,10 +191,11 @@ export function PasswordResetOpen({ token }: { token: string }) {
             </p>
           ) : null}
         </div>
-        <div className="flex flex-col gap-1">
+        <div className="flex flex-col gap-1.5">
           <Label htmlFor="reset-again">{t('signIn.reset.again')}</Label>
           <Input
             id="reset-again"
+            className="h-control-lg rounded-md text-message"
             name="again"
             type="password"
             autoComplete="new-password"
@@ -213,11 +211,21 @@ export function PasswordResetOpen({ token }: { token: string }) {
             </p>
           ) : null}
         </div>
-        <ProblemNotice problem={problem} seconds={seconds} title={t('signIn.reset.failed')} />
-        <Button type="submit" variant="primary" disabled={busy || seconds > 0 || password === '' || again === ''} data-testid="password-reset-save">
+        <ProblemNotice problem={problem} seconds={seconds} />
+        <Button size="lg" className="w-full text-heading" type="submit" variant="primary" disabled={busy || seconds > 0 || password === '' || again === ''} data-testid="password-reset-save">
           {busy ? t('signIn.saving') : t('signIn.reset.save')}
         </Button>
       </form>
     </SignInFrame>
   );
+}
+
+export function PasswordResetScreen() {
+  const { email } = useSearch({ from: '/sign-in/reset' });
+  return <PasswordResetRequest {...(email === undefined ? {} : { email })} />;
+}
+
+export function PasswordResetOpenScreen() {
+  const { token } = useSearch({ from: '/auth/password-reset/open' });
+  return <PasswordResetOpen token={token} />;
 }

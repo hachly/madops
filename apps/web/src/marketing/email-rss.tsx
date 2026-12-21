@@ -78,7 +78,6 @@ export function RssEmails() {
         empty={(d) => d.campaigns.length === 0}
         icon={Rss}
         emptyTitle={t('marketing.rss.empty')}
-        emptyDescription={t('marketing.rss.emptyDescription')}
         emptyAction={
           <Button variant="primary" onClick={() => open('new')} data-testid="rss-email-new">
             <Icon icon={Plus} size="sm" />
@@ -181,7 +180,6 @@ function RssEmailPage({ subAccountId, rssId }: { subAccountId: string; rssId: st
   const [loaded, setLoaded] = useState<string | null>(null);
   const [error, setError] = useState<ToolCallError | null>(null);
   const [busy, setBusy] = useState(false);
-  const schedule = useScheduleWords();
   useEffect(() => {
     if (c && loaded !== c.updatedAt) {
       setDraft(draftOf(c));
@@ -245,7 +243,7 @@ function RssEmailPage({ subAccountId, rssId }: { subAccountId: string; rssId: st
             </div>
             <div className="flex flex-col gap-1 sm:col-span-2">
               <Label htmlFor="rss-template">{t('marketing.email.template')}</Label>
-              <TemplateSelect value={draft.templateId} subject={draft.subject} onChange={(picked) => set(picked)} disabled={false} id="rss-template" testId="rss-template" />
+              <TemplateSelect value={draft.templateId} subject={draft.subject} name={draft.name} onChange={(picked) => set(picked)} disabled={false} id="rss-template" testId="rss-template" />
               <span className="text-small text-text-muted">{t('marketing.rss.templateHint')}</span>
             </div>
             <div className="flex flex-col gap-1 sm:col-span-2">
@@ -315,16 +313,6 @@ function RssEmailPage({ subAccountId, rssId }: { subAccountId: string; rssId: st
                 <dt className="text-text-muted">{t('marketing.col.status')}</dt>
                 <dd>
                   <RssStatus c={c} />
-                </dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-text-muted">{t('marketing.rss.when')}</dt>
-                <dd>{schedule(c.schedule)}</dd>
-              </div>
-              <div className="flex items-center justify-between gap-2">
-                <dt className="text-text-muted">{t('marketing.rss.lastCheck')}</dt>
-                <dd>
-                  <Mono>{c.lastCheckedAt ? format.dateTime(new Date(c.lastCheckedAt)) : '—'}</Mono>
                 </dd>
               </div>
               <div className="flex items-center justify-between gap-2">

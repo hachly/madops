@@ -78,7 +78,7 @@ export function SecuritySection() {
 
   return (
     <SettingsSection width="form" data-testid="settings-security">
-      <SectionHeader title={t('settings.section.security.title')} description={t('settings.section.security.description')} />
+      <SectionHeader title={t('settings.section.security.title')} />
       <Loaded query={listed}>
         {(data) => {
           const hasAny = data.factors.length > 0;
@@ -134,7 +134,7 @@ export function SecuritySection() {
                     </TableBody>
                   </Table>
                 ) : (
-                  <EmptyState icon={ShieldCheck} title={t('security.empty')} description={t('security.emptyDescription')} />
+                  <EmptyState icon={ShieldCheck} title={t('security.empty')} />
                 )}
               </SettingsCard>
             </>
@@ -147,7 +147,7 @@ export function SecuritySection() {
         onClose={() => setAsking(null)}
         testId="security-proof"
         title={t('security.proofTitle')}
-        description={t('security.proofDescription')}
+        description={t('signIn.codeHelp')}
         submit={t('security.continue')}
         disabled={code.trim() === ''}
         fields={['proof']}
@@ -202,7 +202,6 @@ function RemoveDialog({ factor, name, onClose, onRemoved }: { factor: Factor | n
       testId="security-remove-dialog"
       tone="danger"
       title={t('security.removeTitle', { method: name })}
-      description={t('security.removeDescription')}
       submit={t('security.remove')}
       disabled={password === '' && code.trim() === ''}
       fields={['password', 'code']}

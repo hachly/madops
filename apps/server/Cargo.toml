@@ -1,0 +1,71 @@
+# Copyright (c) 2026 Hachly Limited and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms: see LICENSE-EXCEPTION.md and NOTICE
+
+[package]
+name = "madops-server"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[[bin]]
+name = "madops-server"
+path = "src/main.rs"
+
+[dependencies]
+mimalloc.workspace = true
+madops-base = { path = "../../crates/base" }
+madops-account = { path = "../../crates/account" }
+madops-affiliates = { path = "../../crates/affiliates" }
+madops-ai = { path = "../../crates/ai" }
+madops-app-backends = { path = "../../crates/app-backends" }
+madops-billing = { path = "../../crates/billing" }
+madops-brands = { path = "../../crates/brands" }
+madops-builder = { path = "../../crates/builder" }
+madops-calendar-providers = { path = "../../crates/calendar-providers" }
+madops-calendars = { path = "../../crates/calendars" }
+madops-code-runtime = { path = "../../crates/code-runtime" }
+madops-companies = { path = "../../crates/companies" }
+madops-consent = { path = "../../crates/consent" }
+madops-contacts = { path = "../../crates/contacts" }
+madops-conversations = { path = "../../crates/conversations" }
+madops-copying = { path = "../../crates/copying" }
+madops-custom-objects = { path = "../../crates/custom-objects" }
+madops-edge = { path = "../../crates/edge" }
+madops-email = { path = "../../crates/email" }
+madops-engine = { path = "../../crates/engine" }
+madops-helpdesk = { path = "../../crates/helpdesk" }
+madops-integrations = { path = "../../crates/integrations" }
+madops-links = { path = "../../crates/links" }
+madops-live = { path = "../../crates/live" }
+madops-mail-sync = { path = "../../crates/mail-sync" }
+madops-marketing = { path = "../../crates/marketing" }
+madops-marketplace = { path = "../../crates/marketplace" }
+madops-media = { path = "../../crates/media" }
+madops-memberships = { path = "../../crates/memberships" }
+madops-networks = { path = "../../crates/networks" }
+madops-opportunities = { path = "../../crates/opportunities" }
+madops-pages = { path = "../../crates/pages" }
+madops-payment-providers = { path = "../../crates/payment-providers" }
+madops-payments = { path = "../../crates/payments" }
+madops-phone = { path = "../../crates/phone" }
+madops-platform = { path = "../../crates/platform" }
+madops-prospecting = { path = "../../crates/prospecting" }
+madops-records = { path = "../../crates/records" }
+madops-relay = { path = "../../crates/relay" }
+madops-reporting = { path = "../../crates/reporting" }
+madops-rooms = { path = "../../crates/rooms" }
+madops-search = { path = "../../crates/search" }
+madops-shared-items = { path = "../../crates/shared-items" }
+madops-sites = { path = "../../crates/sites" }
+madops-snapshots = { path = "../../crates/snapshots" }
+madops-tasks = { path = "../../crates/tasks" }
+madops-twilio = { path = "../../crates/twilio" }
+madops-wallet = { path = "../../crates/wallet" }
+madops-workflows = { path = "../../crates/workflows" }
+serde_json.workspace = true
+tokio.workspace = true
+
+[features]
+harness = ["madops-base/harness", "madops-account/harness", "madops-affiliates/harness", "madops-ai/harness", "madops-app-backends/harness", "madops-billing/harness", "madops-brands/harness", "madops-builder/harness", "madops-calendar-providers/harness", "madops-calendars/harness", "madops-code-runtime/harness", "madops-companies/harness", "madops-consent/harness", "madops-contacts/harness", "madops-conversations/harness", "madops-copying/harness", "madops-custom-objects/harness", "madops-edge/harness", "madops-email/harness", "madops-engine/harness", "madops-helpdesk/harness", "madops-integrations/harness", "madops-links/harness", "madops-live/harness", "madops-mail-sync/harness", "madops-marketing/harness", "madops-marketplace/harness", "madops-media/harness", "madops-memberships/harness", "madops-networks/harness", "madops-opportunities/harness", "madops-pages/harness", "madops-payment-providers/harness", "madops-payments/harness", "madops-phone/harness", "madops-platform/harness", "madops-prospecting/harness", "madops-records/harness", "madops-relay/harness", "madops-reporting/harness", "madops-rooms/harness", "madops-search/harness", "madops-shared-items/harness", "madops-sites/harness", "madops-snapshots/harness", "madops-tasks/harness", "madops-twilio/harness", "madops-wallet/harness", "madops-workflows/harness"]

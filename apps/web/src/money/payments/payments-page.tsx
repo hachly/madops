@@ -4,28 +4,37 @@
 
 import { Badge, Button, Icon, Menu, MenuContent, MenuItem, MenuTrigger, Mono, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { ChevronDown, Copy, FileText, PackageCheck, Plus, Receipt, Settings, ShoppingBag, ShoppingCart } from 'lucide-react';
-import { useState } from 'react';
+import { ChevronDown, FileText, Plus, Receipt, Settings } from 'lucide-react';
+import { Suspense, useState } from 'react';
 import { useOptionalApi, useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
+import { preloadable } from '../../routes/intent.ts';
+import { paymentTabs } from '../../routes/tabs.ts';
 import { SetupCard } from '../../shared/setup-card.tsx';
-import { useToast } from '../../shell/toasts.tsx';
 import { useContactPage } from '../../shared/contact-page.ts';
-import { ContactLabel, ContactName, useAct, useLocalDate, useMoney } from '../common.tsx';
-import { ImportProductsButton, ImportProductsCsvButton, InventoryList, ProductsList } from './catalogue.tsx';
-import { ProductReviewsList } from './product-reviews.tsx';
-import { SubscriptionsList, TransactionsList } from './ledger-lists.tsx';
-import { DocumentsList, TemplatesList } from './documents.tsx';
-import { DateRange, ExportButton, Figures, FilterPopover, ListBody, ListCard, openRowDetails, Pager, PAGE_SIZE, rangeInput, SearchBox, Segments, sumByCurrency, useCursorPages, useListState, type Segment } from './list-parts.tsx';
+import { ContactLabel, ContactName, useAct, useLocalDate, useMoney, LoadingRows } from '../common.tsx';
+import { DateRange, Figures, ListBody, ListCard, Pager, SearchBox, Segments, sumByCurrency, useListState, type Segment } from './list-parts.tsx';
 import { useBusiness } from './invoice-preview.tsx';
-import { PaymentLinksList } from './links-list.tsx';
-import { OrderPanel, useOrderSource } from './order-panel.tsx';
-import { CouponsList, GiftCardsList } from './promotions.tsx';
-import { RecurringList } from './recurring.tsx';
-import { INVOICE_STATUSES, PAYMENT_READS, TONE, type Estimate, type Order } from './types.ts';
+import { INVOICE_STATUSES, PAYMENT_READS, TONE, type Estimate } from './types.ts';
+import { useEmailPick } from './send-to.tsx';
 import type { PaymentsSearch, PaymentType } from '../search.ts';
+
+const { View: RecurringList } = preloadable(paymentTabs.recurring);
+const { View: DocumentsList } = preloadable(paymentTabs.documents);
+const { View: TemplatesList } = preloadable(paymentTabs['document-templates']);
+const { View: OrdersList } = preloadable(paymentTabs.orders);
+const { View: CheckoutsList } = preloadable(paymentTabs.checkouts);
+const { View: SubscriptionsList } = preloadable(paymentTabs.subscriptions);
+const { View: PaymentLinksList } = preloadable(paymentTabs.links);
+const { View: TransactionsList } = preloadable(paymentTabs.transactions);
+const { View: ProductsList } = preloadable(paymentTabs.products);
+const { View: InventoryList } = preloadable(paymentTabs.inventory);
+const { View: ProductReviewsList } = preloadable(paymentTabs.reviews);
+const { View: CouponsList } = preloadable(paymentTabs.coupons);
+const { View: GiftCardsList } = preloadable(paymentTabs['gift-cards']);
+const { View: ImportProducts } = preloadable(async () => (await import('./catalogue.tsx')).ImportProducts);
 
 export function PaymentsScreen() {
   const { subAccountId } = useParams({ strict: false });
@@ -69,7 +78,7 @@ function Payments({ subAccountId }: { subAccountId: string }) {
         </Link>
       </Button>
       {type === 'invoices' ? (
-        <Menu>
+        <Menu onOpenChange={(open) => { if (open) paymentTabs.recurring.prepare(); }}>
           <MenuTrigger asChild>
             <Button variant="primary" data-testid="new-menu">
               <Icon icon={Plus} size="sm" />
@@ -77,11 +86,10 @@ function Payments({ subAccountId }: { subAccountId: string }) {
               <Icon icon={ChevronDown} size="sm" />
             </Button>
           </MenuTrigger>
-          <MenuContent className="w-72">
-            <NewItem title={t('money.invoice.new')} description={t('money.invoice.newAbout')} onSelect={newInvoice} testId="new-invoice" />
+          <MenuContent>
+            <NewItem title={t('money.invoice.new')} onSelect={newInvoice} testId="new-invoice" />
             <NewItem
               title={t('money.recurring.new')}
-              description={t('money.recurring.newAbout')}
               onSelect={() => {
                 go('recurring');
                 setCreating('recurring');
@@ -97,8 +105,7 @@ function Payments({ subAccountId }: { subAccountId: string }) {
         </Button>
       ) : type === 'products' || type === 'inventory' ? (
         <>
-          {type === 'products' ? <ImportProductsCsvButton /> : null}
-          {type === 'products' ? <ImportProductsButton /> : null}
+          {type === 'products' ? <Suspense fallback={null}><ImportProducts /></Suspense> : null}
           <Button variant="primary" onClick={newProduct} data-testid="new-product">
             <Icon icon={Plus} size="sm" />
             {t('money.product.new')}
@@ -116,33 +123,34 @@ function Payments({ subAccountId }: { subAccountId: string }) {
   return (
     <div className="flex min-h-full flex-col" data-testid="payments-page">
       <div className="mx-auto flex w-full max-w-320 flex-col gap-4 px-4 pt-4 pb-8 md:px-6">
-        <PageHeader className="p-0 md:px-0" title={t(`money.payments.type.${type}`)} description={t(`money.payments.about.${type}`)} actions={actions} />
-        <SetupCard id="payments" subAccountId={subAccountId} missing={accounts.data ? !accounts.data.accounts.some((a) => a.status === 'ready') : undefined} title={t('money.setup.title')} description={t('money.setup.description')} action={t('money.setup.action')} section="payment-accounts" />
-        {type === 'invoices' ? <InvoicesList subAccountId={subAccountId} onNew={newInvoice} /> : null}
-        {type === 'recurring' ? <RecurringList {...made('recurring')} /> : null}
-        {type === 'estimates' ? <EstimatesList subAccountId={subAccountId} onNew={newEstimate} /> : null}
-        {type === 'documents' ? <DocumentsList {...made('documents')} /> : null}
-        {type === 'document-templates' ? <TemplatesList {...made('document-templates')} /> : null}
-        {type === 'orders' ? <OrdersList /> : null}
-        {type === 'checkouts' ? <CheckoutsList /> : null}
-        {type === 'subscriptions' ? <SubscriptionsList {...made('subscriptions')} /> : null}
-        {type === 'links' ? <PaymentLinksList {...made('links')} /> : null}
-        {type === 'transactions' ? <TransactionsList subAccountId={subAccountId} /> : null}
-        {type === 'products' ? <ProductsList onNew={newProduct} /> : null}
-        {type === 'inventory' ? <InventoryList /> : null}
-        {type === 'reviews' ? <ProductReviewsList /> : null}
-        {type === 'coupons' ? <CouponsList {...made('coupons')} /> : null}
-        {type === 'gift-cards' ? <GiftCardsList {...made('gift-cards')} /> : null}
+        <PageHeader className="p-0 md:px-0" title={t(`money.payments.type.${type}`)} actions={actions} />
+        <SetupCard id="payments" subAccountId={subAccountId} missing={accounts.data ? !accounts.data.accounts.some((a) => a.status === 'ready') : undefined} title={t('money.setup.title')} action={t('money.setup.action')} section="payment-accounts" />
+        <Suspense fallback={<LoadingRows />}>
+          {type === 'invoices' ? <InvoicesList subAccountId={subAccountId} onNew={newInvoice} /> : null}
+          {type === 'recurring' ? <RecurringList {...made('recurring')} /> : null}
+          {type === 'estimates' ? <EstimatesList subAccountId={subAccountId} onNew={newEstimate} /> : null}
+          {type === 'documents' ? <DocumentsList {...made('documents')} /> : null}
+          {type === 'document-templates' ? <TemplatesList {...made('document-templates')} /> : null}
+          {type === 'orders' ? <OrdersList /> : null}
+          {type === 'checkouts' ? <CheckoutsList /> : null}
+          {type === 'subscriptions' ? <SubscriptionsList {...made('subscriptions')} /> : null}
+          {type === 'links' ? <PaymentLinksList {...made('links')} /> : null}
+          {type === 'transactions' ? <TransactionsList subAccountId={subAccountId} /> : null}
+          {type === 'products' ? <ProductsList onNew={newProduct} /> : null}
+          {type === 'inventory' ? <InventoryList /> : null}
+          {type === 'reviews' ? <ProductReviewsList /> : null}
+          {type === 'coupons' ? <CouponsList {...made('coupons')} /> : null}
+          {type === 'gift-cards' ? <GiftCardsList {...made('gift-cards')} /> : null}
+        </Suspense>
       </div>
     </div>
   );
 }
 
-function NewItem({ title, description, onSelect, testId }: { title: string; description: string; onSelect: () => void; testId: string }) {
+function NewItem({ title, onSelect, testId }: { title: string; onSelect: () => void; testId: string }) {
   return (
-    <MenuItem className="h-auto flex-col items-start gap-0.5 py-2" onSelect={onSelect} data-testid={testId}>
-      <span className="text-body-medium text-text">{title}</span>
-      <span className="text-small text-text-muted">{description}</span>
+    <MenuItem onSelect={onSelect} data-testid={testId}>
+      {title}
     </MenuItem>
   );
 }
@@ -205,7 +213,6 @@ function InvoicesList({ subAccountId, onNew }: { subAccountId: string; onNew: ()
           empty={(d) => d.invoices.length === 0}
           icon={FileText}
           emptyTitle={query || filter ? t('money.payments.noMatch') : t('money.invoice.empty')}
-          emptyDescription={query || filter ? t('money.payments.noMatchDescription') : t('money.invoice.emptyDescription')}
           emptyAction={query || filter ? undefined : <Button variant="primary" onClick={onNew}>{t('money.invoice.new')}</Button>}
           testId="invoices"
         >
@@ -287,8 +294,13 @@ function EstimatesList({ subAccountId, onNew }: { subAccountId: string; onNew: (
   const all = counts.data?.estimates ?? [];
   const status = view === ALL || view === 'invoiced' ? undefined : view;
   const list = useToolQuery('payments.estimates.list', { ...state.input, ...(status ? { status } : {}) });
+  const { pick, picker } = useEmailPick();
   const send = (e: Estimate) =>
-    void act({ tool: 'payments.estimates.send', input: { id: e.id, channels: ['email'] }, done: () => t('money.estimate.sent', { number: e.number }), refresh: PAYMENT_READS, undoable: false });
+    void pick({
+      title: t('money.estimate.sendTitle', { number: e.number }),
+      contactIds: e.recipients.map((r) => r.contactId),
+      send: (to) => void act({ tool: 'payments.estimates.send', input: { id: e.id, channels: ['email'], ...(to.length > 0 ? { to } : {}) }, done: () => t('money.estimate.sent', { number: e.number }), refresh: PAYMENT_READS, undoable: false }),
+    });
   const segments: Segment<EstimateView>[] = ESTIMATE_VIEWS.map((v) => ({ id: v, label: v === ALL ? t('money.payments.all') : t(`money.estimate.view.${v}` as MessageKey), ...(counts.data ? { count: all.filter((e) => inView(e, v)).length } : {}) }));
   const shown = (estimates: readonly Estimate[]) => estimates.filter((e) => inView(e, view));
   return (
@@ -320,7 +332,6 @@ function EstimatesList({ subAccountId, onNew }: { subAccountId: string; onNew: (
           empty={(d) => shown(d.estimates).length === 0}
           icon={Receipt}
           emptyTitle={view !== ALL || query ? t('money.payments.noMatch') : t('money.estimate.empty')}
-          emptyDescription={view !== ALL || query ? t('money.payments.noMatchDescription') : t('money.estimate.emptyDescription')}
           emptyAction={view !== ALL || query ? undefined : <Button variant="primary" onClick={onNew}>{t('money.estimate.new')}</Button>}
           testId="estimates"
         >
@@ -387,200 +398,7 @@ function EstimatesList({ subAccountId, onNew }: { subAccountId: string; onNew: (
         </ListBody>
         <Pager page={state.pages.page} nextCursor={list.data?.cursor} onNext={state.pages.next} onPrevious={state.pages.previous} testId="estimates-pager" />
       </ListCard>
+      {picker}
     </>
-  );
-}
-
-const ORDER_STATUSES = ['unpaid', 'paid', 'partly-refunded', 'refunded'] as const;
-const ORDER_FULFILMENTS = ['unfulfilled', 'partial', 'fulfilled'] as const;
-
-function OrdersList() {
-  const { t, format } = useApp();
-  const act = useAct();
-  const money = useMoney();
-  const sourceWord = useOrderSource();
-  const [openId, setOpenId] = useState<string | null>(null);
-  const state = useListState();
-  const { filters } = state;
-  const status = ORDER_STATUSES.find((s) => s === filters['status']);
-  const fulfilment = ORDER_FULFILMENTS.find((s) => s === filters['fulfilment']);
-  const list = useToolQuery('payments.orders.list', { ...state.input, ...(status ? { status } : {}), ...(fulfilment ? { fulfilment } : {}), ...(filters['source'] ? { source: filters['source'] } : {}) });
-  const buyers = useContactPage((list.data?.orders ?? []).flatMap(o => o.contactId ? [o.contactId] : []));
-  const opened = list.data?.orders.find((o) => o.id === openId) ?? null;
-  const fulfil = (o: Order) =>
-    void act({
-      tool: 'payments.orders.fulfil',
-      input: { id: o.id, lines: o.lines.filter((l) => l.quantity > l.fulfilled).map((l) => ({ lineId: l.id, quantity: l.quantity - l.fulfilled })) },
-      done: () => t('money.order.fulfilled', { number: o.number }),
-      refresh: PAYMENT_READS,
-      undoable: false,
-    });
-  return (
-    <>
-    <ListCard
-      label={t('money.payments.filters')}
-      toolbar={
-        <>
-          <DateRange value={state.range} onChange={state.setRange} testId="orders-dates" />
-          <FilterPopover
-            filters={[
-              { id: 'status', label: t('money.payments.status'), options: ORDER_STATUSES.map((s) => ({ value: s, label: t(`money.status.${s}` as MessageKey) })) },
-              { id: 'fulfilment', label: t('money.order.fulfilment'), options: ORDER_FULFILMENTS.map((s) => ({ value: s, label: t(`money.status.${s}` as MessageKey) })) },
-              { id: 'source', label: t('money.orderPanel.source'), options: [{ value: 'upsell', label: t('money.orderPanel.fromUpsell') }] },
-            ]}
-            value={filters}
-            onChange={state.setFilters}
-            testId="orders-filters"
-          />
-          <SearchBox label={t('money.order.search')} onSearch={state.setQuery} testId="orders-search" />
-          <ExportButton tool="payments.orders.export" input={rangeInput(state.range)} testId="orders-export" />
-        </>
-      }
-    >
-      <ListBody
-        query={list}
-        empty={(d) => d.orders.length === 0}
-        icon={ShoppingBag}
-        emptyTitle={state.narrowed ? t('money.payments.noMatch') : t('money.order.empty')}
-        emptyDescription={state.narrowed ? t('money.payments.noMatchDescription') : t('money.order.emptyDescription')}
-        testId="orders"
-      >
-        {(d) => (
-          <Table data-testid="orders-table">
-            <TableHeader>
-              <TableRow>
-                <TableHead {...state.sortOf('number')}>{t('money.order.number')}</TableHead>
-                <TableHead>{t('money.invoice.contact')}</TableHead>
-                <TableHead>{t('money.orderPanel.source')}</TableHead>
-                <TableHead className="text-end">{t('money.checkout.items')}</TableHead>
-                <TableHead {...state.sortOf('createdAt')}>{t('money.order.date')}</TableHead>
-                <TableHead className="text-end" {...state.sortOf('total')}>
-                  {t('money.invoice.amount')}
-                </TableHead>
-                <TableHead {...state.sortOf('status')}>{t('money.payments.status')}</TableHead>
-                <TableHead {...state.sortOf('fulfilment')}>{t('money.order.fulfilment')}</TableHead>
-                <TableHead className="w-36">
-                  <span className="sr-only">{t('money.payments.actions')}</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {d.orders.map((o) => (
-                <TableRow
-                  key={o.id}
-                  className="cursor-pointer"
-                  {...openRowDetails(() => setOpenId(o.id))}
-                  data-testid={`order-row-${o.number}`}
-                >
-                  <TableCell>
-                    <Mono className="text-text">{o.number}</Mono>
-                  </TableCell>
-                  <TableCell>
-                    <ContactLabel id={o.contactId} row={o.contactId ? buyers.rows.get(o.contactId) : undefined} loading={buyers.loading} />
-                  </TableCell>
-                  <TableCell>{sourceWord(o)}</TableCell>
-                  <TableCell className="text-end">
-                    <Mono>{format.number(o.lines.reduce((n, l) => n + l.quantity, 0))}</Mono>
-                  </TableCell>
-                  <TableCell>{format.dateTime(new Date(o.createdAt))}</TableCell>
-                  <TableCell className="text-end">
-                    <Mono>{money(o.total)}</Mono>
-                  </TableCell>
-                  <TableCell>
-                    <Badge tone={TONE[o.status] ?? 'neutral'}>{t(`money.status.${o.status}` as MessageKey)}</Badge>
-                  </TableCell>
-                  <TableCell>
-                    <Badge tone={TONE[o.fulfilment] ?? 'neutral'}>{t(`money.status.${o.fulfilment}` as MessageKey)}</Badge>
-                  </TableCell>
-                  <TableCell className="text-end" onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-                    {o.fulfilment !== 'fulfilled' ? (
-                      <Button size="sm" onClick={() => fulfil(o)}>
-                        <Icon icon={PackageCheck} size="sm" />
-                        {t('money.order.fulfil')}
-                      </Button>
-                    ) : null}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </ListBody>
-      <Pager page={state.pages.page} nextCursor={list.data?.cursor} onNext={state.pages.next} onPrevious={state.pages.previous} testId="orders-pager" />
-    </ListCard>
-    <OrderPanel order={opened} onClose={() => setOpenId(null)} />
-    </>
-  );
-}
-
-const CHECKOUT_FILTERS = ['abandoned', 'recovered'] as const;
-
-function CheckoutsList() {
-  const { t, format } = useApp();
-  const money = useMoney();
-  const toast = useToast();
-  const [status, setStatus] = useState<(typeof CHECKOUT_FILTERS)[number]>('abandoned');
-  const pages = useCursorPages(status);
-  const list = useToolQuery('payments.checkouts.list', { status, limit: PAGE_SIZE, ...(pages.cursor ? { cursor: pages.cursor } : {}) });
-  const copy = (url: string) =>
-    void navigator.clipboard.writeText(url).then(
-      () => toast({ message: t('money.checkout.copied') }),
-      () => toast({ message: url }),
-    );
-  return (
-    <ListCard
-      label={t('money.payments.filters')}
-      toolbar={
-        <>
-          <Segments label={t('money.payments.status')} segments={CHECKOUT_FILTERS.map((s) => ({ id: s, label: t(`money.checkout.filter.${s}` as MessageKey) }))} value={status} onChange={setStatus} testId="checkouts" />
-          <span className="ms-auto">
-            <ExportButton tool="payments.checkouts.export" input={{ status }} testId="checkouts-export" />
-          </span>
-        </>
-      }
-    >
-      <ListBody query={list} empty={(d) => d.checkouts.length === 0} icon={ShoppingCart} emptyTitle={t('money.checkout.empty')} emptyDescription={t('money.checkout.emptyDescription')} testId="checkouts">
-        {(d) => (
-          <Table data-testid="checkouts-table">
-            <TableHeader>
-              <TableRow>
-                <TableHead>{t('money.invoice.contact')}</TableHead>
-                <TableHead>{t('money.order.date')}</TableHead>
-                <TableHead className="text-end">{t('money.checkout.items')}</TableHead>
-                <TableHead className="text-end">{t('money.invoice.amount')}</TableHead>
-                <TableHead className="w-28">
-                  <span className="sr-only">{t('money.payments.actions')}</span>
-                </TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {d.checkouts.map((c) => (
-                <TableRow key={c.id} data-testid="checkout-row">
-                  <TableCell>{c.contactId ? <ContactName id={c.contactId} /> : <span className="text-text-secondary">{c.email ?? c.phone ?? '—'}</span>}</TableCell>
-                  <TableCell>{format.dateTime(new Date(c.createdAt))}</TableCell>
-                  <TableCell className="text-end">
-                    <Mono>{format.number(c.lines.reduce((n, l) => n + l.quantity, 0))}</Mono>
-                  </TableCell>
-                  <TableCell className="text-end">
-                    <Mono>{money(c.total)}</Mono>
-                  </TableCell>
-                  <TableCell className="text-end">
-                    {c.status === 'abandoned' ? (
-                      <Button size="sm" variant="ghost" onClick={() => copy(c.payUrl)} data-testid="checkout-copy-link">
-                        <Icon icon={Copy} size="sm" />
-                        {t('money.checkout.copyLink')}
-                      </Button>
-                    ) : (
-                      <Badge tone={TONE[c.status] ?? 'neutral'}>{t(`money.checkout.filter.${c.status}` as MessageKey)}</Badge>
-                    )}
-                  </TableCell>
-                </TableRow>
-              ))}
-            </TableBody>
-          </Table>
-        )}
-      </ListBody>
-      <Pager page={pages.page} nextCursor={list.data?.cursor} onNext={pages.next} onPrevious={pages.previous} testId="checkouts-pager" />
-    </ListCard>
   );
 }

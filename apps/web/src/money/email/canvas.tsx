@@ -647,8 +647,7 @@ export function Canvas({ blocks, tokens, label, selected, onSelect, editing, onE
           'body',
           <div className={cn('light flex min-h-64 flex-col items-center justify-center gap-2 border-2 border-dashed p-8 text-center', drop ? 'border-accent bg-accent-soft' : 'border-border-strong')} data-testid="canvas-empty">
             <Icon icon={Plus} size="md" className="text-text-muted" />
-            <p className="text-body-medium text-text">{t('money.email.canvas.emptyTitle')}</p>
-            <p className="max-w-80 text-small text-text-muted">{t('money.email.canvas.emptyDescription')}</p>
+            <p className="text-body-medium text-text">{t('money.email.canvas.dropHere')}</p>
           </div>,
         )}
       </div>
@@ -931,9 +930,9 @@ function WritingBar({ block, path, blocks, fallback, onChange, onDone, elementOf
     onChange(updateBlock(blocks, path, (x) => ({ ...x, props: { ...x.props, text: next, marks: true } })), `text:${pathKey(path)}`);
     window.setTimeout(() => {
       const el = editable();
-      if (!el) return;
+      if (!el || wordsOf(el) !== next) return;
       el.focus();
-      placeIn(el, Math.min(caret, wordsOf(el).length));
+      placeIn(el, Math.min(caret, next.length));
     }, 30);
   };
   const words = (): { text: string; start: number; end: number } | null => {

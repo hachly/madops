@@ -118,7 +118,7 @@ export function HandoversSection() {
   const name = (id: string) => businesses.find((c) => c.id === id)?.name ?? t('handovers.aSubAccount');
   return (
     <div className="flex max-w-240 flex-col gap-4" data-testid="settings-handovers">
-      <SectionHeader title={t('settings.section.handovers')} description={t('settings.section.handovers.description')} />
+      <SectionHeader title={t('settings.section.handovers')} />
       <Card title={t('handovers.lockTitle')}>
         <div className="px-3 pb-3">
           <Loaded query={lock} rows={1}>
@@ -142,7 +142,7 @@ export function HandoversSection() {
       {list.error?.code === 'forbidden' ? null : <Loaded query={list}>
         {(data) =>
           data.handovers.length === 0 ? (
-            <EmptyState icon={ArrowLeftRight} title={t('handovers.empty')} description={t('handovers.emptyDescription')} />
+            <EmptyState icon={ArrowLeftRight} title={t('handovers.empty')} />
           ) : (
             <Table data-testid="handovers-table">
               <TableHeader>

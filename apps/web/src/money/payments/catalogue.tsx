@@ -52,7 +52,6 @@ export function ProductsList({ onNew }: { onNew: () => void }) {
         empty={(d) => d.products.length === 0}
         icon={Package}
         emptyTitle={query ? t('money.payments.noMatch') : t('money.product.empty')}
-        emptyDescription={query ? t('money.payments.noMatchDescription') : t('money.product.emptyDescription')}
         emptyAction={query ? undefined : <Button variant="primary" onClick={onNew}>{t('money.product.new')}</Button>}
         testId="products"
       >
@@ -136,7 +135,11 @@ type Imported = ToolOutput<'payments.products.import'>;
 
 const CSV_TARGETS = ['name', 'description', 'sku', 'price', 'currency', 'interval', 'every', 'option', 'stock', 'imageUrl', 'collection', 'taxCode', 'seoTitle', 'seoDescription', 'handle', 'allowBackorders'] as const;
 
-export function ImportProductsCsvButton() {
+export function ImportProducts() {
+  return <><ImportProductsCsvButton /><ImportProductsButton /></>;
+}
+
+function ImportProductsCsvButton() {
   const { t } = useApp();
   const [open, setOpen] = useState(false);
   const standard: ImportTarget[] = CSV_TARGETS.map((key) => ({ key, label: t(`money.productCsv.field.${key}` as MessageKey) }));
@@ -163,7 +166,7 @@ export function ImportProductsCsvButton() {
   );
 }
 
-export function ImportProductsButton() {
+function ImportProductsButton() {
   const { t } = useApp();
   const accountName = useAccountName();
   const accounts = useToolQuery('payments.accounts.list', {});
@@ -216,7 +219,7 @@ function ImportProductsDialog({ accounts, onClose }: { accounts: ToolOutput<'pay
   const count = (result: Imported['products'][number]['result']) => done?.products.filter((p) => p.result === result).length ?? 0;
   return (
     <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('money.productImport.title')} description={t('money.productImport.description')} closeLabel={t('shell.close')} className="sm:max-w-xl" data-testid="products-import-dialog">
+      <DialogContent title={t('money.productImport.title')} closeLabel={t('shell.close')} className="sm:max-w-xl" data-testid="products-import-dialog">
         <div className="flex flex-col gap-4">
           {accounts.length > 1 && !done ? (
             <FieldRow label={t('money.productImport.account')} htmlFor="import-account">
@@ -267,9 +270,7 @@ function ImportProductsDialog({ accounts, onClose }: { accounts: ToolOutput<'pay
                 </div>
               ) : null}
             </div>
-          ) : (
-            <p className="text-small text-text-muted">{t('money.productImport.note')}</p>
-          )}
+          ) : null}
           <div className="flex justify-end gap-2">
             {done ? (
               <Button variant="primary" onClick={onClose} data-testid="products-import-done">
@@ -339,7 +340,6 @@ export function StockAdjust({ variantId, stock, label }: { variantId: string; st
             }}
             data-testid="variant-adjust-change"
           />
-          <p className="text-small text-text-muted">{t('money.inventory.changeHint')}</p>
           <Button size="sm" variant="primary" disabled={n === null || n === 0} onClick={() => void apply()} data-testid="variant-adjust-apply">
             {t('money.inventory.apply')}
           </Button>
@@ -369,7 +369,6 @@ export function InventoryList() {
         empty={(d) => d.products.every((p) => p.variants.length === 0)}
         icon={Boxes}
         emptyTitle={query ? t('money.payments.noMatch') : t('money.inventory.empty')}
-        emptyDescription={query ? t('money.payments.noMatchDescription') : t('money.inventory.emptyDescription')}
         testId="inventory"
       >
         {(d) => (

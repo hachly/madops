@@ -3,16 +3,13 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Dialog, DialogContent, FieldRow, Icon, Input, Notice } from '@mados/ui';
-import type { TemplateType } from '@mados/shared/templates';
 import { LayoutTemplate } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import type { ToolInput, ToolName, ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import { useAct } from '../act.tsx';
-import { typeWords } from './registry.ts';
 
 export interface SaveAsTemplateProps<N extends ToolName> {
-  type: TemplateType;
   defaultName: string;
   tool: N;
   input: (name: string) => ToolInput<N>;
@@ -22,7 +19,7 @@ export interface SaveAsTemplateProps<N extends ToolName> {
   onSaved?: (saved: ToolOutput<N>) => void;
 }
 
-export function SaveAsTemplateDialog<N extends ToolName>({ open, onClose, type, defaultName, tool, input, refresh = [], children, testPrefix, onSaved }: SaveAsTemplateProps<N> & { open: boolean; onClose: () => void }) {
+export function SaveAsTemplateDialog<N extends ToolName>({ open, onClose, defaultName, tool, input, refresh = [], children, testPrefix, onSaved }: SaveAsTemplateProps<N> & { open: boolean; onClose: () => void }) {
   const { t } = useApp();
   const act = useAct();
   const [name, setName] = useState(defaultName);
@@ -59,7 +56,7 @@ export function SaveAsTemplateDialog<N extends ToolName>({ open, onClose, type, 
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('templates.save.title')} description={t('templates.save.line', { type: t(typeWords(type)) })} closeLabel={t('shell.close')} data-testid={`${testPrefix}-dialog`}>
+      <DialogContent title={t('templates.save.title')} closeLabel={t('shell.close')} data-testid={`${testPrefix}-dialog`}>
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {

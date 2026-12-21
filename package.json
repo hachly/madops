@@ -8,14 +8,17 @@
     "node": ">=24.12.0 <25"
   },
   "scripts": {
+    "native:build": "node tools/agent/native.mjs",
+    "native:check": "node tools/agent/native.mjs --check",
+    "bench": "node tests/src/cli/benchmark.ts",
     "check": "node tools/agent/check.mjs",
     "check:one": "node tools/agent/check-one.mjs",
     "check:impacted": "node tools/agent/check.mjs --impacted",
     "features:lint": "node tools/feature-lists/validate.cjs",
     "design:contrast": "node design/check-contrast.mjs",
     "tla": "node specs/tla/run.mjs",
-    "db:up": "docker compose up --detach --wait --no-recreate postgres meilisearch",
-    "db:down": "docker compose stop postgres meilisearch",
+    "db:up": "docker compose up --detach --wait --no-recreate postgres",
+    "db:down": "docker compose stop postgres",
     "db:worktree": "node tools/agent/worktree-db.mjs",
     "db:migrate": "node packages/platform/db/src/cli/migrate.ts",
     "restore:tenant": "node packages/platform/journal/src/tenant-cli.ts",
@@ -26,7 +29,8 @@
     "verify": "node tools/agent/verify/run.mjs",
     "verify:up": "node tools/agent/verify/up.mjs",
     "verify:down": "node tools/agent/verify/down.mjs",
-    "demo": "node tools/agent/demo.mjs"
+    "demo": "node tools/agent/demo.mjs",
+    "demo:fast": "node tools/agent/demo.mjs --built"
   },
   "devDependencies": {
     "@eslint/js": "catalog:",

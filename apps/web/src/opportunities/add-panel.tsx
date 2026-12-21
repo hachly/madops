@@ -72,12 +72,11 @@ export function AddPanelDialog({ pipeline, onClose }: { pipeline: { id: string; 
   };
   return (
     <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
-      <DialogContent title={t('opportunities.panel.title', { pipeline: pipeline.name })} description={t('opportunities.panel.description')} closeLabel={t('shell.close')} data-testid="add-panel-dialog">
+      <DialogContent title={t('opportunities.panel.title', { pipeline: pipeline.name })} closeLabel={t('shell.close')} data-testid="add-panel-dialog">
         <div className="flex flex-col gap-3">
           {error ? <Notice tone="danger" title={t('opportunities.panel.refused')} description={error.message} /> : null}
           {panel.error ? <Notice tone="danger" title={t('opportunities.panel.refused')} description={panel.error.message} /> : null}
           {!panel.data && !panel.error ? <Skeleton className="h-24 w-full" /> : null}
-          <p className="text-small text-text-muted">{t('opportunities.panel.always')}</p>
           {fields.length === 0 && panel.data ? <p className="text-body text-text-muted">{t('opportunities.panel.none')}</p> : null}
           <ol className="flex flex-col gap-1" aria-label={t('opportunities.panel.fields')}>
             {fields.map((f, i) => (

@@ -2,79 +2,17 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { EmptyState, Sheet, SheetContent, cn } from '@mados/ui';
-import { MessagesSquare, SearchX } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
-import { ReadCache, useApi, useToolQuery } from '../api/api-context.tsx';
+import { EmptyState, cn } from '@mados/ui';
+import { MessagesSquare } from 'lucide-react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent, type RefObject } from 'react';
 import { useApp } from '../app-context.tsx';
-import { ContactPanel } from './contact-panel.tsx';
-import { Composer } from './composer.tsx';
-import { DEFAULT_INBOX, InboxList, type InboxState } from './inbox-list.tsx';
-import { NewMessageDialog } from './new-message.tsx';
-import { Thread, ThreadHeader } from './thread.tsx';
+import { InboxList } from './inbox-list.tsx';
+import { useInboxState } from './inbox-state.ts';
+import { Open, useOpenConversation } from './open-screen.ts';
+import type { Conversation } from './types.ts';
 import { InboxRail } from '../messaging/inbox-rail.tsx';
-import { GONE, type Message } from './types.ts';
 
-const INBOX_STATE = ReadCache.key('conversations.screen', {});
-
-function useInboxState(): [InboxState, (next: InboxState) => void] {
-  const api = useApi();
-  const [, rerender] = useState(0);
-  useEffect(() => api.cache.subscribe(INBOX_STATE, () => rerender((n) => n + 1)), [api.cache]);
-  const set = useCallback((next: InboxState) => api.cache.set(INBOX_STATE, next), [api.cache]);
-  return [{ ...DEFAULT_INBOX, ...api.cache.get<Partial<InboxState>>(INBOX_STATE)?.data }, set];
-}
-
-function Open({ conversationId, subAccountId, unreadAtOpen }: { conversationId: string; subAccountId: string; unreadAtOpen: number }) {
-  const [newCount] = useState(unreadAtOpen);
-  const { t } = useApp();
-  const api = useApi();
-  const opened = useToolQuery('conversations.get', { id: conversationId });
-  const [replyTo, setReplyTo] = useState<Message | null>(null);
-  const [repliesWanted, setRepliesWanted] = useState(false);
-  const [contactOpen, setContactOpen] = useState(false);
-  const done = useCallback(() => setReplyTo(null), []);
-  const conversation = opened.data;
-  const read = conversation?.unreadCount === 0;
-
-  useEffect(() => {
-    if (read) api.cache.invalidate('conversations.list');
-  }, [read, conversationId, api.cache]);
-
-  if (opened.error && (!conversation || GONE.has(opened.error.code))) {
-    return (
-      <div className="flex flex-1 flex-col">
-        <ThreadHeader conversation={null} />
-        <div className="flex flex-1 items-center justify-center">
-          <EmptyState
-            icon={SearchX}
-            data-testid="conversation-not-found"
-            title={opened.error.code === 'not_found' ? t('conversations.notFound') : t('conversations.thread.error')}
-            description={opened.error.code === 'not_found' ? t('conversations.notFoundDescription') : opened.error.message}
-          />
-        </div>
-      </div>
-    );
-  }
-  if (!conversation) return <div className="flex-1" aria-busy />;
-  return (
-    <>
-      <section aria-label={t('conversations.thread.label')} className="@container/thread flex min-w-0 flex-1 flex-col bg-surface" data-testid="conversation">
-        <ThreadHeader conversation={conversation} onContact={() => setContactOpen(true)} />
-        <Thread conversation={conversation} onReply={setReplyTo} repliesWanted={repliesWanted} newCount={newCount} />
-        <Composer key={conversation.id} conversation={conversation} replyTo={replyTo} onReplyDone={done} onRepliesWanted={setRepliesWanted} />
-      </section>
-      <ContactPanel conversation={conversation} subAccountId={subAccountId} className="hidden w-77 shrink-0 border-s border-border xl:flex 2xl:w-88" />
-      <Sheet open={contactOpen} onOpenChange={setContactOpen}>
-        <SheetContent title={t('conversations.contact.label')} closeLabel={t('shell.close')} className="w-96 gap-0 pb-0 max-sm:w-full xl:hidden" data-testid="contact-sheet">
-          <ContactPanel conversation={conversation} subAccountId={subAccountId} className="-mx-4 flex min-h-0 flex-1" />
-        </SheetContent>
-      </Sheet>
-    </>
-  );
-}
-
-const UNREAD_SEEN = { current: new Map<string, number>() };
+const NewMessageDialog = lazy(async () => ({ default: (await import('./new-message.tsx')).NewMessageDialog }));
 
 const LIST_WIDTH = 'madops.conversations.listWidth';
 const MIN_LIST = 260;
@@ -141,14 +79,36 @@ function ListResizer({ card, width, onWidth }: { card: RefObject<HTMLDivElement 
   );
 }
 
+function Selected({ conversationId, subAccountId, row, unread }: { conversationId: string; subAccountId: string; row: Conversation | undefined; unread: Map<string, number> }) {
+  const opened = useOpenConversation(conversationId, row?.channel);
+  const [newCount] = useState(row?.unreadCount ?? unread.get(conversationId) ?? 0);
+  useEffect(() => {
+    if (opened.data?.unreadCount === 0) unread.delete(conversationId);
+  }, [opened.data, conversationId, unread]);
+  return (
+    <Suspense fallback={<div className="flex-1" aria-busy />}>
+      <Open conversationId={conversationId} subAccountId={subAccountId} newCount={newCount} opened={opened} />
+    </Suspense>
+  );
+}
+
 export function ConversationsPage({ subAccountId, conversationId, newFor = null }: { subAccountId: string; conversationId: string | null; newFor?: string | null }) {
   const { t } = useApp();
   const [state, setState] = useInboxState();
-  const [writing, setWriting] = useState<{ contactId: string | null } | null>(newFor ? { contactId: newFor } : null);
+  const inThread = conversationId !== null;
+  const [writing, setWriting] = useState<{ contactId: string | null } | null | undefined>(newFor ? { contactId: newFor } : undefined);
   const [listWidth, setListWidth] = useListWidth();
-  const unread = UNREAD_SEEN;
+  const visible = useRef<readonly Conversation[]>([]);
+  const unread = useRef(new Map<string, number>());
+  const remember = useCallback((rows: readonly Conversation[]) => {
+    visible.current = rows;
+    for (const row of rows) {
+      if (row.unreadCount) unread.current.set(row.id, row.unreadCount);
+      else unread.current.delete(row.id);
+    }
+  }, []);
   const card = useRef<HTMLDivElement>(null);
-  useEffect(() => setWriting(newFor ? { contactId: newFor } : null), [newFor]);
+  useEffect(() => setWriting((previous) => newFor ? { contactId: newFor } : previous === undefined ? undefined : null), [newFor, inThread]);
   return (
     <div className="flex h-full min-h-0" data-testid="conversations-page">
       <div
@@ -163,20 +123,22 @@ export function ConversationsPage({ subAccountId, conversationId, newFor = null 
         state={state}
         onState={setState}
         onNew={() => setWriting({ contactId: null })}
-        onRows={(rows) => {
-          for (const row of rows) if (row.id !== conversationId) unread.current.set(row.id, row.unreadCount);
-        }}
+        onRows={remember}
         className={cn('min-w-0 flex-1 md:flex md:flex-none', conversationId ? 'hidden' : 'flex', listWidth !== null && 'md:w-(--list-w) xl:w-(--list-w) 2xl:w-(--list-w)')}
       />
       <ListResizer card={card} width={listWidth} onWidth={setListWidth} />
-      <NewMessageDialog open={writing !== null} contactId={writing?.contactId ?? null} subAccountId={subAccountId} onClose={() => setWriting(null)} />
+      {writing !== undefined ? (
+        <Suspense fallback={null}>
+          <NewMessageDialog key={inThread ? 'thread' : 'list'} open={writing !== null} contactId={writing?.contactId ?? null} subAccountId={subAccountId} onClose={() => setWriting(null)} />
+        </Suspense>
+      ) : null}
       {conversationId ? (
         <div className="flex min-w-0 flex-1">
-          <Open key={conversationId} conversationId={conversationId} subAccountId={subAccountId} unreadAtOpen={unread.current.get(conversationId) ?? 0} />
+          <Selected key={conversationId} conversationId={conversationId} subAccountId={subAccountId} row={visible.current.find((item) => item.id === conversationId)} unread={unread.current} />
         </div>
       ) : (
         <div className="hidden flex-1 items-center justify-center md:flex">
-          <EmptyState icon={MessagesSquare} title={t('conversations.pick')} description={t('conversations.pickDescription')} />
+          <EmptyState icon={MessagesSquare} title={t('conversations.pick')} />
         </div>
       )}
       </div>

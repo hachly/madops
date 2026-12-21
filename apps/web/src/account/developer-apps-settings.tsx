@@ -56,7 +56,6 @@ export function DeveloperAppsSection() {
     <SettingsSection width="form" data-testid="settings-developer-apps">
       <SectionHeader
         title={t('settings.section.developer-apps')}
-        description={t('devApps.description')}
         actions={
           <Button variant="primary" onClick={() => setEditing('new')} data-testid="dev-app-create-open">
             <Icon icon={Plus} size="sm" />
@@ -76,7 +75,7 @@ export function DeveloperAppsSection() {
         {(data) =>
           data.apps.length === 0 ? (
             <SettingsCard>
-              <EmptyState icon={Code2} title={t('devApps.empty')} description={t('devApps.emptyDescription')} />
+              <EmptyState icon={Code2} title={t('devApps.empty')} />
             </SettingsCard>
           ) : (
             <ul className="flex flex-col gap-6" data-testid="dev-apps">
@@ -228,7 +227,6 @@ function AppDialog({ app, onClose, onCreated }: { app: DeveloperApp | null; onCl
       onClose={onClose}
       testId="dev-app-dialog"
       title={app ? t('devApps.editTitle', { name: app.name }) : t('devApps.create')}
-      {...(app ? {} : { description: t('devApps.createDescription') })}
       submit={app ? t('wallet.save') : t('devApps.createSubmit')}
       disabled={!name.trim() || linesOf(redirects).length === 0 || scopes.length === 0}
       fields={['name', 'redirectUris', 'scopes', 'webhookUrl', 'uninstallUrl']}
@@ -307,7 +305,6 @@ function SubmitDialog({ app, onClose, onLink }: { app: DeveloperApp; onClose: ()
       onClose={onClose}
       testId="dev-app-submit"
       title={t('devApps.submitTitle', { name: app.name })}
-      description={t('devApps.submitDescription')}
       submit={t('devApps.submitSubmit')}
       disabled={!description.trim() || (!email.trim() && !url.trim())}
       fields={['tagline', 'description', 'supportContact']}

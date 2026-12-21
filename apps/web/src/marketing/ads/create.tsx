@@ -107,7 +107,7 @@ export function CreateFlow({ subAccountId, onClose }: { subAccountId: string; on
     <Dialog open onOpenChange={(o) => (o || working ? null : onClose())}>
       <DialogContent
         title={t('ads.create.title')}
-        description={step === 'platform' ? t('ads.create.platformLine') : t('ads.create.startLine', { account: account?.name ?? '' })}
+        {...(step === 'platform' ? {} : { description: t('ads.create.startLine', { account: account?.name ?? '' }) })}
         closeLabel={t('shell.close')}
         className="sm:max-w-200"
         data-testid={step === 'platform' ? 'ads-create-platform' : 'ads-create-start'}
@@ -155,7 +155,7 @@ export function CreateFlow({ subAccountId, onClose }: { subAccountId: string; on
               label={t('ads.create.startLine', { account: account?.name ?? '' })}
               value={start}
               onValueChange={(id) => (working ? undefined : setStart(id as Start))}
-              options={STARTS.map((s) => ({ value: s.id, icon: s.icon, title: t(`ads.create.start.${s.id}` as MessageKey), description: t(`ads.create.start.${s.id}.line` as MessageKey) }))}
+              options={STARTS.map((s) => ({ value: s.id, icon: s.icon, title: t(`ads.create.start.${s.id}` as MessageKey) }))}
               itemTestId={(id) => `ads-create-start-${id}`}
               className="lg:grid-cols-3"
             />

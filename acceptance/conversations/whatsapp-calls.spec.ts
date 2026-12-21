@@ -7,9 +7,9 @@ import type { BindingFile, Bindings, Expect } from '../../tests/src/acceptance/t
 import { CAST_CHANNEL_TOOLS, castAccount } from '../_support/channels.ts';
 import { fake } from '../_support/fakes.ts';
 import { USER, without } from '../_support/messaging.ts';
-import { attentionMentions } from '../_support/money.ts';
+import { attentionLacks, attentionMentions } from '../_support/money.ts';
 import { CALL_TOOLS, P, UNDO, callEntry, carried, ringIn, withNumber } from '../_support/phone.ts';
-import { ada, call, done, forbidden, mentions, refused, rest, userId, withRole, ident } from '../_support/steps.ts';
+import { OWNER, ada, call, done, forbidden, mentions, refused, rest, userId, withRole, ident } from '../_support/steps.ts';
 import { withEmptyWallet } from '../_support/wallet.ts';
 
 const WHATSAPP = '+12025550102';
@@ -49,7 +49,8 @@ export default {
       expect.equal({ status: placed.status, reason: placed.blockedReason }, { status: 'blocked', reason: 'wallet-empty' }, 'the call does not start: it is blocked as the Wallet is empty');
       mentions(expect, placed.statusDetail ?? '', ['wallet'], 'it says the Wallet cannot cover a call block');
       expect.equal(fake(h, 'voice').calls.length, mark, 'no call reaches the carrier');
-      await attentionMentions(expect, h, USER, ['wallet'], 'Needs attention says the Wallet is empty', 'Acme');
+      await attentionMentions(expect, h, OWNER, ['wallet'], "the Owner's Needs attention says the Wallet is empty", 'Acme');
+      await attentionLacks(expect, h, USER, ['wallet'], "Sam, who cannot top up, gets no Wallet item in his Needs attention", 'Acme');
     });
   },
   'conversations.whatsapp.calls.ac1': async ({ h, expect }) => {

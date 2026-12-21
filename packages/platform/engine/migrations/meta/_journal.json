@@ -358,6 +358,20 @@
       "when": 1798900200000,
       "tag": "0051_event_retry",
       "breakpoints": false
+    },
+    {
+      "idx": 51,
+      "version": "7",
+      "when": 1799300300000,
+      "tag": "0052_steps_keep_their_cause",
+      "breakpoints": false
+    },
+    {
+      "idx": 52,
+      "version": "7",
+      "when": 1799300400000,
+      "tag": "0053_moved_steps_keep_their_cause",
+      "breakpoints": false
     }
   ]
 }

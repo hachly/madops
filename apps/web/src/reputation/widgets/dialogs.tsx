@@ -60,7 +60,7 @@ export function EmbedDialog({ open, widgets, chosenId, onChoose, onClose, onPubl
   useEffect(() => setCopied(false), [code]);
   return (
     <Dialog open={open} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('reputation.widget.codeTitle')} description={t('reputation.widget.codeDescription')} closeLabel={t('shell.close')} data-testid="widget-embed-dialog">
+      <DialogContent title={t('reputation.widget.codeTitle')} closeLabel={t('shell.close')} data-testid="widget-embed-dialog">
         {chosen === null ? (
           <p className="text-body text-text-muted">{t('reputation.widget.codeNone')}</p>
         ) : (

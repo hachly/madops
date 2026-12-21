@@ -79,7 +79,6 @@ export function SaveSmartListDialog({ open, kind, current, asNew = false, query,
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose(null))}>
       <DialogContent
         title={mine ? t('records.smartLists.update') : t('records.smartLists.save')}
-        description={t('records.smartLists.saveDescription')}
         closeLabel={t('shell.close')}
       >
         <form
@@ -114,7 +113,7 @@ export interface SmartListTabsProps {
   lists: readonly SmartList[];
   openId: string | null;
   onOpen: (list: SmartList | null) => void;
-  onAdd: () => void;
+  onAdd: (() => void) | null;
   onSave: (() => void) | null;
   onManage: () => void;
   compactViews?: boolean;
@@ -150,11 +149,15 @@ export function SmartListTabs({ allLabel, allMenuLabel, lists, openId, onOpen, o
       <div className={cn('flex min-w-0 flex-1 items-center gap-1 overflow-x-auto', compactViews && 'hidden')}>
         {views ? views.items.map((v) => tab(`view:${v.id}`, v.label, openId === null && v.id === views.current, () => selectView(v.id))) : tab('all', allLabel, openId === null, () => onOpen(null))}
         {tabs.map((list) => tab(list.id, list.name, list.id === openId, () => onOpen(list)))}
-        <span aria-hidden className="mx-2 h-5 w-px shrink-0 bg-border" />
-        <Button variant="ghost" size="sm" className="shrink-0" onClick={onAdd} data-testid="smart-list-save">
-          <Icon icon={Plus} size="sm" />
-          {t('records.smartLists.add')}
-        </Button>
+        {onAdd ? (
+          <>
+            <span aria-hidden className="mx-2 h-5 w-px shrink-0 bg-border" />
+            <Button variant="ghost" size="sm" className="shrink-0" onClick={onAdd} data-testid="smart-list-save">
+              <Icon icon={Save} size="sm" />
+              {t('records.smartLists.save')}
+            </Button>
+          </>
+        ) : null}
       </div>
       <Menu>
         <MenuTrigger asChild>
@@ -191,7 +194,7 @@ export function SmartListTabs({ allLabel, allMenuLabel, lists, openId, onOpen, o
             </MenuItem>
           ))}
           <MenuSeparator />
-          {compactViews ? (
+          {compactViews && onAdd ? (
             <MenuItem onSelect={onAdd}>
               <Icon icon={Plus} size="sm" />
               {t('records.smartLists.add')}

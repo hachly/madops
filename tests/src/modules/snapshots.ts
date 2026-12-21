@@ -3,29 +3,22 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomUUID } from 'node:crypto';
-import { brandLinkHost } from '@mados/brands';
-import { createSnapshots, startPurchaseImports } from '@mados/snapshots';
 import { holdQueued, type HeldQueue } from '../hold.ts';
 import { defineHarnessModule } from './define.ts';
-import { NEUTRAL_DOMAIN } from './brands.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 export default defineHarnessModule({
   name: 'snapshots',
   after: ['records'],
-  compose({ pools, runtime, onError, harness, catalog }) {
+  compose({ harness, catalog }) {
     const items = (): unknown => (catalog().find((tool) => tool.name === 'snapshots.create')?.examples[0] as { items?: unknown } | undefined)?.items ?? [];
     let held: Promise<HeldQueue> | null = null;
     const holdApplies = (): Promise<HeldQueue> => (held ??= holdQueued(harness(), 'engine.jobs', 'claimed_until', { kind: 'snapshots.apply' }));
     const snapshotOf = async (call: (tool: string, input: unknown) => Promise<Record<string, unknown>>): Promise<string> =>
       String((await call('snapshots.create', { name: `Kit ${randomUUID().slice(0, 8)}`, fromSubAccountId: harness().world.subAccount('Acme').id, items: items() }))['id']);
-    const snapshots = createSnapshots({ linkHost: brandLinkHost({ migrator: pools.migrator, neutralDomain: NEUTRAL_DOMAIN }) });
-    const imports = startPurchaseImports({ migrator: pools.migrator, runtime, pollMs: 50, onError: (error) => onError('snapshots.purchase-imports (worker)', error) });
     return {
-      tools: snapshots.tools,
-      undoTargets: snapshots.undoTargets,
-      settle: () => imports.settle(),
+      tools: moduleTools('snapshots'),
       close: async () => {
-        await imports.stop();
         await (await held)?.release();
       },
       makers: {

@@ -1,6 +1,13 @@
 # Copyright (c) 2026 Hachly Limited and contributors
 # SPDX-License-Identifier: AGPL-3.0-only
 
+x-voice-app: &voice-app
+  build:
+    context: ..
+    dockerfile: infra/docker/app.Dockerfile
+    target: madops-voice
+  image: madops-app:selfhost-voice
+
 services:
   app:
     environment:
@@ -20,9 +27,7 @@ services:
       livekit-redis: { condition: service_healthy }
     restart: unless-stopped
   voice-worker:
-    image: madops-app:selfhost
-    pull_policy: never
-    entrypoint: [node, apps/voice-worker/src/main.ts, start]
+    <<: *voice-app
     environment:
       PORT: "8080"
       LIVEKIT_URL: ws://livekit:7880
@@ -46,8 +51,8 @@ services:
       app: { condition: service_healthy }
     restart: unless-stopped
   sip-setup:
+    <<: *voice-app
     profiles: [sip-setup]
-    image: madops-app:selfhost
     pull_policy: never
     entrypoint: [node, apps/voice-worker/src/setup-sip.ts]
     environment:

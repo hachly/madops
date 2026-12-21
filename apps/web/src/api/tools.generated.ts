@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-// Generated from the tool registry by `pnpm web:reads`. Do not edit.
+// Generated from the Rust tool registry by `pnpm web:reads`. Do not edit.
 
 export interface Tools {
   "a2p-brands.appeal": {
@@ -1424,6 +1424,10 @@ export interface Tools {
         contentBase64: string;
       } | undefined;
       unsubscribe?: string | undefined;
+      action?: {
+        label: string;
+        page: string;
+      } | undefined;
     };
     output: {
       to: string;
@@ -1433,8 +1437,17 @@ export interface Tools {
   "account-emails.signup": {
     input: {
       to: string;
-      accountName: string;
+      accountName?: string | undefined;
       host: string;
+    };
+    output: {
+      to: string;
+    };
+  };
+  "account-emails.signup-code": {
+    input: {
+      to: string;
+      code: string;
     };
     output: {
       to: string;
@@ -1447,6 +1460,11 @@ export interface Tools {
     };
     output: {
       canOpenOperatingBusiness?: true;
+      onboardingVideo?: {
+        url: string;
+        captionsUrl: string;
+        posterUrl: string;
+      };
       clients: Array<{
         subAccountId: string;
         name: string;
@@ -1622,6 +1640,53 @@ export interface Tools {
       subAccountId: string;
     };
   };
+  "accounts.partner-cloud.get": {
+    input: Record<string, unknown>;
+    output: {
+      enabled: boolean;
+      eligible: boolean;
+      request: {
+        id: string;
+        origin: string;
+      } | null;
+      approvals: Array<{
+        id: string;
+        origin: string;
+      }>;
+    };
+  };
+  "accounts.partner-cloud.update": {
+    input: {
+      action: "request" | "disconnect" | "approve" | "revoke";
+      origin?: string | undefined;
+      id?: string | undefined;
+    };
+    output: {
+      enabled: boolean;
+      eligible: boolean;
+      request: {
+        id: string;
+        origin: string;
+      } | null;
+      approvals: Array<{
+        id: string;
+        origin: string;
+      }>;
+    };
+  };
+  "accounts.partner-visits.record": {
+    input: {
+      partnerCampaignId: string;
+      visitor: string;
+      kind: "click" | "landing" | "view";
+      country: string | null;
+      device: string;
+      source: string;
+    };
+    output: {
+      id: string;
+    };
+  };
   "accounts.reopen": {
     input: Record<string, unknown>;
     output: {
@@ -1631,12 +1696,33 @@ export interface Tools {
       purgeAt: string | null;
     };
   };
+  "accounts.signup.card": {
+    input: {
+      identity: string;
+      paymentMethodToken: string;
+    };
+    output: {
+      status: "saved" | "check";
+      card?: {
+        brand: string;
+        last4: string;
+        expMonth: number;
+        expYear: number;
+      };
+      cardTicket?: string;
+      check?: {
+        url: string;
+      };
+    };
+  };
   "accounts.signup.check": {
     input: {
       token: string;
+      currency?: string | undefined;
     };
     output: {
       status: "valid" | "gone";
+      partnerCodes?: boolean;
       turnstile?: {
         siteKey: string;
         action: "signup" | "form_submit";
@@ -1648,6 +1734,7 @@ export interface Tools {
         script: string;
         key: string;
       } | null;
+      cardProvider?: string | null;
     };
   };
   "accounts.signup.create": {
@@ -1664,16 +1751,52 @@ export interface Tools {
       planId?: string | undefined;
       interval?: "month" | "year" | undefined;
       acceptedPriceMicros?: number | undefined;
+      referralCode?: string | undefined;
+      referralClick?: string | undefined;
+      recruitClick?: string | undefined;
+      discountCode?: string | undefined;
       paymentMethodToken?: string | undefined;
+      cardTicket?: string | undefined;
       identity?: string | undefined;
     };
     output: {
       status: "created" | "confirm-email" | "check" | "check-email";
       email: string;
+      workspaceAddress?: string;
       next?: string;
       check?: {
         url: string;
       };
+    };
+  };
+  "accounts.signup.email-code.send": {
+    input: {
+      email: string;
+    };
+    output: {
+      email: string;
+      challenge: string;
+      expiresAt: string;
+    };
+  };
+  "accounts.signup.email-code.verify": {
+    input: {
+      challenge: string;
+      code: string;
+    };
+    output: {
+      email: string;
+      proof: string;
+    };
+  };
+  "accounts.signup.identity.check": {
+    input: {
+      identity: string;
+    };
+    output: {
+      email: string;
+      inUse: boolean;
+      signInAt: string | null;
     };
   };
   "accounts.state.get": {
@@ -2520,6 +2643,7 @@ export interface Tools {
       from?: string | undefined;
       to?: string | undefined;
       limit?: number | undefined;
+      query?: string | undefined;
     };
     output: {
       adCampaigns: Array<{
@@ -5894,6 +6018,29 @@ export interface Tools {
       keyDeleted: true;
     };
   };
+  "ai.replies.ground": {
+    input: {
+      conversationId?: string | undefined;
+      reviewId?: string | undefined;
+      question?: string | undefined;
+    };
+    output: {
+      today: string;
+      timeZone: string;
+      material: Array<{
+        key: string;
+        kind: "business" | "hours" | "knowledge" | "consent" | "appointments" | "invoices" | "opportunities" | "free-times" | "products";
+        label: string;
+        id: string | null;
+        text: string;
+      }>;
+      skipped: Array<{
+        kind: "business" | "hours" | "knowledge" | "consent" | "appointments" | "invoices" | "opportunities" | "free-times" | "products";
+        reason: string;
+      }>;
+      instructions: string;
+    };
+  };
   "ai.settings.get": {
     input: Record<string, unknown>;
     output: {
@@ -6054,6 +6201,7 @@ export interface Tools {
       recordId?: string | undefined;
       conversationId?: string | undefined;
       reviewId?: string | undefined;
+      published?: boolean | undefined;
       responseSchema?: Record<string, unknown> | undefined;
       fileIds?: Array<string> | undefined;
       timeoutMs?: number | undefined;
@@ -6083,6 +6231,19 @@ export interface Tools {
         cached: boolean;
       };
       maxCharacters: number | null;
+      sources: Array<{
+        kind: "business" | "hours" | "knowledge" | "consent" | "appointments" | "invoices" | "opportunities" | "free-times" | "products";
+        label: string;
+        id: string | null;
+      }>;
+      gaps: Array<{
+        missing: string;
+        question: string;
+      }>;
+      skipped: Array<{
+        kind: "business" | "hours" | "knowledge" | "consent" | "appointments" | "invoices" | "opportunities" | "free-times" | "products";
+        reason: string;
+      }>;
     };
   };
   "ai.turns.close": {
@@ -6137,6 +6298,43 @@ export interface Tools {
     };
     output: {
       settled: "charged" | "dropped" | null;
+    };
+  };
+  "ai.turns.work": {
+    input: {
+      turnId: string;
+      files?: Array<{
+        name: string;
+        contentType: "image/jpeg";
+        contentBase64: string;
+      }> | undefined;
+      messages: Array<{
+        role: "system" | "user" | "assistant" | "tool";
+        content: string;
+      }>;
+      tools: Array<{
+        name: string;
+        description: string;
+        inputSchema: unknown;
+      }>;
+    };
+    output: {
+      callId: string;
+      usage: {
+        provider: string;
+        model: string;
+        inputTokens: number;
+        outputTokens: number;
+        cost: {
+          amountMicros: number;
+          currency: string;
+        } | null;
+        ownKey: boolean;
+        cached: boolean;
+      };
+      assistant: unknown;
+      queue: Array<unknown>;
+      text: string | null;
     };
   };
   "ai.usage.list": {
@@ -6346,6 +6544,7 @@ export interface Tools {
     input: {
       priority?: "critical" | "warning" | "general" | undefined;
       search?: string | undefined;
+      query?: string | undefined;
     };
     output: {
       announcements: Array<{
@@ -6556,6 +6755,11 @@ export interface Tools {
       decidedAt: string | null;
       decisionReason: string | null;
       usedAt: string | null;
+      requester?: {
+        assistant: string | null;
+        person: string | null;
+      } | null;
+      decider?: string | null;
       selection?: {
         action: string | null;
         count: number;
@@ -6606,6 +6810,11 @@ export interface Tools {
       decidedAt: string | null;
       decisionReason: string | null;
       usedAt: string | null;
+      requester?: {
+        assistant: string | null;
+        person: string | null;
+      } | null;
+      decider?: string | null;
       selection?: {
         action: string | null;
         count: number;
@@ -6659,6 +6868,11 @@ export interface Tools {
         decidedAt: string | null;
         decisionReason: string | null;
         usedAt: string | null;
+        requester?: {
+          assistant: string | null;
+          person: string | null;
+        } | null;
+        decider?: string | null;
         selection?: {
           action: string | null;
           count: number;
@@ -6670,6 +6884,22 @@ export interface Tools {
         } | null;
       }>;
       cursor: string | null;
+    };
+  };
+  "approvals.people.list": {
+    input: {
+      grantIds: Array<string>;
+      userIds: Array<string>;
+    };
+    output: {
+      assistants: Array<{
+        grantId: string;
+        name: string;
+      }>;
+      people: Array<{
+        id: string;
+        name: string;
+      }>;
     };
   };
   "apps.get": {
@@ -7110,6 +7340,7 @@ export interface Tools {
       ownKey: boolean;
       models: Array<{
         key: "everyday" | "larger";
+        model: string | null;
         prices: {
           input: {
             amountMicros: number;
@@ -7449,6 +7680,7 @@ export interface Tools {
     output: {
       userId: string;
       email: string;
+      next?: string;
     };
   };
   "auth.invitations.open": {
@@ -7597,7 +7829,7 @@ export interface Tools {
         name: string;
       }>;
       accountScope?: boolean;
-      accountKind?: "agency" | "single-business";
+      accountKind?: "agency" | "single-business" | "install";
     };
   };
   "auth.sign-back.choose": {
@@ -8770,6 +9002,7 @@ export interface Tools {
         script: string;
         key: string;
       } | null;
+      cardProvider: string | null;
     };
   };
   "billing.signup.start": {
@@ -9063,6 +9296,11 @@ export interface Tools {
           name: string;
           value: string;
         };
+        records: Array<{
+          type: "TXT" | "CNAME";
+          name: string;
+          value: string;
+        }>;
         certificate: "none" | "issuing" | "issued";
       }>;
       linkHost: string;
@@ -9113,6 +9351,11 @@ export interface Tools {
           name: string;
           value: string;
         };
+        records: Array<{
+          type: "TXT" | "CNAME";
+          name: string;
+          value: string;
+        }>;
         certificate: "none" | "issuing" | "issued";
       }>;
       linkHost: string;
@@ -9162,6 +9405,11 @@ export interface Tools {
           name: string;
           value: string;
         };
+        records: Array<{
+          type: "TXT" | "CNAME";
+          name: string;
+          value: string;
+        }>;
         certificate: "none" | "issuing" | "issued";
       }>;
       linkHost: string;
@@ -9197,7 +9445,29 @@ export interface Tools {
         name: string;
         value: string;
       };
+      records: Array<{
+        type: "TXT" | "CNAME";
+        name: string;
+        value: string;
+      }>;
       certificate: "none" | "issuing" | "issued";
+    };
+  };
+  "brands.domains.check": {
+    input: {
+      brandId: string;
+      host: string;
+    };
+    output: {
+      host: string;
+      ready: boolean;
+      records: Array<{
+        type: "TXT" | "CNAME";
+        name: string;
+        value: string;
+        found: boolean;
+        holds: Array<string>;
+      }>;
     };
   };
   "brands.domains.recheck": {
@@ -9231,6 +9501,11 @@ export interface Tools {
         name: string;
         value: string;
       };
+      records: Array<{
+        type: "TXT" | "CNAME";
+        name: string;
+        value: string;
+      }>;
       certificate: "none" | "issuing" | "issued";
     };
   };
@@ -9249,6 +9524,11 @@ export interface Tools {
         name: string;
         value: string;
       };
+      records: Array<{
+        type: "TXT" | "CNAME";
+        name: string;
+        value: string;
+      }>;
       certificate: "none" | "issuing" | "issued";
     };
   };
@@ -9320,6 +9600,11 @@ export interface Tools {
           name: string;
           value: string;
         };
+        records: Array<{
+          type: "TXT" | "CNAME";
+          name: string;
+          value: string;
+        }>;
         certificate: "none" | "issuing" | "issued";
       }>;
       linkHost: string;
@@ -9371,6 +9656,11 @@ export interface Tools {
           name: string;
           value: string;
         };
+        records: Array<{
+          type: "TXT" | "CNAME";
+          name: string;
+          value: string;
+        }>;
         certificate: "none" | "issuing" | "issued";
       }>;
       linkHost: string;
@@ -9422,6 +9712,11 @@ export interface Tools {
           name: string;
           value: string;
         };
+        records: Array<{
+          type: "TXT" | "CNAME";
+          name: string;
+          value: string;
+        }>;
         certificate: "none" | "issuing" | "issued";
       }>;
       linkHost: string;
@@ -9471,6 +9766,11 @@ export interface Tools {
             name: string;
             value: string;
           };
+          records: Array<{
+            type: "TXT" | "CNAME";
+            name: string;
+            value: string;
+          }>;
           certificate: "none" | "issuing" | "issued";
         }>;
         linkHost: string;
@@ -9583,6 +9883,11 @@ export interface Tools {
           name: string;
           value: string;
         };
+        records: Array<{
+          type: "TXT" | "CNAME";
+          name: string;
+          value: string;
+        }>;
         certificate: "none" | "issuing" | "issued";
       }>;
       linkHost: string;
@@ -9725,6 +10030,11 @@ export interface Tools {
           name: string;
           value: string;
         };
+        records: Array<{
+          type: "TXT" | "CNAME";
+          name: string;
+          value: string;
+        }>;
         certificate: "none" | "issuing" | "issued";
       }>;
       linkHost: string;
@@ -9776,6 +10086,11 @@ export interface Tools {
           name: string;
           value: string;
         };
+        records: Array<{
+          type: "TXT" | "CNAME";
+          name: string;
+          value: string;
+        }>;
         certificate: "none" | "issuing" | "issued";
       }>;
       linkHost: string;
@@ -11461,6 +11776,7 @@ export interface Tools {
       sort?: "start" | "-start" | undefined;
       timeZone?: string | undefined;
       expand?: "occurrences" | undefined;
+      query?: string | undefined;
     };
     output: {
       bookings: Array<{
@@ -14599,6 +14915,14 @@ export interface Tools {
       };
     };
   };
+  "calendars.setup": {
+    input: Record<string, unknown>;
+    output: {
+      calendar: boolean;
+      googleCalendar: boolean | null;
+      calendarIssues: number;
+    };
+  };
   "calendars.slots.list": {
     input: {
       calendarId: string;
@@ -16653,6 +16977,7 @@ export interface Tools {
         name: string;
         address: string | null;
         status: "healthy" | "failing" | "revoked" | "disconnected";
+        connection: "connected" | "needs-reconnecting" | "disconnected";
         statusReason: string | null;
         abilities: Array<string>;
         displayName: string | null;
@@ -16688,6 +17013,7 @@ export interface Tools {
       name: string;
       address: string | null;
       status: "healthy" | "failing" | "revoked" | "disconnected";
+      connection: "connected" | "needs-reconnecting" | "disconnected";
       statusReason: string | null;
       abilities: Array<string>;
       displayName: string | null;
@@ -16707,6 +17033,12 @@ export interface Tools {
       refusedSendAt: string | null;
     };
   };
+  "channel-accounts.duplicates.merge": {
+    input: Record<string, unknown>;
+    output: {
+      merged: number;
+    };
+  };
   "channel-accounts.get": {
     input: {
       id: string;
@@ -16717,6 +17049,7 @@ export interface Tools {
       name: string;
       address: string | null;
       status: "healthy" | "failing" | "revoked" | "disconnected";
+      connection: "connected" | "needs-reconnecting" | "disconnected";
       statusReason: string | null;
       abilities: Array<string>;
       displayName: string | null;
@@ -16792,6 +17125,7 @@ export interface Tools {
       name: string;
       address: string | null;
       status: "healthy" | "failing" | "revoked" | "disconnected";
+      connection: "connected" | "needs-reconnecting" | "disconnected";
       statusReason: string | null;
       abilities: Array<string>;
       displayName: string | null;
@@ -16823,6 +17157,7 @@ export interface Tools {
         name: string;
         address: string | null;
         status: "healthy" | "failing" | "revoked" | "disconnected";
+        connection: "connected" | "needs-reconnecting" | "disconnected";
         statusReason: string | null;
         abilities: Array<string>;
         displayName: string | null;
@@ -16854,6 +17189,7 @@ export interface Tools {
       name: string;
       address: string | null;
       status: "healthy" | "failing" | "revoked" | "disconnected";
+      connection: "connected" | "needs-reconnecting" | "disconnected";
       statusReason: string | null;
       abilities: Array<string>;
       displayName: string | null;
@@ -16886,6 +17222,7 @@ export interface Tools {
       name: string;
       address: string | null;
       status: "healthy" | "failing" | "revoked" | "disconnected";
+      connection: "connected" | "needs-reconnecting" | "disconnected";
       statusReason: string | null;
       abilities: Array<string>;
       displayName: string | null;
@@ -16915,6 +17252,7 @@ export interface Tools {
       name: string;
       address: string | null;
       status: "healthy" | "failing" | "revoked" | "disconnected";
+      connection: "connected" | "needs-reconnecting" | "disconnected";
       statusReason: string | null;
       abilities: Array<string>;
       displayName: string | null;
@@ -16943,6 +17281,42 @@ export interface Tools {
       url: string | null;
     };
   };
+  "channel-accounts.signed-in-elsewhere": {
+    input: {
+      eventId: string;
+      type: string;
+      recordKind: string | null;
+      recordId: string | null;
+      missed?: boolean | undefined;
+    };
+    output: {
+      connected: Array<{
+        id: string;
+        channel: string;
+        name: string;
+        address: string | null;
+        status: "healthy" | "failing" | "revoked" | "disconnected";
+        connection: "connected" | "needs-reconnecting" | "disconnected";
+        statusReason: string | null;
+        abilities: Array<string>;
+        displayName: string | null;
+        quality: {
+          rating: "high" | "medium" | "low";
+          messagingLimit: number | null;
+          changedAt: string | null;
+        } | null;
+        standing: {
+          nameStatus: "approved" | "available-without-review" | "pending-review" | "declined" | "expired" | "none" | null;
+          nameRejection: string | null;
+          businessVerification: "verified" | "pending" | "not-verified" | "rejected" | "expired" | "revoked" | "ineligible" | "failed" | null;
+          checkedAt: string | null;
+        } | null;
+        connectedAt: string;
+        disconnectedAt: string | null;
+        refusedSendAt: string | null;
+      }>;
+    };
+  };
   "channel-accounts.status.report": {
     input: {
       channelAccountId: string;
@@ -16964,6 +17338,7 @@ export interface Tools {
       name: string;
       address: string | null;
       status: "healthy" | "failing" | "revoked" | "disconnected";
+      connection: "connected" | "needs-reconnecting" | "disconnected";
       statusReason: string | null;
       abilities: Array<string>;
       displayName: string | null;
@@ -17000,6 +17375,7 @@ export interface Tools {
         name: string;
         address: string | null;
         status: "healthy" | "failing" | "revoked" | "disconnected";
+        connection: "connected" | "needs-reconnecting" | "disconnected";
         statusReason: string | null;
         abilities: Array<string>;
         displayName: string | null;
@@ -18004,6 +18380,7 @@ export interface Tools {
       notSignedInSince?: string | undefined;
       sort?: "name" | "createdAt" | "lastStaffSignInAt" | "billingState" | "nextChargeAt" | undefined;
       direction?: "asc" | "desc" | undefined;
+      query?: string | undefined;
     };
     output: {
       clients: Array<{
@@ -18210,6 +18587,278 @@ export interface Tools {
       pausedAt: string | null;
       deletedAt: string | null;
       createdAt: string;
+    };
+  };
+  "cloud.accounts.get": {
+    input: {
+      accountId: string;
+      days?: number | undefined;
+      cursor?: string | undefined;
+      limit?: number | undefined;
+    };
+    output: {
+      account: {
+        id: string;
+        name: string;
+        kind: "agency" | "single-business";
+        ownerEmails: Array<string>;
+        createdAt: string;
+        createdBy: "signup" | "operator" | "first-run" | null;
+        closedAt: string | null;
+        suspended: boolean;
+        subAccountCount: number;
+        planId: string | null;
+        planName: string | null;
+        billingStatus: "none" | "trialing" | "active" | "past_due" | "ended";
+        trialEndsAt: string | null;
+        lastActivityAt: string | null;
+        spentThisMonth: {
+          amountMicros: number;
+          currency: string;
+        };
+        walletBalance: {
+          amountMicros: number;
+          currency: string;
+        };
+      };
+      subAccounts: Array<{
+        id: string;
+        createdAt: string;
+        pausedAt: string | null;
+        setup: {
+          phoneNumber: boolean;
+          sendingDomainVerified: boolean;
+          calendar: boolean;
+          googleConnected: boolean;
+          metaConnected: boolean;
+          contactsImported: boolean;
+          workflowPublished: boolean;
+        };
+        connections: {
+          googleMailbox: boolean | null;
+          googleCalendar: boolean | null;
+          googleSocial: boolean | null;
+          googleAds: boolean | null;
+          metaMessaging: boolean | null;
+          metaSocial: boolean | null;
+          metaAds: boolean | null;
+        };
+        pausedWorkflows: number;
+        lastActivityAt: string | null;
+        activityCounts: {
+          userActions: number;
+        };
+        failedSends: number;
+        pendingA2p: number;
+        disconnectedIntegrations: number;
+      }>;
+      asOf: string;
+      nextCursor: string | null;
+    };
+  };
+  "cloud.accounts.list": {
+    input: {
+      kind?: "agency" | "single-business" | undefined;
+      planId?: string | undefined;
+      billingStatus?: "none" | "trialing" | "active" | "past_due" | "ended" | undefined;
+      inactiveDays?: number | undefined;
+      cursor?: string | undefined;
+      limit?: number | undefined;
+    };
+    output: {
+      accounts: Array<{
+        id: string;
+        name: string;
+        kind: "agency" | "single-business";
+        ownerEmails: Array<string>;
+        createdAt: string;
+        createdBy: "signup" | "operator" | "first-run" | null;
+        closedAt: string | null;
+        suspended: boolean;
+        subAccountCount: number;
+        planId: string | null;
+        planName: string | null;
+        billingStatus: "none" | "trialing" | "active" | "past_due" | "ended";
+        trialEndsAt: string | null;
+        lastActivityAt: string | null;
+        spentThisMonth: {
+          amountMicros: number;
+          currency: string;
+        };
+        walletBalance: {
+          amountMicros: number;
+          currency: string;
+        };
+      }>;
+      asOf: string;
+      nextCursor: string | null;
+    };
+  };
+  "cloud.billing.read": {
+    input: {
+      ids: Array<string>;
+    };
+    output: {
+      rows: Array<{
+        id: string;
+        planId: string | null;
+        planName: string | null;
+        billingStatus: string;
+        trialEndsAt: string | null;
+      }>;
+    };
+  };
+  "cloud.calendars.read": {
+    input: {
+      ids: Array<string>;
+    };
+    output: {
+      rows: Array<{
+        id: string;
+        calendar: boolean;
+        googleCalendar: boolean | null;
+        calendarIssues: number;
+      }>;
+    };
+  };
+  "cloud.contacts.read": {
+    input: {
+      ids: Array<string>;
+    };
+    output: {
+      rows: Array<{
+        id: string;
+        contactsImported: boolean;
+      }>;
+    };
+  };
+  "cloud.conversations.read": {
+    input: {
+      ids: Array<string>;
+      days?: number | undefined;
+    };
+    output: {
+      rows: Array<{
+        id: string;
+        channel: boolean;
+        metaMessaging: boolean | null;
+        channelIssues: number;
+        failedMessages: number;
+      }>;
+    };
+  };
+  "cloud.email.read": {
+    input: {
+      ids: Array<string>;
+      days?: number | undefined;
+    };
+    output: {
+      rows: Array<{
+        id: string;
+        sendingDomainVerified: boolean;
+        googleMailbox: boolean | null;
+        mailboxIssues: number;
+        failedEmails: number;
+      }>;
+    };
+  };
+  "cloud.marketing.read": {
+    input: {
+      ids: Array<string>;
+    };
+    output: {
+      rows: Array<{
+        id: string;
+        googleSocial: boolean | null;
+        metaSocial: boolean | null;
+        googleAds: boolean | null;
+        metaAds: boolean | null;
+        marketingIssues: number;
+      }>;
+    };
+  };
+  "cloud.partners.list": {
+    input: {
+      from: string;
+      to: string;
+      partnerId?: string | undefined;
+      cursor?: string | undefined;
+      limit?: number | undefined;
+    };
+    output: {
+      partners: Array<{
+        id: string;
+        name: string;
+        status: "active" | "pending" | "suspended" | "terminated";
+        clicks: number;
+        signups: number;
+        indirectSignups: number;
+        commissions: Array<{
+          currency: string;
+          netMicros: number;
+          heldMicros: number;
+          paidMicros: number;
+        }>;
+      }>;
+      asOf: string;
+      nextCursor: string | null;
+    };
+  };
+  "cloud.phone.read": {
+    input: {
+      ids: Array<string>;
+    };
+    output: {
+      rows: Array<{
+        id: string;
+        phoneNumber: boolean;
+        pendingA2p: number;
+      }>;
+    };
+  };
+  "cloud.stuck.list": {
+    input: {
+      missingStep?: "phoneNumber" | "sendingDomainVerified" | "calendar" | "googleConnected" | "metaConnected" | "contactsImported" | "workflowPublished" | undefined;
+      afterDays?: number | undefined;
+      inactiveDays?: number | undefined;
+      cursor?: string | undefined;
+      limit?: number | undefined;
+    };
+    output: {
+      subAccounts: Array<{
+        id: string;
+        accountId: string;
+        ageDays: number;
+        lastActivityAt: string | null;
+        missingSteps: Array<"phoneNumber" | "sendingDomainVerified" | "calendar" | "googleConnected" | "metaConnected" | "contactsImported" | "workflowPublished">;
+        reasons: Array<"missing-setup" | "disconnected" | "inactive">;
+      }>;
+      asOf: string;
+      nextCursor: string | null;
+    };
+  };
+  "cloud.wallet.read": {
+    input: {
+      ids: Array<string>;
+    };
+    output: {
+      rows: Array<{
+        id: string;
+        balance: string;
+        spent: string;
+      }>;
+    };
+  };
+  "cloud.workflows.read": {
+    input: {
+      ids: Array<string>;
+    };
+    output: {
+      rows: Array<{
+        id: string;
+        workflowPublished: boolean;
+        pausedWorkflows: number;
+      }>;
     };
   };
   "companies.contacts.holders": {
@@ -19977,6 +20626,11 @@ export interface Tools {
         }>;
         score: number;
       }>;
+      groups: Array<{
+        field: string;
+        value: string;
+        contactIds: Array<string>;
+      }>;
     };
   };
   "contacts.emails.verify": {
@@ -20571,6 +21225,85 @@ export interface Tools {
       emailCheckedAt?: string | null;
     };
   };
+  "contacts.merge.many": {
+    input: {
+      keepId: string;
+      mergeIds: Array<string>;
+      pick?: Record<string, string> | undefined;
+    };
+    output: {
+      contact: {
+        id: string;
+        version: number;
+        firstName?: string | null;
+        lastName?: string | null;
+        email?: string | null;
+        phone?: string | null;
+        emails?: Array<{
+          value: string;
+          label: string | null;
+          primary: boolean;
+        }>;
+        phones?: Array<{
+          value: string;
+          label: string | null;
+          primary: boolean;
+          lookup?: {
+            phone: string;
+            lineType: "mobile" | "landline" | "voip" | "unknown" | "invalid";
+            carrier: string | null;
+            checkedAt: string;
+            cost: {
+              amountMicros: number;
+              currency: string;
+            } | null;
+          } | null;
+        }>;
+        handles?: Array<{
+          channel: string;
+          value: string;
+        }>;
+        type?: "lead" | "customer";
+        city?: string | null;
+        companyName?: string | null;
+        dateOfBirth?: string | null;
+        photoFileId?: string | null;
+        address?: {
+          lines: Array<string>;
+          city: string;
+          region: string | null;
+          postalCode: string | null;
+          country: string;
+        } | null;
+        timeZone?: string | null;
+        source?: string | null;
+        dnd?: Array<"sms" | "email" | "calls" | "whatsapp" | "social">;
+        engagementScore?: number;
+        ownerId: string | null;
+        followerIds: Array<string>;
+        tags: Array<{
+          id: string;
+          name: string;
+          color: string | null;
+          category: string | null;
+        }>;
+        fields: Record<string, unknown>;
+        createdAt: string;
+        deletedAt: string | null;
+        lastActivityAt?: string | null;
+        attribution?: {
+          source: string | null;
+          medium: string | null;
+          campaign: string | null;
+          term: string | null;
+          content: string | null;
+        } | null;
+        emailStatus?: "deliverable" | "undeliverable" | "risky" | "unknown" | null;
+        emailCheckedAt?: string | null;
+      };
+      mergedIds: Array<string>;
+    };
+  };
   "contacts.merge.preview": {
     input: {
       keepId: string;
@@ -20692,6 +21425,12 @@ export interface Tools {
     output: {
       duplicates: "allowed" | "not-allowed";
       matchFirst: "email" | "phone";
+    };
+  };
+  "contacts.setup": {
+    input: Record<string, unknown>;
+    output: {
+      contactsImported: boolean;
     };
   };
   "contacts.update": {
@@ -21707,6 +22446,7 @@ export interface Tools {
         contentBase64: string;
         blocked?: boolean | undefined;
       }> | undefined;
+      storedAttachments?: string | undefined;
       authentication?: {
         spf: "pass" | "fail" | "gray" | "processing-failed" | null;
         dkim: "pass" | "fail" | "gray" | "processing-failed" | null;
@@ -21836,6 +22576,7 @@ export interface Tools {
       sort?: "newest" | "oldest" | "waiting" | undefined;
       cursor?: string | undefined;
       limit?: number | undefined;
+      totalsOnly?: boolean | undefined;
     };
     output: {
       conversations: Array<{
@@ -22781,9 +23522,17 @@ export interface Tools {
         action?: {
           label: string;
           url: string;
+          quiet?: boolean | undefined;
         } | undefined;
         lang?: string | undefined;
+        heading?: string | undefined;
+        card?: Array<unknown> | undefined;
       } | undefined;
+      attachments?: Array<{
+        fileName: string;
+        contentType: string;
+        contentBase64: string;
+      }> | undefined;
       buttons?: Array<{
         text: string;
         value: string;
@@ -22910,6 +23659,14 @@ export interface Tools {
     };
     output: {
       contactId: string | null;
+    };
+  };
+  "conversations.setup": {
+    input: Record<string, unknown>;
+    output: {
+      channel: boolean;
+      metaMessaging: boolean | null;
+      channelIssues: number;
     };
   };
   "conversations.snippets.create": {
@@ -23298,6 +24055,7 @@ export interface Tools {
         sent: number;
         delivered: number;
         failed: number;
+        notSent: number;
       }>;
     };
   };
@@ -26217,6 +26975,7 @@ export interface Tools {
       q?: string | undefined;
       limit?: number | undefined;
       cursor?: string | undefined;
+      query?: string | undefined;
     };
     output: {
       campaigns: Array<{
@@ -27149,6 +27908,7 @@ export interface Tools {
         value: string;
         status: "pending" | "verified" | "missing" | "wrong";
         problem: string | null;
+        publish?: string;
       }>;
       senders: Array<{
         id: string;
@@ -27160,6 +27920,7 @@ export interface Tools {
         ready: boolean;
         isSubAccountDefault: boolean;
         isMyDefault: boolean;
+        forwardingAddress: string | null;
       }>;
       warmUp: {
         day: number;
@@ -27194,6 +27955,7 @@ export interface Tools {
         value: string;
         status: "pending" | "verified" | "missing" | "wrong";
         problem: string | null;
+        publish?: string;
       }>;
       senders: Array<{
         id: string;
@@ -27205,6 +27967,7 @@ export interface Tools {
         ready: boolean;
         isSubAccountDefault: boolean;
         isMyDefault: boolean;
+        forwardingAddress: string | null;
       }>;
       warmUp: {
         day: number;
@@ -27240,6 +28003,7 @@ export interface Tools {
         value: string;
         status: "pending" | "verified" | "missing" | "wrong";
         problem: string | null;
+        publish?: string;
       }>;
       senders: Array<{
         id: string;
@@ -27251,6 +28015,7 @@ export interface Tools {
         ready: boolean;
         isSubAccountDefault: boolean;
         isMyDefault: boolean;
+        forwardingAddress: string | null;
       }>;
       warmUp: {
         day: number;
@@ -27284,6 +28049,7 @@ export interface Tools {
           value: string;
           status: "pending" | "verified" | "missing" | "wrong";
           problem: string | null;
+          publish?: string;
         }>;
         senders: Array<{
           id: string;
@@ -27295,6 +28061,7 @@ export interface Tools {
           ready: boolean;
           isSubAccountDefault: boolean;
           isMyDefault: boolean;
+          forwardingAddress: string | null;
         }>;
         warmUp: {
           day: number;
@@ -27310,6 +28077,7 @@ export interface Tools {
         createdAt: string;
         deletedAt: string | null;
       }>;
+      sharedFrom: string;
     };
   };
   "email-domains.recheck": {
@@ -27346,6 +28114,7 @@ export interface Tools {
         value: string;
         status: "pending" | "verified" | "missing" | "wrong";
         problem: string | null;
+        publish?: string;
       }>;
       senders: Array<{
         id: string;
@@ -27357,6 +28126,7 @@ export interface Tools {
         ready: boolean;
         isSubAccountDefault: boolean;
         isMyDefault: boolean;
+        forwardingAddress: string | null;
       }>;
       warmUp: {
         day: number;
@@ -27392,6 +28162,7 @@ export interface Tools {
         value: string;
         status: "pending" | "verified" | "missing" | "wrong";
         problem: string | null;
+        publish?: string;
       }>;
       senders: Array<{
         id: string;
@@ -27403,6 +28174,7 @@ export interface Tools {
         ready: boolean;
         isSubAccountDefault: boolean;
         isMyDefault: boolean;
+        forwardingAddress: string | null;
       }>;
       warmUp: {
         day: number;
@@ -27551,6 +28323,7 @@ export interface Tools {
       sentBefore?: string | undefined;
       cursor?: string | undefined;
       limit?: number | undefined;
+      query?: string | undefined;
     };
     output: {
       emails: Array<{
@@ -27734,6 +28507,7 @@ export interface Tools {
       ready: boolean;
       isSubAccountDefault: boolean;
       isMyDefault: boolean;
+      forwardingAddress: string | null;
     };
   };
   "email-senders.delete": {
@@ -27750,6 +28524,7 @@ export interface Tools {
       ready: boolean;
       isSubAccountDefault: boolean;
       isMyDefault: boolean;
+      forwardingAddress: string | null;
     };
   };
   "email-senders.update": {
@@ -27769,6 +28544,7 @@ export interface Tools {
       ready: boolean;
       isSubAccountDefault: boolean;
       isMyDefault: boolean;
+      forwardingAddress: string | null;
     };
   };
   "email-suppressions.check": {
@@ -28123,6 +28899,7 @@ export interface Tools {
       name?: string | undefined;
       subject?: string | undefined;
       document?: Array<unknown> | undefined;
+      usesBrandStyles?: boolean | undefined;
       detachBlockIds?: Array<string> | undefined;
     };
     output: {
@@ -28502,8 +29279,11 @@ export interface Tools {
         action?: {
           label: string;
           url: string;
+          quiet?: boolean | undefined;
         } | undefined;
         lang?: string | undefined;
+        heading?: string | undefined;
+        card?: Array<unknown> | undefined;
       } | undefined;
     };
     output: {
@@ -28541,6 +29321,14 @@ export interface Tools {
         result: "valid" | "invalid" | "risky" | "unknown";
         checkedAt: string;
       } | null;
+    };
+  };
+  "email.setup": {
+    input: Record<string, unknown>;
+    output: {
+      sendingDomainVerified: boolean;
+      googleMailbox: boolean | null;
+      mailboxIssues: number;
     };
   };
   "email.spam-check": {
@@ -28686,6 +29474,36 @@ export interface Tools {
         createdAt: string;
         closedAt: string | null;
         reason: string | null;
+      }>;
+    };
+  };
+  "get-started.get": {
+    input: Record<string, unknown>;
+    output: {
+      subAccountId: string;
+      offered: boolean;
+      finished: boolean;
+      steps: Array<{
+        id: "business" | "channel" | "calendar" | "team";
+        done: boolean;
+        skipped: boolean;
+      }>;
+    };
+  };
+  "get-started.update": {
+    input: {
+      step?: "business" | "channel" | "calendar" | "team" | undefined;
+      skipped?: boolean | undefined;
+      finished?: boolean | undefined;
+    };
+    output: {
+      subAccountId: string;
+      offered: boolean;
+      finished: boolean;
+      steps: Array<{
+        id: "business" | "channel" | "calendar" | "team";
+        done: boolean;
+        skipped: boolean;
       }>;
     };
   };
@@ -29234,6 +30052,44 @@ export interface Tools {
       public: boolean;
       slug: string;
       url: string;
+    };
+  };
+  "help.search": {
+    input: {
+      question: string;
+      limit?: number | undefined;
+    };
+    output: {
+      features: Array<{
+        id: string;
+        title: string;
+        behaviour: string;
+        actions: Array<string>;
+      }>;
+      actions: Array<{
+        name: string;
+        title: string;
+        description: string;
+        changes: boolean;
+        irreversible: boolean;
+        needsApproval: boolean;
+        right: string;
+        builtInRoles: Array<string>;
+        alsoNeeds: Array<{
+          right: string;
+          for: string;
+        }>;
+        inputs: Array<{
+          name: string;
+          required: boolean;
+          description?: string;
+          limits?: Record<string, unknown>;
+        }>;
+      }>;
+      words: Array<{
+        term: string;
+        insteadOf: Array<string>;
+      }>;
     };
   };
   "imports.get": {
@@ -31521,6 +32377,7 @@ export interface Tools {
       ids: Array<string>;
       query: string;
       limit?: number | undefined;
+      feature?: "drafting" | undefined;
     };
     output: {
       passages: Array<{
@@ -31922,6 +32779,7 @@ export interface Tools {
         createdAt: string;
       }>;
       hasMore: boolean;
+      walletPassesAvailable: boolean;
     };
   };
   "links.personalize": {
@@ -32194,6 +33052,18 @@ export interface Tools {
     };
   };
   "live-ai-agents.channel-health": {
+    input: {
+      eventId: string;
+      type: string;
+      recordKind: string | null;
+      recordId: string | null;
+      missed?: boolean | undefined;
+    };
+    output: {
+      agents: number;
+    };
+  };
+  "live-ai-agents.channel-merged": {
     input: {
       eventId: string;
       type: string;
@@ -34876,6 +35746,7 @@ export interface Tools {
       messages: Array<{
         body: string;
         from: "visitor" | "staff" | "ai" | "system";
+        name: string | null;
         at: string;
         buttons: Array<{
           text: string;
@@ -34992,6 +35863,7 @@ export interface Tools {
       messages: Array<{
         body: string;
         from: "visitor" | "staff" | "ai" | "system";
+        name: string | null;
         at: string;
         buttons: Array<{
           text: string;
@@ -35312,6 +36184,16 @@ export interface Tools {
       connectedAt: string;
       disconnectedAt: string | null;
       sendOnly: boolean;
+    };
+  };
+  "marketing.setup": {
+    input: Record<string, unknown>;
+    output: {
+      googleSocial: boolean | null;
+      metaSocial: boolean | null;
+      googleAds: boolean | null;
+      metaAds: boolean | null;
+      marketingIssues: number;
     };
   };
   "marketplace.apps.block": {
@@ -41897,71 +42779,6 @@ export interface Tools {
       }>;
     };
   };
-  "notes.add": {
-    input: {
-      body: string;
-      tags?: Array<string> | undefined;
-    };
-    output: {
-      id: string;
-      body: string;
-      tags: Array<string>;
-      createdAt: string;
-      removedAt: string | null;
-      createdBy: {
-        kind: string;
-        id: string;
-      };
-    };
-  };
-  "notes.get": {
-    input: {
-      id: string;
-    };
-    output: {
-      id: string;
-      body: string;
-      tags: Array<string>;
-      createdAt: string;
-      removedAt: string | null;
-      createdBy: {
-        kind: string;
-        id: string;
-      };
-    };
-  };
-  "notes.remove": {
-    input: {
-      id: string;
-    };
-    output: {
-      id: string;
-      body: string;
-      tags: Array<string>;
-      createdAt: string;
-      removedAt: string | null;
-      createdBy: {
-        kind: string;
-        id: string;
-      };
-    };
-  };
-  "notes.restore": {
-    input: {
-      id: string;
-    };
-    output: {
-      id: string;
-      body: string;
-      tags: Array<string>;
-      createdAt: string;
-      removedAt: string | null;
-      createdBy: {
-        kind: string;
-        id: string;
-      };
-    };
-  };
   "notifications.defaults.set": {
     input: {
       choices: Array<{
@@ -42112,14 +42929,19 @@ export interface Tools {
     output: {
       notifications: Array<{
         id: string;
+        ids: Array<string>;
+        count: number;
         kind: string;
+        subAccountId: string | null;
         recordId: string | null;
         about: {
           kind: string;
           id: string;
           name: string;
           subAccountId: string;
+          page?: string;
         } | null;
+        url: string | null;
         at: string;
         title: string;
         body: string;
@@ -42622,6 +43444,22 @@ export interface Tools {
         email: string;
         expiresAt: string;
       }>;
+    };
+  };
+  "operators.settings.get": {
+    input: Record<string, unknown>;
+    output: {
+      communityLink: string | null;
+      saved: boolean;
+    };
+  };
+  "operators.settings.set": {
+    input: {
+      communityLink: string | null;
+    };
+    output: {
+      communityLink: string | null;
+      saved: boolean;
     };
   };
   "opportunities.add-panel.get": {
@@ -43361,6 +44199,7 @@ export interface Tools {
       cursor?: string | undefined;
       limit?: number | undefined;
       count?: boolean | undefined;
+      stageTotals?: boolean | undefined;
     };
     output: {
       opportunities: Array<{
@@ -44123,6 +44962,32 @@ export interface Tools {
       checked: boolean;
     };
   };
+  "partners.access": {
+    input: Record<string, unknown>;
+    output: Record<string, unknown>;
+  };
+  "partners.admin": {
+    input: Record<string, unknown>;
+    output: Record<string, unknown>;
+  };
+  "partners.dashboard": {
+    input: Record<string, unknown>;
+    output: Record<string, unknown>;
+  };
+  "partners.manage": {
+    input: {
+      action: "settings" | "plan" | "invite" | "status" | "waiver" | "discount" | "resource" | "attribute" | "resolve" | "risk" | "pay" | "buyout" | "quote";
+      data: Record<string, unknown>;
+    };
+    output: Record<string, unknown>;
+  };
+  "partners.update": {
+    input: {
+      action: "sign" | "campaign" | "archive" | "grant" | "claim" | "preferences" | "payoutDetails";
+      data: Record<string, unknown>;
+    };
+    output: Record<string, unknown>;
+  };
   "payments.account-sales.charge": {
     input: {
       sellerAccountId: string;
@@ -44246,6 +45111,7 @@ export interface Tools {
     };
     output: {
       business: string;
+      businessLogoUrl: string | null;
       theme: {
         accent: string | null;
         background: string | null;
@@ -44255,6 +45121,7 @@ export interface Tools {
       agreement: string;
       status: "open" | "agreed" | "saved";
       fieldsUrl: string | null;
+      provider: string | null;
       card: {
         brand: string;
         last4: string;
@@ -44292,6 +45159,7 @@ export interface Tools {
     };
     output: {
       business: string;
+      businessLogoUrl: string | null;
       theme: {
         accent: string | null;
         background: string | null;
@@ -44301,6 +45169,7 @@ export interface Tools {
       agreement: string;
       status: "open" | "agreed" | "saved";
       fieldsUrl: string | null;
+      provider: string | null;
       card: {
         brand: string;
         last4: string;
@@ -44622,6 +45491,7 @@ export interface Tools {
     };
     output: {
       business: string;
+      businessLogoUrl: string | null;
       theme: {
         accent: string | null;
         background: string | null;
@@ -44698,6 +45568,7 @@ export interface Tools {
         createdAt: string;
       };
       fieldsUrl: string | null;
+      provider: string | null;
       returnUrl: string | null;
       agreement: string | null;
       askPayer: boolean;
@@ -45362,6 +46233,7 @@ export interface Tools {
         status: "waiting" | "sent" | "viewed" | "signed" | "declined";
         declineReason: string | null;
         as: string | null;
+        email: string | null;
         delivery: {
           channel: "email" | "sms";
           status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -45431,6 +46303,7 @@ export interface Tools {
         status: "waiting" | "sent" | "viewed" | "signed" | "declined";
         declineReason: string | null;
         as: string | null;
+        email: string | null;
         delivery: {
           channel: "email" | "sms";
           status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -45481,6 +46354,7 @@ export interface Tools {
         role?: "signer" | "approver" | "viewer" | undefined;
         order?: number | undefined;
         as?: string | undefined;
+        email?: string | undefined;
       }> | undefined;
       contactId?: string | undefined;
       expiresOn?: string | undefined;
@@ -45502,6 +46376,7 @@ export interface Tools {
         status: "waiting" | "sent" | "viewed" | "signed" | "declined";
         declineReason: string | null;
         as: string | null;
+        email: string | null;
         delivery: {
           channel: "email" | "sms";
           status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -45563,6 +46438,7 @@ export interface Tools {
         status: "waiting" | "sent" | "viewed" | "signed" | "declined";
         declineReason: string | null;
         as: string | null;
+        email: string | null;
         delivery: {
           channel: "email" | "sms";
           status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -45676,6 +46552,7 @@ export interface Tools {
         status: "waiting" | "sent" | "viewed" | "signed" | "declined";
         declineReason: string | null;
         as: string | null;
+        email: string | null;
         delivery: {
           channel: "email" | "sms";
           status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -45744,6 +46621,7 @@ export interface Tools {
           status: "waiting" | "sent" | "viewed" | "signed" | "declined";
           declineReason: string | null;
           as: string | null;
+          email: string | null;
           delivery: {
             channel: "email" | "sms";
             status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -45808,6 +46686,7 @@ export interface Tools {
           status: "waiting" | "sent" | "viewed" | "signed" | "declined";
           declineReason: string | null;
           as: string | null;
+          email: string | null;
           delivery: {
             channel: "email" | "sms";
             status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -45912,6 +46791,7 @@ export interface Tools {
       pdfSha256: string | null;
       payUrl: string | null;
       business: string;
+      businessLogoUrl: string | null;
       theme: {
         accent: string | null;
         background: string | null;
@@ -45919,6 +46799,7 @@ export interface Tools {
         buttonText: string | null;
       };
       fieldsUrl: string | null;
+      provider: string | null;
     };
   };
   "payments.documents.pdf": {
@@ -45951,6 +46832,7 @@ export interface Tools {
           status: "waiting" | "sent" | "viewed" | "signed" | "declined";
           declineReason: string | null;
           as: string | null;
+          email: string | null;
           delivery: {
             channel: "email" | "sms";
             status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -46014,6 +46896,10 @@ export interface Tools {
       ids: Array<string>;
       channels: Array<"email" | "sms" | "link">;
       message?: string | undefined;
+      to?: Array<{
+        contactId: string;
+        email: string;
+      }> | undefined;
     };
     output: {
       documents: Array<{
@@ -46031,6 +46917,7 @@ export interface Tools {
           status: "waiting" | "sent" | "viewed" | "signed" | "declined";
           declineReason: string | null;
           as: string | null;
+          email: string | null;
           delivery: {
             channel: "email" | "sms";
             status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -46102,6 +46989,7 @@ export interface Tools {
         status: "waiting" | "sent" | "viewed" | "signed" | "declined";
         declineReason: string | null;
         as: string | null;
+        email: string | null;
         delivery: {
           channel: "email" | "sms";
           status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -46518,6 +47406,7 @@ export interface Tools {
         status: "waiting" | "sent" | "viewed" | "signed" | "declined";
         declineReason: string | null;
         as: string | null;
+        email: string | null;
         delivery: {
           channel: "email" | "sms";
           status: "sent" | "delivered" | "failed" | "complained" | "blocked";
@@ -46565,6 +47454,7 @@ export interface Tools {
     };
     output: {
       business: string;
+      businessLogoUrl: string | null;
       theme: {
         accent: string | null;
         background: string | null;
@@ -47072,6 +47962,11 @@ export interface Tools {
     input: {
       id: string;
       channels?: Array<"email" | "sms"> | undefined;
+      to?: Array<{
+        contactId: string;
+        email?: string | undefined;
+        phone?: string | undefined;
+      }> | undefined;
     };
     output: {
       estimate: {
@@ -47337,6 +48232,7 @@ export interface Tools {
     };
     output: {
       business: string;
+      businessLogoUrl: string | null;
       theme: {
         accent: string | null;
         background: string | null;
@@ -47435,6 +48331,7 @@ export interface Tools {
         attachments: Array<string>;
       };
       fieldsUrl: string | null;
+      provider: string | null;
       manualMethods: Array<{
         method: "cash" | "check" | "bank-transfer";
         instructions: string;
@@ -47451,6 +48348,15 @@ export interface Tools {
           currency: string;
         };
       } | null;
+    };
+  };
+  "payments.invoice-pages.pdf": {
+    input: {
+      token: string;
+    };
+    output: {
+      pages: number;
+      pdfBase64: string;
     };
   };
   "payments.invoice-pages.view": {
@@ -49945,6 +50851,11 @@ export interface Tools {
     input: {
       ids: Array<string>;
       channels?: Array<"email" | "sms"> | undefined;
+      to?: Array<{
+        contactId: string;
+        email?: string | undefined;
+        phone?: string | undefined;
+      }> | undefined;
     };
     output: {
       invoices: Array<{
@@ -51489,6 +52400,8 @@ export interface Tools {
           status: "pending" | "published" | "hidden";
         } | null;
       }>;
+      business: string;
+      businessLogoUrl: string | null;
     };
   };
   "payments.product-reviews.photo": {
@@ -52266,7 +53179,6 @@ export interface Tools {
         id: string;
         title: string;
         methods: Array<string>;
-        tapToPay: boolean;
         needsCountry: boolean;
         countries: Array<string> | null;
         servesCountry: boolean | null;
@@ -53769,62 +54681,6 @@ export interface Tools {
         productIds: Array<string>;
       }>;
       cursor: string | null;
-    };
-  };
-  "payments.terminal.charge": {
-    input: {
-      invoiceId?: string | undefined;
-      contactId?: string | undefined;
-      amount?: {
-        amountMicros: number;
-        currency: string;
-      } | {
-        amount: number;
-        currency: string;
-      } | undefined;
-      readerToken: string;
-      description?: string | undefined;
-    };
-    output: {
-      id: string;
-      providerPaymentId: string | null;
-      paymentAccountId: string | null;
-      amount: {
-        amountMicros: number;
-        currency: string;
-      };
-      tax: {
-        amountMicros: number;
-        currency: string;
-      };
-      tip: {
-        amountMicros: number;
-        currency: string;
-      };
-      fee: {
-        amountMicros: number;
-        currency: string;
-      };
-      refunded: {
-        amountMicros: number;
-        currency: string;
-      };
-      refunding: {
-        amountMicros: number;
-        currency: string;
-      };
-      method: "card" | "apple-pay" | "google-pay" | "bank-debit" | "bank-transfer" | "pay-later" | "cash" | "check" | "gift-card" | "other";
-      status: "processing" | "succeeded" | "failed";
-      note: string | null;
-      contactId: string | null;
-      invoiceId: string | null;
-      orderId: string | null;
-      subscriptionId: string | null;
-      imported: boolean;
-      createdAt: string;
-      check?: {
-        url: string;
-      };
     };
   };
   "payments.transactions.export": {
@@ -55848,6 +56704,7 @@ export interface Tools {
       issues?: boolean | undefined;
       cursor?: string | undefined;
       limit?: number | undefined;
+      query?: string | undefined;
     };
     output: {
       rows: Array<{
@@ -55868,6 +56725,7 @@ export interface Tools {
           sent: number;
           delivered: number;
           failed: number;
+          notSent: number;
           deliveryRate: number | null;
           errorRate: number | null;
           optOuts: number;
@@ -56088,6 +56946,7 @@ export interface Tools {
         sent: number;
         delivered: number;
         failed: number;
+        notSent: number;
         deliveryRate: number | null;
       } | null;
       portsInProgress: number;
@@ -56408,6 +57267,12 @@ export interface Tools {
     };
     output: {
       removed: number;
+    };
+  };
+  "phone.setup": {
+    input: Record<string, unknown>;
+    output: {
+      phoneNumber: boolean;
     };
   };
   "phone.sms.estimate": {
@@ -57858,6 +58723,7 @@ export interface Tools {
       limit?: number | undefined;
       item: "texts" | "calls" | "email" | "ai" | "numbers";
       q?: string | undefined;
+      query?: string | undefined;
     };
     output: {
       rows: Array<{
@@ -57943,6 +58809,11 @@ export interface Tools {
   "records.asked.list": {
     input: {
       approvalIds: Array<string>;
+      named?: Array<{
+        approvalId: string;
+        subAccountId: string;
+        ids: Array<string>;
+      }> | undefined;
     };
     output: {
       asked: Array<{
@@ -60084,6 +60955,7 @@ export interface Tools {
       search?: string | undefined;
       cursor?: string | undefined;
       limit?: number | undefined;
+      query?: string | undefined;
     };
     output: {
       schedules: Array<{
@@ -65381,6 +66253,16 @@ export interface Tools {
       }>;
     };
   };
+  "sites.abuse.report": {
+    input: {
+      url: string;
+      siteKey?: string | undefined;
+      reason: string;
+    };
+    output: {
+      reported: boolean;
+    };
+  };
   "sites.analytics.query": {
     input: {
       projectId?: string | undefined;
@@ -66139,6 +67021,38 @@ export interface Tools {
       version: number;
     };
   };
+  "sites.canvas.edit": {
+    input: {
+      projectId: string;
+      pageId: string;
+      language?: string | undefined;
+      expectedVersion: number;
+      operations: Array<{
+        op: "set" | "style" | "move" | "duplicate" | "remove" | "append";
+        target: string;
+        value?: unknown;
+      }>;
+    };
+    output: {
+      version: number;
+    };
+  };
+  "sites.canvas.read": {
+    input: {
+      projectId: string;
+      pageId: string;
+      language?: string | undefined;
+      version?: number | undefined;
+    };
+    output: {
+      html: string;
+      file: string;
+      pageId: string;
+      revision: number;
+      sourceHash: string;
+      elements: Array<unknown>;
+    };
+  };
   "sites.chat-widgets.copy": {
     input: {
       name?: string | undefined;
@@ -66253,6 +67167,7 @@ export interface Tools {
           redirectLabel?: string | undefined;
           redirectUrl?: string | null | undefined;
           loadOnInteraction?: boolean | undefined;
+          poweredBy?: boolean | undefined;
           brandingOn?: boolean | undefined;
           brandingTitle?: string | undefined;
           brandingName?: string | null | undefined;
@@ -66392,6 +67307,7 @@ export interface Tools {
         redirectLabel: string;
         redirectUrl: string | null;
         loadOnInteraction: boolean;
+        poweredBy: boolean;
         brandingOn: boolean;
         brandingTitle: string;
         brandingName: string | null;
@@ -66543,6 +67459,7 @@ export interface Tools {
         redirectLabel?: string | undefined;
         redirectUrl?: string | null | undefined;
         loadOnInteraction?: boolean | undefined;
+        poweredBy?: boolean | undefined;
         brandingOn?: boolean | undefined;
         brandingTitle?: string | undefined;
         brandingName?: string | null | undefined;
@@ -66674,6 +67591,7 @@ export interface Tools {
         redirectLabel: string;
         redirectUrl: string | null;
         loadOnInteraction: boolean;
+        poweredBy: boolean;
         brandingOn: boolean;
         brandingTitle: string;
         brandingName: string | null;
@@ -66825,6 +67743,7 @@ export interface Tools {
         redirectLabel: string;
         redirectUrl: string | null;
         loadOnInteraction: boolean;
+        poweredBy: boolean;
         brandingOn: boolean;
         brandingTitle: string;
         brandingName: string | null;
@@ -66977,6 +67896,7 @@ export interface Tools {
           redirectLabel?: string;
           redirectUrl?: string | null;
           loadOnInteraction?: boolean;
+          poweredBy?: boolean;
           brandingOn?: boolean;
           brandingTitle?: string;
           brandingName?: string | null;
@@ -67114,6 +68034,7 @@ export interface Tools {
         redirectLabel: string;
         redirectUrl: string | null;
         loadOnInteraction: boolean;
+        poweredBy: boolean;
         brandingOn: boolean;
         brandingTitle: string;
         brandingName: string | null;
@@ -67274,6 +68195,7 @@ export interface Tools {
           redirectLabel: string;
           redirectUrl: string | null;
           loadOnInteraction: boolean;
+          poweredBy: boolean;
           brandingOn: boolean;
           brandingTitle: string;
           brandingName: string | null;
@@ -67431,6 +68353,7 @@ export interface Tools {
         redirectLabel: string;
         redirectUrl: string | null;
         loadOnInteraction: boolean;
+        poweredBy: boolean;
         brandingOn: boolean;
         brandingTitle: string;
         brandingName: string | null;
@@ -67491,6 +68414,8 @@ export interface Tools {
         }> | undefined;
       } | null | undefined;
       awayMessage?: string | null | undefined;
+      addHost?: string | undefined;
+      addProjectId?: string | undefined;
       agentId?: string | null | undefined;
       agentMode?: "off" | "always" | "outside-hours" | undefined;
       aiNotice?: string | null | undefined;
@@ -67588,6 +68513,7 @@ export interface Tools {
         redirectLabel?: string | undefined;
         redirectUrl?: string | null | undefined;
         loadOnInteraction?: boolean | undefined;
+        poweredBy?: boolean | undefined;
         brandingOn?: boolean | undefined;
         brandingTitle?: string | undefined;
         brandingName?: string | null | undefined;
@@ -67719,6 +68645,7 @@ export interface Tools {
         redirectLabel: string;
         redirectUrl: string | null;
         loadOnInteraction: boolean;
+        poweredBy: boolean;
         brandingOn: boolean;
         brandingTitle: string;
         brandingName: string | null;
@@ -67783,6 +68710,7 @@ export interface Tools {
       project: {
         id: string;
         type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+        source: "rendered" | "static";
         name: string;
         status: "draft" | "published";
         version: number;
@@ -67855,6 +68783,29 @@ export interface Tools {
       }>;
     };
   };
+  "sites.comments.list": {
+    input: {
+      projectId: string;
+      pageId: string;
+    };
+    output: {
+      threads: Array<unknown>;
+    };
+  };
+  "sites.comments.write": {
+    input: {
+      projectId: string;
+      pageId: string;
+      expectedVersion?: number | undefined;
+      target?: string | undefined;
+      body?: string | undefined;
+      threadId?: string | undefined;
+      resolved?: boolean | undefined;
+    };
+    output: {
+      thread: unknown;
+    };
+  };
   "sites.components.list": {
     input: {
       projectId?: string | undefined;
@@ -67872,6 +68823,63 @@ export interface Tools {
         children: boolean;
         custom: boolean;
       }>;
+    };
+  };
+  "sites.connect": {
+    input: {
+      host?: string | undefined;
+      project?: string | undefined;
+      forms?: Array<string | {
+        form: string;
+        fields?: Array<string> | undefined;
+        revision?: string | undefined;
+        contactWorkflow?: boolean | undefined;
+      }> | undefined;
+      thankYouUrl?: string | undefined;
+      chatWidget?: string | undefined;
+      tracking?: boolean | undefined;
+      consent?: boolean | undefined;
+      enhanceForms?: boolean | undefined;
+      capture?: boolean | undefined;
+      calendar?: string | undefined;
+      paymentLinks?: Array<string> | undefined;
+    };
+    output: {
+      host: string | null;
+      url: string | null;
+      snippet: string;
+      forms: Array<{
+        code: string;
+        url: string;
+        frameOrigin: string;
+        submissionUrl?: string;
+        revision?: string;
+        fields?: Array<Record<string, unknown>>;
+        open?: boolean;
+        contactless?: boolean;
+        continuation?: string | null;
+        id: string;
+        name: string;
+      }>;
+      calendar: {
+        id: string;
+        name: string;
+        url: string;
+        code: string;
+      } | null;
+      paymentLinks: Array<{
+        id: string;
+        name: string;
+        url: string;
+        code: string;
+      }>;
+      choices: Array<{
+        kind: string;
+        requested: string;
+        id: string;
+        name: string;
+      }>;
+      warnings: Array<string>;
     };
   };
   "sites.consent-banner.get": {
@@ -67937,6 +68945,21 @@ export interface Tools {
       rootMode: "flatten" | "redirect-to-www" | null;
       notice: string | null;
       certificate: "pending" | "issued" | null;
+    };
+  };
+  "sites.domains.check-upload": {
+    input: {
+      eventId: string;
+      type: string;
+      recordKind: string | null;
+      recordId: string | null;
+      data: Record<string, unknown>;
+      activityId: string | null;
+      occurredAt: string;
+      missed?: boolean | undefined;
+    };
+    output: {
+      waiting: boolean;
     };
   };
   "sites.domains.get": {
@@ -68109,7 +69132,12 @@ export interface Tools {
         done: number;
         total: number;
         doing: string;
+        cost?: {
+          amountMicros: number;
+          currency: string;
+        };
         error: string | null;
+        resultPage?: string;
         notes: Array<string>;
         projectId: string | null;
         pages: Array<{
@@ -68412,6 +69440,8 @@ export interface Tools {
           style?: "normal" | "italic" | undefined;
         }> | undefined;
       } | null | undefined;
+      publish?: boolean | undefined;
+      mode?: "inline" | "popup-click" | "popup-timer" | "popup-exit" | "sticky-bar" | "html" | undefined;
     };
     output: {
       id: string;
@@ -68531,6 +69561,17 @@ export interface Tools {
         field: string | null;
         message: string;
       }>;
+      embed?: {
+        code: string;
+        url: string;
+        frameOrigin: string;
+        submissionUrl?: string;
+        revision?: string;
+        fields?: Array<Record<string, unknown>>;
+        open?: boolean;
+        contactless?: boolean;
+        continuation?: string | null;
+      };
     };
   };
   "sites.forms.email": {
@@ -68564,12 +69605,18 @@ export interface Tools {
   "sites.forms.embed-code": {
     input: {
       id: string;
-      mode: "inline" | "popup-click" | "popup-timer" | "popup-exit" | "sticky-bar";
+      mode?: "inline" | "popup-click" | "popup-timer" | "popup-exit" | "sticky-bar" | "html" | undefined;
     };
     output: {
       code: string;
       url: string;
       frameOrigin: string;
+      submissionUrl?: string;
+      revision?: string;
+      fields?: Array<Record<string, unknown>>;
+      open?: boolean;
+      contactless?: boolean;
+      continuation?: string | null;
     };
   };
   "sites.forms.get": {
@@ -68735,6 +69782,7 @@ export interface Tools {
   "sites.forms.submit": {
     input: {
       formId: string;
+      revision?: string | undefined;
       answers: Record<string, unknown>;
       pageUrl?: string | undefined;
       referrer?: string | undefined;
@@ -68889,6 +69937,10 @@ export interface Tools {
       } | null | undefined;
       publish?: boolean | undefined;
       open?: boolean | undefined;
+      allowHost?: {
+        host: string;
+        thankYouUrl?: string | undefined;
+      } | undefined;
     };
     output: {
       id: string;
@@ -69080,6 +70132,10 @@ export interface Tools {
       key: string;
       token: string;
       answer: string;
+      cost?: {
+        amountMicros: number;
+        currency: string;
+      } | null | undefined;
     };
     output: {
       kept: boolean;
@@ -69097,7 +70153,12 @@ export interface Tools {
       done: number;
       total: number;
       doing: string;
+      cost?: {
+        amountMicros: number;
+        currency: string;
+      };
       error: string | null;
+      resultPage?: string;
       notes: Array<string>;
       projectId: string | null;
       pages: Array<{
@@ -69131,7 +70192,12 @@ export interface Tools {
       done: number;
       total: number;
       doing: string;
+      cost?: {
+        amountMicros: number;
+        currency: string;
+      };
       error: string | null;
+      resultPage?: string;
       notes: Array<string>;
       projectId: string | null;
       pages: Array<{
@@ -69155,7 +70221,12 @@ export interface Tools {
         done: number;
         total: number;
         doing: string;
+        cost?: {
+          amountMicros: number;
+          currency: string;
+        };
         error: string | null;
+        resultPage?: string;
         notes: Array<string>;
         projectId: string | null;
         pages: Array<{
@@ -69193,7 +70264,12 @@ export interface Tools {
       done: number;
       total: number;
       doing: string;
+      cost?: {
+        amountMicros: number;
+        currency: string;
+      };
       error: string | null;
+      resultPage?: string;
       notes: Array<string>;
       projectId: string | null;
       pages: Array<{
@@ -69226,7 +70302,12 @@ export interface Tools {
         done: number;
         total: number;
         doing: string;
+        cost?: {
+          amountMicros: number;
+          currency: string;
+        };
         error: string | null;
+        resultPage?: string;
         notes: Array<string>;
         projectId: string | null;
         pages: Array<{
@@ -69440,6 +70521,7 @@ export interface Tools {
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -69503,6 +70585,24 @@ export interface Tools {
       updatedAt: string;
     };
   };
+  "sites.notification.describe": {
+    input: {
+      id: string;
+      userId: string;
+      title: string;
+      timeZone: string;
+      clock: string;
+    };
+    output: {
+      seen: boolean;
+      title: string;
+      rows: Array<{
+        label: string;
+        value: string;
+      }>;
+      page: string | null;
+    };
+  };
   "sites.page-views.list": {
     input: {
       contactId: string;
@@ -69538,6 +70638,7 @@ export interface Tools {
       project: {
         id: string;
         type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+        source: "rendered" | "static";
         name: string;
         status: "draft" | "published";
         version: number;
@@ -69632,6 +70733,7 @@ export interface Tools {
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -69736,6 +70838,7 @@ export interface Tools {
       project: {
         id: string;
         type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+        source: "rendered" | "static";
         name: string;
         status: "draft" | "published";
         version: number;
@@ -69940,6 +71043,7 @@ export interface Tools {
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -70024,6 +71128,7 @@ export interface Tools {
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -70244,6 +71349,7 @@ export interface Tools {
       project: {
         id: string;
         type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+        source: "rendered" | "static";
         name: string;
         status: "draft" | "published";
         version: number;
@@ -70314,7 +71420,12 @@ export interface Tools {
         done: number;
         total: number;
         doing: string;
+        cost?: {
+          amountMicros: number;
+          currency: string;
+        };
         error: string | null;
+        resultPage?: string;
         notes: Array<string>;
         projectId: string | null;
         pages: Array<{
@@ -70336,6 +71447,7 @@ export interface Tools {
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -70412,6 +71524,7 @@ export interface Tools {
       projects: Array<{
         id: string;
         type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz" | "chat-widget" | "qr-code";
+        source: "rendered" | "static";
         name: string;
         status: "draft" | "published" | "active" | "off";
         domain: string | null;
@@ -70428,11 +71541,16 @@ export interface Tools {
       id?: string | undefined;
       ids?: Array<string> | undefined;
       version?: number | undefined;
+      install?: {
+        tracking?: boolean | undefined;
+        enhanceForms?: boolean | undefined;
+      } | undefined;
     };
     output: {
       projects: Array<{
         id: string;
         type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+        source: "rendered" | "static";
         name: string;
         status: "draft" | "published";
         version: number;
@@ -70511,6 +71629,7 @@ export interface Tools {
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -70581,6 +71700,7 @@ export interface Tools {
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -70642,6 +71762,15 @@ export interface Tools {
       purgeAt: string | null;
       createdAt: string;
       updatedAt: string;
+    };
+  };
+  "sites.projects.review": {
+    input: {
+      id: string;
+    };
+    output: {
+      url: string;
+      suspended: boolean;
     };
   };
   "sites.projects.share": {
@@ -70665,6 +71794,16 @@ export interface Tools {
       token: string | null;
     };
   };
+  "sites.projects.suspend": {
+    input: {
+      id: string;
+      suspended: boolean;
+      reason: string;
+    };
+    output: {
+      suspended: boolean;
+    };
+  };
   "sites.projects.unpublish": {
     input: {
       id: string;
@@ -70672,6 +71811,7 @@ export interface Tools {
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -70733,6 +71873,110 @@ export interface Tools {
       purgeAt: string | null;
       createdAt: string;
       updatedAt: string;
+    };
+  };
+  "sites.projects.upload": {
+    input: {
+      id?: string | undefined;
+      name?: string | undefined;
+      expectedVersion?: number | undefined;
+      html?: string | undefined;
+      zipBase64?: string | undefined;
+      fileId?: string | undefined;
+      files?: Array<{
+        path: string;
+        content?: string | undefined;
+        contentBase64?: string | undefined;
+      }> | undefined;
+      analytics?: boolean | undefined;
+      publish?: boolean | undefined;
+      domain?: string | undefined;
+    };
+    output: {
+      project: {
+        id: string;
+        type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+        source: "rendered" | "static";
+        name: string;
+        status: "draft" | "published";
+        version: number;
+        styles: {
+          tokens: Record<string, string>;
+          css: string;
+          fonts: Array<{
+            family: string;
+            url: string;
+          }>;
+        };
+        components: Array<{
+          name: string;
+          path: string;
+          editable: Array<{
+            name: string;
+            type: string;
+          }>;
+        }>;
+        pages: Array<{
+          id: string;
+          name: string;
+          path: string;
+          document: {
+            format: number;
+            kind: "web";
+            body: Array<unknown>;
+          };
+          seo: {
+            title: string | null;
+            description: string | null;
+            image: string | null;
+            canonical: string | null;
+            noindex: boolean;
+            nofollow: boolean;
+          };
+          next: string | null;
+          notFound: boolean;
+          translated: Array<string>;
+        }>;
+        languages: {
+          default: string;
+          others: Array<string>;
+        };
+        domain: string | null;
+        live: {
+          version: number;
+          url: string;
+          publishedAt: string;
+          publishedBy: {
+            kind: string;
+            id: string;
+          };
+          sendLimit: boolean;
+        } | null;
+        notes: Array<string>;
+        formId: string | null;
+        deletedAt: string | null;
+        purgeAt: string | null;
+        createdAt: string;
+        updatedAt: string;
+      };
+      accepted: Array<string>;
+      bytes: number;
+      url: string | null;
+      domain?: {
+        id: string;
+        projectId: string | null;
+        purpose: "site" | "portal";
+        host: string;
+        status: "pending" | "verified" | "suspended" | "removed";
+        records: Array<{
+          type: string;
+          host: string;
+          value: string;
+        }>;
+        rootMode: "flatten" | "redirect-to-www" | null;
+        notice: string | null;
+        certificate: "pending" | "issued" | null;
+      };
     };
   };
   "sites.quizzes.create": {
@@ -70989,6 +72233,45 @@ export interface Tools {
         to: string;
         permanent: boolean;
       }>;
+    };
+  };
+  "sites.reviews.comment": {
+    input: {
+      token: string;
+      target: string;
+      body: string;
+    };
+    output: {
+      sent: boolean;
+    };
+  };
+  "sites.reviews.get": {
+    input: {
+      projectId: string;
+      pageId: string;
+    };
+    output: {
+      link: unknown;
+    };
+  };
+  "sites.reviews.open": {
+    input: {
+      token: string;
+    };
+    output: {
+      canvas: unknown;
+    };
+  };
+  "sites.reviews.share": {
+    input: {
+      projectId: string;
+      pageId: string;
+      action: "create" | "revoke";
+      reviewId?: string | undefined;
+      expectedVersion?: number | undefined;
+    };
+    output: {
+      link: unknown;
     };
   };
   "sites.schema.delete": {
@@ -71301,6 +72584,7 @@ export interface Tools {
       project: {
         id: string;
         type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+        source: "rendered" | "static";
         name: string;
         status: "draft" | "published";
         version: number;
@@ -71448,6 +72732,7 @@ export interface Tools {
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -72040,6 +73325,7 @@ export interface Tools {
   "sites.tracking.install": {
     input: {
       hosts: Array<string>;
+      capture?: boolean | undefined;
     };
     output: {
       siteKey: string;
@@ -72075,7 +73361,9 @@ export interface Tools {
     };
   };
   "sites.tracking.settings.get": {
-    input: Record<string, unknown>;
+    input: {
+      capture?: boolean | undefined;
+    };
     output: {
       siteKey: string | null;
       code: string | null;
@@ -72156,10 +73444,12 @@ export interface Tools {
     input: {
       projectId: string;
       version: number;
+      expectedVersion?: number | undefined;
     };
     output: {
       id: string;
       type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+      source: "rendered" | "static";
       name: string;
       status: "draft" | "published";
       version: number;
@@ -72245,6 +73535,7 @@ export interface Tools {
     input: {
       url: string;
       choices: Record<string, boolean>;
+      banner?: boolean | undefined;
       visitorToken?: string | undefined;
       siteKey?: string | undefined;
     };
@@ -72292,6 +73583,7 @@ export interface Tools {
       project: {
         id: string;
         type: "website" | "funnel" | "store" | "webinar" | "blog" | "form" | "survey" | "quiz";
+        source: "rendered" | "static";
         name: string;
         status: "draft" | "published";
         version: number;
@@ -72544,6 +73836,152 @@ export interface Tools {
         durationSeconds: number;
       } | null;
       ended: boolean;
+    };
+  };
+  "sites.work.ask": {
+    input: {
+      projectId: string;
+      workId: string;
+      expectedRevision: number;
+      question: string;
+      options?: Array<string> | undefined;
+    };
+    output: {
+      work: unknown;
+    };
+  };
+  "sites.work.check": {
+    input: {
+      projectId: string;
+      workId: string;
+      expectedRevision: number;
+    };
+    output: {
+      work: unknown;
+    };
+  };
+  "sites.work.component": {
+    input: {
+      projectId: string;
+      workId: string;
+      expectedRevision: number;
+      name: string;
+      code: string;
+      insert?: boolean | undefined;
+      props?: unknown;
+    };
+    output: {
+      work: unknown;
+    };
+  };
+  "sites.work.control": {
+    input: {
+      projectId: string;
+      workId: string;
+      expectedRevision: number;
+      action: "accept" | "discard" | "stop" | "steer" | "continue" | "fix";
+      message?: string | undefined;
+    };
+    output: {
+      work: unknown;
+    };
+  };
+  "sites.work.describe": {
+    input: {
+      id: string;
+      userId: string;
+      title: string;
+      timeZone: string;
+      clock: string;
+    };
+    output: {
+      seen: boolean;
+      title: string;
+      rows: Array<{
+        label: string;
+        value: string;
+      }>;
+      page: string | null;
+      lead?: string | null;
+      card?: Array<unknown>;
+      action?: string;
+    };
+  };
+  "sites.work.destination": {
+    input: {
+      id: string;
+    };
+    output: {
+      resultPage: string;
+    };
+  };
+  "sites.work.edit": {
+    input: {
+      projectId: string;
+      workId: string;
+      expectedRevision: number;
+      operations: Array<{
+        op: "set" | "style" | "move" | "duplicate" | "remove" | "append";
+        target: string;
+        value?: unknown;
+      }>;
+    };
+    output: {
+      work: unknown;
+    };
+  };
+  "sites.work.events": {
+    input: {
+      projectId: string;
+      pageId?: string | undefined;
+      workId?: string | undefined;
+      after?: number | undefined;
+    };
+    output: {
+      work: unknown;
+      events: Array<unknown>;
+    };
+  };
+  "sites.work.inspect": {
+    input: {
+      projectId: string;
+      workId: string;
+      name?: string | undefined;
+      checkpoint?: number | undefined;
+    };
+    output: {
+      work: unknown;
+      context: unknown;
+      canvas: unknown;
+      screens: unknown;
+    };
+  };
+  "sites.work.open": {
+    input: {
+      projectId: string;
+      pageId: string;
+      expectedVersion: number;
+      target?: string | undefined;
+      goal?: string | undefined;
+      rounds?: number | undefined;
+    };
+    output: {
+      work: unknown;
+    };
+  };
+  "sites.work.step": {
+    input: {
+      eventId: string;
+      type: string;
+      recordKind: string | null;
+      recordId: string | null;
+      data: Record<string, unknown>;
+      activityId: string | null;
+      occurredAt: string;
+      missed?: boolean | undefined;
+    };
+    output: {
+      ok: boolean;
     };
   };
   "sla-policies.get": {
@@ -73802,6 +75240,32 @@ export interface Tools {
         name: string;
         label: string;
         kind: "page" | "profile" | "business-profile" | "short-video";
+      }>;
+    };
+  };
+  "social-accounts.signed-in-elsewhere": {
+    input: {
+      eventId: string;
+      type: string;
+      recordKind: string | null;
+      recordId: string | null;
+      missed?: boolean | undefined;
+    };
+    output: {
+      accounts: Array<{
+        id: string;
+        network: string;
+        networkLabel: string;
+        kind: "page" | "profile" | "business-profile" | "short-video";
+        name: string;
+        status: "connected" | "needs-reconnect" | "disconnected";
+        statusReason: string | null;
+        ownCredentials: boolean;
+        connectedThrough: {
+          network: string;
+          label: string;
+        } | null;
+        connectedAt: string;
       }>;
     };
   };
@@ -76123,6 +77587,7 @@ export interface Tools {
   "testimonials.collectors.list": {
     input: {
       q?: string | undefined;
+      query?: string | undefined;
     };
     output: {
       collectors: Array<{
@@ -76436,6 +77901,7 @@ export interface Tools {
       marketingConsent?: boolean | undefined;
       q?: string | undefined;
       limit?: number | undefined;
+      query?: string | undefined;
     };
     output: {
       testimonials: Array<{
@@ -76917,8 +78383,10 @@ export interface Tools {
   };
   "tracking.set": {
     input: {
-      opens?: boolean | undefined;
-      clicks?: boolean | undefined;
+      opens?: boolean | null | undefined;
+      clicks?: boolean | null | undefined;
+      marketingOpens?: boolean | null | undefined;
+      marketingClicks?: boolean | null | undefined;
       callRecording?: boolean | undefined;
       transcription?: boolean | undefined;
       emailRules?: Array<{
@@ -76931,6 +78399,8 @@ export interface Tools {
     output: {
       opens: boolean;
       clicks: boolean;
+      marketingOpens: boolean;
+      marketingClicks: boolean;
       callRecording: boolean;
       transcription: boolean;
       emailRules: Array<{
@@ -77155,6 +78625,7 @@ export interface Tools {
       dateFormat: "month-day-year" | "day-month-year" | "year-month-day";
       numberFormat: string;
       clock: "12h" | "24h";
+      onboardingVideoSeen: boolean;
       saved: {
         language: boolean;
         timeZone: boolean;
@@ -77172,6 +78643,7 @@ export interface Tools {
       dateFormat?: "month-day-year" | "day-month-year" | "year-month-day" | undefined;
       numberFormat?: string | undefined;
       clock?: "12h" | "24h" | undefined;
+      onboardingVideoSeen?: boolean | undefined;
     };
     output: {
       userId: string;
@@ -77181,6 +78653,7 @@ export interface Tools {
       dateFormat: "month-day-year" | "day-month-year" | "year-month-day";
       numberFormat: string;
       clock: "12h" | "24h";
+      onboardingVideoSeen: boolean;
       saved: {
         language: boolean;
         timeZone: boolean;
@@ -78386,6 +79859,16 @@ export interface Tools {
       };
     };
   };
+  "wallet.topups.people": {
+    input: Record<string, unknown>;
+    output: {
+      wallet: "account" | "sub-account";
+      people: Array<{
+        name: string;
+        role: string;
+      }>;
+    };
+  };
   "wallet.transfers.create": {
     input: {
       toAccountId: string;
@@ -78404,6 +79887,7 @@ export interface Tools {
       item?: string | undefined;
       from?: string | undefined;
       to?: string | undefined;
+      released?: boolean | undefined;
     };
     output: {
       id: string;
@@ -78422,6 +79906,7 @@ export interface Tools {
       item?: string | undefined;
       from?: string | undefined;
       to?: string | undefined;
+      released?: boolean | undefined;
     };
     output: {
       usage: Array<{
@@ -79178,6 +80663,7 @@ export interface Tools {
             } | {
               turns: Array<string>;
             };
+            otherwise?: string;
             dueIn?: {
               amount: number;
               unit: "minutes" | "hours" | "days";
@@ -80055,6 +81541,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -80828,6 +82315,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -81624,6 +83112,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -82389,6 +83878,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -83523,6 +85013,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -84301,6 +85792,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -84961,6 +86453,7 @@ export interface Tools {
       createdTo?: string | undefined;
       templateId?: string | undefined;
       trash?: boolean | undefined;
+      query?: string | undefined;
     };
     output: {
       workflows: Array<{
@@ -85321,6 +86814,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -86104,6 +87598,7 @@ export interface Tools {
             } | {
               turns: Array<string>;
             };
+            otherwise?: string;
             dueIn?: {
               amount: number;
               unit: "minutes" | "hours" | "days";
@@ -86885,6 +88380,7 @@ export interface Tools {
             } | {
               turns: Array<string>;
             };
+            otherwise?: string;
             dueIn?: {
               amount: number;
               unit: "minutes" | "hours" | "days";
@@ -87634,6 +89130,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -88399,6 +89896,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -89166,6 +90664,7 @@ export interface Tools {
             } | {
               turns: Array<string>;
             };
+            otherwise?: string;
             dueIn?: {
               amount: number;
               unit: "minutes" | "hours" | "days";
@@ -89885,6 +91384,13 @@ export interface Tools {
       }>;
     };
   };
+  "workflows.setup": {
+    input: Record<string, unknown>;
+    output: {
+      workflowPublished: boolean;
+      pausedWorkflows: number;
+    };
+  };
   "workflows.stats.get": {
     input: {
       workflowId: string;
@@ -90099,6 +91605,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -90930,6 +92437,7 @@ export interface Tools {
     input: {
       q?: string | undefined;
       names?: Array<string> | undefined;
+      query?: string | undefined;
     };
     output: {
       tools: Array<{
@@ -91141,6 +92649,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -91927,6 +93436,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -92770,6 +94280,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -93518,6 +95029,7 @@ export interface Tools {
           } | {
             turns: Array<string>;
           };
+          otherwise?: string;
           dueIn?: {
             amount: number;
             unit: "minutes" | "hours" | "days";
@@ -94141,3 +95653,2276 @@ export interface Tools {
 export type ToolName = keyof Tools;
 export type ToolInput<N extends ToolName> = Tools[N]['input'];
 export type ToolOutput<N extends ToolName> = Tools[N]['output'];
+
+/** Each tool's title, by name, as its definition gives it. */
+export const TOOL_TITLES: Readonly<Record<string, string>> = {
+  "a2p-brands.appeal": "Appeal an A2P brand",
+  "a2p-brands.authentication.retry": "Send Authentication+ again",
+  "a2p-brands.code.resend": "Text a sole proprietor's confirmation again",
+  "a2p-brands.create": "Register an A2P brand",
+  "a2p-brands.delete": "Delete an A2P brand",
+  "a2p-brands.get": "Read an A2P brand",
+  "a2p-brands.list": "List A2P brands",
+  "a2p-brands.requests.decide": "Record how a brand's ask to the carrier's support ended",
+  "a2p-brands.types": "Kinds of A2P brand",
+  "a2p-brands.update": "Correct an A2P brand",
+  "a2p-brands.upgrade": "Upgrade a low-volume brand to standard",
+  "a2p-campaigns.create": "Register an A2P campaign",
+  "a2p-campaigns.delete": "Delete an A2P campaign",
+  "a2p-campaigns.get": "Read an A2P campaign",
+  "a2p-campaigns.list": "List A2P campaigns",
+  "a2p-campaigns.update": "Correct an A2P campaign",
+  "a2p-campaigns.use-cases": "What a brand may register",
+  "a2p-registrations.list": "List the Sub-accounts' A2P registrations",
+  "account-emails.send": "Send an Account's system email",
+  "account-emails.signup": "Email a sign-up whose email is in use",
+  "account-emails.signup-code": "Email a sign-up code",
+  "account.home.get": "Read the Account's home page",
+  "account.profile.get": "Read the Account's business details",
+  "account.profile.update": "Change the Account's business details",
+  "accounts.agency.switch": "Switch the Account to an agency",
+  "accounts.close": "Close the Account",
+  "accounts.close.final": "Make an Account's close final",
+  "accounts.create": "Create an Account",
+  "accounts.first-run": "Create a self-hosted install's first Account",
+  "accounts.list": "List the Accounts",
+  "accounts.operating-business.open": "Open the agency’s own business",
+  "accounts.partner-cloud.get": "Read partner link connections",
+  "accounts.partner-cloud.update": "Pair a partner link",
+  "accounts.partner-visits.record": "Count a partner link opening",
+  "accounts.reopen": "Reopen a closed Account",
+  "accounts.signup.card": "Add a sign-up's card",
+  "accounts.signup.check": "Read the sign-up page",
+  "accounts.signup.create": "Sign up with a card",
+  "accounts.signup.email-code.send": "Email a sign-up code",
+  "accounts.signup.email-code.verify": "Check a sign-up code",
+  "accounts.signup.identity.check": "Check a sign-up's email",
+  "accounts.state.get": "Read whether the Account is closed",
+  "accounts.workspace-address.check": "Check a workspace address",
+  "activity-log.export": "Export the Activity log",
+  "activity-log.list": "Read the Activity log",
+  "activity-log.purge": "Remove Activity log entries past their retention",
+  "activity-log.undo": "Undo a change",
+  "ad-accounts.connect": "Connect ad accounts",
+  "ad-accounts.datasets": "List an ad account's datasets",
+  "ad-accounts.disconnect": "Disconnect an ad account",
+  "ad-accounts.get": "Read an ad account",
+  "ad-accounts.list": "List ad accounts",
+  "ad-accounts.networks": "List the ad networks you can connect",
+  "ad-accounts.sync": "Read an ad account's ads again",
+  "ad-accounts.update": "Change an ad account's settings",
+  "ad-audiences.activity.create": "Make an ad audience from what people did",
+  "ad-audiences.create": "Build an ad audience from a smart list",
+  "ad-audiences.delete": "Delete an ad audience",
+  "ad-audiences.list": "List ad audiences",
+  "ad-audiences.refresh": "Send an ad audience again each day",
+  "ad-audiences.sync": "Send an ad audience to the network again",
+  "ad-campaigns.create": "Draft an Ad campaign",
+  "ad-campaigns.delete": "Delete an Ad campaign",
+  "ad-campaigns.draft": "Draft an ad with AI",
+  "ad-campaigns.duplicate": "Duplicate an Ad campaign",
+  "ad-campaigns.get": "Read an Ad campaign",
+  "ad-campaigns.list": "List Ad campaigns",
+  "ad-campaigns.pause": "Pause or resume an Ad campaign",
+  "ad-campaigns.score": "Score an Ad campaign's chances",
+  "ad-campaigns.update": "Change an Ad campaign",
+  "ad-clicks.note": "Note a Contact a form brought in",
+  "ad-conversions.capture": "Send the chosen events as conversions",
+  "ad-conversions.configure": "Choose which events go to an ad network",
+  "ad-conversions.list": "List conversions sent to ad networks",
+  "ad-conversions.retry": "Send a conversion again",
+  "ad-conversions.send": "Send a conversion to an ad network",
+  "ad-leads.check": "Read an ad account's lead forms",
+  "ad-leads.forms.list": "List a page's lead forms",
+  "ad-leads.mapping.update": "Map an ad lead form's questions to fields",
+  "ad-leads.receive": "Receive a Meta lead",
+  "ad-leads.received.list": "Read recent leads added to Contacts",
+  "ad-leads.rejected.list": "List an ad lead form's rejected answers",
+  "ad-leads.sources.list": "List lead sources on an ad account",
+  "ad-leads.sync": "Bring ad lead form answers in now",
+  "ad-leads.webhook.prepare": "Show the Google Ads lead webhook",
+  "ad-leads.webhook.receive": "Receive a Google Ads form submission",
+  "ad-rules.check": "Check an ad rule",
+  "ad-rules.create": "Add an ad rule",
+  "ad-rules.list": "List ad rules",
+  "ad-rules.update": "Change an ad rule",
+  "ad-sets.create": "Draft an Ad set",
+  "ad-sets.delete": "Delete an Ad set",
+  "ad-sets.duplicate": "Duplicate an Ad set",
+  "ad-sets.get": "Read an Ad set",
+  "ad-sets.list": "List Ad sets",
+  "ad-sets.pause": "Pause or resume an Ad set",
+  "ad-sets.update": "Change an Ad set",
+  "ad-targeting.search": "Find places, languages or interests to target",
+  "ad-templates.copy": "Make an ad template from a definition",
+  "ad-templates.create": "Keep an Ad campaign as a template",
+  "ad-templates.get": "Get an ad template",
+  "ad-templates.list": "List ad templates",
+  "ad-templates.update": "Change an ad template",
+  "ad-templates.use": "Start an Ad campaign from a template",
+  "ads.create": "Draft an ad",
+  "ads.delete": "Delete an ad",
+  "ads.duplicate": "Duplicate an ad",
+  "ads.get": "Read an ad",
+  "ads.list": "List ads",
+  "ads.pause": "Pause or resume an ad",
+  "ads.publish": "Publish an ad",
+  "ads.sync": "Sync ads with their network now",
+  "ads.update": "Change an ad",
+  "affiliate-payouts.create": "Pay affiliates",
+  "affiliate-payouts.list": "List affiliate payouts",
+  "affiliate-payouts.record": "Record a payout made elsewhere",
+  "affiliate-payouts.settle": "Settle an affiliate payout",
+  "affiliate-programs.create": "Set up an affiliate program",
+  "affiliate-programs.delete": "Delete an affiliate program",
+  "affiliate-programs.get": "Read an affiliate program",
+  "affiliate-programs.hold": "Hold an affiliate program for enrollment",
+  "affiliate-programs.list": "List affiliate programs",
+  "affiliate-programs.update": "Change an affiliate program",
+  "affiliates.clicks.record": "Record an opening of an affiliate's link",
+  "affiliates.commissions.list": "List commissions",
+  "affiliates.create": "Add an affiliate",
+  "affiliates.get": "Read an affiliate",
+  "affiliates.list": "List affiliates",
+  "affiliates.payments.apply": "Apply a payment to affiliate commissions",
+  "affiliates.portal.get": "Open your affiliate tab",
+  "affiliates.portal.referrals": "List your referrals",
+  "affiliates.referrals.record": "Record a referral",
+  "affiliates.remove": "Remove an affiliate",
+  "affiliates.sales.add": "Add a sale for an affiliate",
+  "affiliates.trash.apply": "Void what purged affiliates were owed",
+  "affiliates.update": "Change an affiliate",
+  "ai.dispatch.prepare": "Prepare the assistant's text to go",
+  "ai.dispatch.settle": "Record what became of the assistant's text",
+  "ai.gateway.call": "Call an AI model",
+  "ai.generate": "Ask AI to do a task about a Record",
+  "ai.media.edit": "Edit an image with AI",
+  "ai.media.generate": "Make an image with AI",
+  "ai.own-keys.connect": "Connect the Sub-account's own AI key",
+  "ai.own-keys.disconnect": "Switch back to our AI models",
+  "ai.replies.ground": "Gather what a reply can say",
+  "ai.settings.get": "Read AI settings",
+  "ai.settings.update": "Switch AI features on or off",
+  "ai.skills.create": "Save a skill for AI",
+  "ai.skills.delete": "Delete a skill",
+  "ai.skills.get": "Open a skill",
+  "ai.skills.list": "List skills",
+  "ai.skills.update": "Change a skill",
+  "ai.speech.transcribe": "Write down what was said",
+  "ai.text.draft": "Draft or rewrite text with AI",
+  "ai.turns.close": "Charge a model turn left open",
+  "ai.turns.draft": "Draft on a held turn, as the platform",
+  "ai.turns.settle": "Settle a held model turn",
+  "ai.turns.work": "Continue a private Site draft",
+  "ai.usage.list": "List AI usage",
+  "ai.web.search": "Search the web",
+  "announcements.create": "Add an announcement",
+  "announcements.delete": "Delete an announcement",
+  "announcements.dismiss": "Dismiss an announcement",
+  "announcements.feed": "Read your announcements",
+  "announcements.get": "Read an announcement",
+  "announcements.list": "List announcements",
+  "announcements.publish": "Publish an announcement",
+  "announcements.unpublish": "Unpublish an announcement",
+  "announcements.update": "Change an announcement",
+  "api.docs.get": "Read the REST API docs",
+  "approvals.decide": "Approve or reject a request",
+  "approvals.get": "Get an approval request",
+  "approvals.list": "List approval requests",
+  "approvals.people.list": "Name who asked for and decided approval requests",
+  "apps.get": "Read an App",
+  "apps.install": "Install an App",
+  "apps.list": "List installed Apps",
+  "apps.scopes.approve": "Approve an App's scopes",
+  "apps.uninstall": "Uninstall an App",
+  "apps.workflow-steps.register": "Register an App's workflow steps",
+  "assistant.chats.get": "Open an assistant chat",
+  "assistant.chats.list": "List your assistant chats",
+  "assistant.dispatch.link": "Link your phone to text the assistant",
+  "assistant.dispatch.receive": "Answer a text to the assistant",
+  "assistant.dispatch.unlink": "Unlink your phone from the assistant",
+  "assistant.jobs.step": "Go on with a long assistant answer",
+  "assistant.memory.delete": "Forget a memory item",
+  "assistant.memory.forget": "Forget what was remembered about an erased Contact",
+  "assistant.memory.get": "Open a memory item",
+  "assistant.memory.list": "See what the assistant remembers",
+  "assistant.memory.update": "Remember something, or change what is remembered",
+  "assistant.messages.send": "Ask the assistant",
+  "assistant.messages.stop": "Stop the assistant",
+  "assistant.models.list": "List the assistant's models and prices",
+  "assistant.previews.approved": "Run a card its request's approval allows",
+  "assistant.previews.confirm": "Create what the assistant's card shows",
+  "assistant.previews.dismiss": "Close the assistant's card",
+  "assistant.previews.edit": "Edit the assistant's card",
+  "assistant.projects.create": "Create an assistant project",
+  "assistant.projects.get": "Open an assistant project",
+  "assistant.projects.list": "List your assistant projects",
+  "assistant.projects.share": "Share an assistant project",
+  "assistant.projects.update": "Change an assistant project",
+  "assistant.settings.get": "Read the assistant's settings",
+  "assistant.settings.update": "Turn the assistant's preview-only mode on or off",
+  "attribution.get": "Read a Contact's sources",
+  "auth.connect.approve": "Connect an assistant",
+  "auth.device.sign-in": "Sign in to the team app",
+  "auth.device.sign-out": "Sign out of the team app",
+  "auth.email-confirmation.complete": "Confirm your email",
+  "auth.email-confirmation.get": "Check your email is confirmed",
+  "auth.email-confirmation.send": "Send the confirmation email again",
+  "auth.external.start": "Start an outside sign-in",
+  "auth.first-password.get": "Check whether you have chosen a password",
+  "auth.first-password.set": "Choose your password",
+  "auth.invitations.accept": "Accept an invitation",
+  "auth.invitations.open": "Open an invitation link",
+  "auth.invitations.passkey-options": "Start registering a passkey for an invitation",
+  "auth.mfa.enrol": "Enrol two-factor or a passkey",
+  "auth.mfa.list": "List your two-factor methods",
+  "auth.mfa.passkey-options": "Start adding a passkey",
+  "auth.mfa.remove": "Remove a two-factor method",
+  "auth.mfa.require": "Require two-factor",
+  "auth.passkey.challenge": "Start a passkey sign-in",
+  "auth.password-reset.complete": "Choose a new password",
+  "auth.password-reset.open": "Open a password reset link",
+  "auth.password-reset.request": "Ask for a password reset email",
+  "auth.requests.get": "Read what a sign-in is for",
+  "auth.sessions.create": "Sign in to a Brand",
+  "auth.sign-back.choose": "Choose where to sign back in",
+  "auth.sign-back.providers": "List the outside sign-ins that sign back in",
+  "auth.sign-back.read": "Read an outside sign-in to sign back in",
+  "auth.sign-back.start": "Sign back in with an outside sign-in",
+  "auth.sign-in.get": "Read how to sign in on this host",
+  "auth.signup-identity.check": "Check a sign-up's outside sign-in",
+  "auth.signup-identity.providers": "List the outside sign-ins a sign-up offers",
+  "auth.signup-identity.read": "Read an outside sign-in for a sign-up",
+  "auth.signup-identity.start": "Sign up with an outside sign-in",
+  "auth.social.link": "Link a social sign-in",
+  "auth.sso.connect": "Connect a company identity provider",
+  "auth.sso.enforce": "Require single sign-on",
+  "auth.sso.list": "List company identity providers",
+  "billing.active.list": "List active Sub-accounts",
+  "billing.card-fields.get": "Open the card fields",
+  "billing.details.update": "Set billing details",
+  "billing.estimate.get": "Estimate the next billing invoice",
+  "billing.get": "Get the Plan and billing",
+  "billing.invoices.get": "Get a billing invoice",
+  "billing.invoices.list": "List the Account's billing invoices",
+  "billing.invoices.pay": "Pay a billing invoice",
+  "billing.keep-active.list": "List the Sub-accounts open",
+  "billing.limits.check": "Read a limit of the Account's Plan",
+  "billing.payment-methods.set": "Replace the card",
+  "billing.plan.change": "Change the Plan",
+  "billing.plans.list": "List the Plans",
+  "billing.provider-events.apply": "Apply our payment provider's event to billing",
+  "billing.resale.charge": "Charge the Account our price for a resold product",
+  "billing.room.check": "Check the Plan has room for a Sub-account",
+  "billing.signup.card": "Save a sign-up's card",
+  "billing.signup.plans": "List the Plans a sign-up chooses from",
+  "billing.signup.start": "Start a sign-up's Plan",
+  "billing.subscription.cancel": "Cancel the Plan",
+  "billing.subscription.start": "Start a Plan",
+  "branded-apps.build": "Build a branded team app",
+  "branded-apps.configure": "Configure a branded team app",
+  "brands.create": "Add a Brand",
+  "brands.css.set": "Set a Brand's scoped CSS",
+  "brands.delete": "Delete a Brand",
+  "brands.domains.add": "Add a domain to a Brand",
+  "brands.domains.check": "Look up a Brand domain's DNS records",
+  "brands.domains.recheck": "Check held Brand domains again",
+  "brands.domains.remove": "Remove a domain from a Brand",
+  "brands.domains.verify": "Check a Brand domain's DNS",
+  "brands.email-domain.check": "Check a Brand's email domain",
+  "brands.email-domain.daily-check": "Check a Brand's email domain daily",
+  "brands.email-domain.set": "Set the domain a Brand's system email comes from",
+  "brands.layout.set": "Pick a Brand's navigation layout",
+  "brands.links.set": "Set a Brand's link domain",
+  "brands.list": "List the Account's Brands",
+  "brands.menu.get": "Read a Brand's menu",
+  "brands.menu.update": "Change a Brand's menu",
+  "brands.payment-account.set": "Choose a Brand's Payment account",
+  "brands.system-emails.get": "Read a Brand's system emails",
+  "brands.system-emails.set": "Reword one of a Brand's system emails",
+  "brands.theme.get": "Read the Brand's look here",
+  "brands.update": "Change a Brand's look",
+  "brands.wording.set": "Change the product's wording for a Brand",
+  "builder.components.list": "List a component set",
+  "builder.emails.render": "Render an email",
+  "builder.format.get": "Read the page format",
+  "builder.pdfs.render": "Render a print document to PDF",
+  "builder.previews.create": "Preview a project",
+  "builder.projects.create": "Save a new page, email or print document",
+  "builder.projects.get": "Read a project",
+  "builder.projects.list": "List projects",
+  "builder.projects.publish": "Publish a web page",
+  "builder.projects.unpublish": "Unpublish a web page",
+  "builder.projects.update": "Save a project",
+  "builder.starters.list": "List the ready layouts",
+  "builder.versions.list": "List a project's versions",
+  "builder.versions.restore": "Restore a version",
+  "business-profile.get": "See the business profile",
+  "business-profile.update": "Edit the business profile",
+  "calendars.availability.set": "Set a Calendar's hours",
+  "calendars.blocks.create": "Block off time",
+  "calendars.blocks.delete": "Remove blocked off time",
+  "calendars.blocks.list": "List blocked off time",
+  "calendars.blocks.update": "Change blocked off time",
+  "calendars.bookings.cancel": "Cancel an appointment",
+  "calendars.bookings.clashes.check": "Check bookings against other Sub-accounts",
+  "calendars.bookings.clashes.recheck": "Read a Sub-account's booking clashes again",
+  "calendars.bookings.clashes.recheck-elsewhere": "Have other Sub-accounts' booking clashes read again",
+  "calendars.bookings.create": "Book",
+  "calendars.bookings.details-get": "Read an appointment from its details link",
+  "calendars.bookings.details-link": "Make an appointment's details link",
+  "calendars.bookings.details-save": "Save a person's details from their appointment's link",
+  "calendars.bookings.erased.follow": "Cancel an erased Contact's appointments still to come",
+  "calendars.bookings.export": "Export appointments",
+  "calendars.bookings.get": "Read an appointment",
+  "calendars.bookings.list": "List appointments",
+  "calendars.bookings.manage-get": "Read an appointment from its change-or-cancel link",
+  "calendars.bookings.metrics.backfill": "Count existing series by their occurrences in Reporting",
+  "calendars.bookings.payment.follow": "Show a refund on the appointment it paid for",
+  "calendars.bookings.payment.found": "Apply an appointment's payment the platform found",
+  "calendars.bookings.payment.found-takes": "Name what reporting a found appointment payment locks",
+  "calendars.bookings.payment.report": "Apply an appointment's payment",
+  "calendars.bookings.payment.takes": "Name what an appointment's payment report locks",
+  "calendars.bookings.preview": "Preview a repeating appointment",
+  "calendars.bookings.purge.meetings": "End the video meetings of appointments purged from the trash",
+  "calendars.bookings.reschedule": "Move an appointment",
+  "calendars.bookings.trash.follow": "Follow a Contact's appointments into or out of the trash",
+  "calendars.bookings.update": "Change an appointment's status or answers",
+  "calendars.clashes.list": "List clashes",
+  "calendars.clashes.resolve": "Resolve a clash",
+  "calendars.confirmations.send": "Send an appointment's confirmations",
+  "calendars.connections.approval": "An outside calendar's approval screen",
+  "calendars.connections.connect": "Connect an outside calendar or video account",
+  "calendars.connections.disconnect": "Disconnect an outside calendar",
+  "calendars.connections.list": "List my outside calendar connections",
+  "calendars.connections.update": "Change an outside calendar connection",
+  "calendars.create": "Set up a Calendar",
+  "calendars.delete": "Delete a Calendar",
+  "calendars.duplicate": "Copy a Calendar",
+  "calendars.follow-ups.send": "Send an appointment's follow-up",
+  "calendars.get": "Read a Calendar",
+  "calendars.groups.create": "Group Calendars",
+  "calendars.groups.list": "List Calendar groups",
+  "calendars.groups.update": "Change a Calendar group",
+  "calendars.history.add": "Import a past appointment",
+  "calendars.history.remove": "Remove imported appointments",
+  "calendars.links.create": "Create a one-time booking link",
+  "calendars.list": "List Calendars",
+  "calendars.menus.get": "Read the service menu",
+  "calendars.menus.update": "Change the service menu",
+  "calendars.money-held.get": "Check Calendars for amounts",
+  "calendars.notices.due": "Say whether an appointment's notice is still true",
+  "calendars.notifications.update": "Set a Calendar's confirmations",
+  "calendars.pages.get": "Open a booking page",
+  "calendars.pages.resolve": "Open a custom booking link",
+  "calendars.pages.update": "Change a booking page",
+  "calendars.reminders.due": "Say whether a reminder is still due",
+  "calendars.reminders.send": "Send an appointment's due reminders",
+  "calendars.reminders.set": "Set a Calendar's reminders",
+  "calendars.resources.create": "Add a Resource",
+  "calendars.resources.delete": "Delete a Resource",
+  "calendars.resources.get": "Read a Resource",
+  "calendars.resources.list": "List Resources",
+  "calendars.resources.update": "Change a Resource",
+  "calendars.rest.charge": "Charge an appointment's rest",
+  "calendars.rest.settle": "Settle an appointment's rest from its invoice",
+  "calendars.restore": "Restore a Calendar",
+  "calendars.schedules.list": "Read weekly hours",
+  "calendars.schedules.set": "Set weekly hours",
+  "calendars.setup": "Read setup progress",
+  "calendars.slots.list": "List open slots",
+  "calendars.statuses.create": "Add an appointment status",
+  "calendars.statuses.delete": "Remove an appointment status",
+  "calendars.statuses.list": "List appointment statuses",
+  "calendars.update": "Change a Calendar's options",
+  "call-outcomes.create": "Add a call outcome",
+  "call-outcomes.delete": "Delete a call outcome",
+  "call-outcomes.list": "List call outcomes",
+  "call-outcomes.update": "Rename a call outcome",
+  "call-tracking.sources.assign": "Give a tracking source its own number",
+  "call-tracking.sources.list": "List tracking sources",
+  "call-tracking.sources.update": "Change a tracking source",
+  "calls.add-participant": "Add a third person to a call",
+  "calls.answer": "Answer a call",
+  "calls.blocks.next": "Hold a call's next minutes",
+  "calls.fallback": "Send a call to its phone menu's fallback",
+  "calls.fallback.redirect": "Send a live call on to its menu's fallback at the carrier",
+  "calls.hangup": "Hang up a call",
+  "calls.list": "List calls",
+  "calls.log": "Log a call made elsewhere",
+  "calls.native-dial.place": "Place a committed phone-first voice-agent call",
+  "calls.notification.describe": "Describe a call for a Notification's email",
+  "calls.recording.get": "Play a call's recording",
+  "calls.recording.stop": "Stop recording a call",
+  "calls.softphone-token": "Get the softphone's carrier token",
+  "calls.start": "Start a call",
+  "calls.status.report": "Apply the carrier's report on a call",
+  "calls.transcript.add": "Add to a call's transcript",
+  "calls.transcript.get": "Read a call's transcript",
+  "calls.transfer": "Transfer a call",
+  "calls.update": "Change a call",
+  "campaign-templates.create": "Save a Campaign template",
+  "campaign-templates.delete": "Delete a Campaign template",
+  "campaign-templates.get": "Read a Campaign template",
+  "campaign-templates.list": "List Campaign templates",
+  "campaign-templates.update": "Change a Campaign template",
+  "campaign-templates.use": "Start a post from a Campaign template",
+  "campaigns.approval.decide": "Approve or reject a Campaign",
+  "campaigns.approval.overdue": "Say a Campaign waits for approval past its time",
+  "campaigns.approval.request": "Send a Campaign for approval",
+  "campaigns.dispatch.prepare": "Prepare one account's version of a social post",
+  "campaigns.dispatch.settle": "Record what became of one account's version of a social post",
+  "campaigns.get": "Read a Campaign",
+  "campaigns.list": "See Campaigns on the calendar",
+  "campaigns.reschedule": "Move a Campaign on the calendar",
+  "campaigns.review-links.create": "Make a review link for an outside reviewer",
+  "campaigns.review-links.open": "Open a Campaign from its review link",
+  "campaigns.review-links.revoke": "Revoke an outside reviewer's link",
+  "channel-accounts.connect": "Connect a Channel account",
+  "channel-accounts.disconnect": "Disconnect a Channel account",
+  "channel-accounts.duplicates.merge": "Merge the copies of one Channel account",
+  "channel-accounts.get": "Get a Channel account",
+  "channel-accounts.health.report": "Report an own number's health",
+  "channel-accounts.list": "List Channel accounts",
+  "channel-accounts.numbers.close": "Close a ported-out number",
+  "channel-accounts.numbers.connect": "Connect a ported number",
+  "channel-accounts.numbers.disconnect": "Disconnect a number released for unpaid fees",
+  "channel-accounts.sign-in-link": "Get a Channel's sign-in link",
+  "channel-accounts.signed-in-elsewhere": "Reconnect the Channel accounts a Meta sign-in covers",
+  "channel-accounts.status.report": "Report a Channel account's state",
+  "channel-providers.register": "Register an App's Channel",
+  "channels.list": "List the Channels",
+  "cli.manifest.get": "Read the CLI's commands",
+  "client-plans.assign": "Put a Sub-account on a Client plan",
+  "client-plans.cancel": "Cancel a Sub-account's Client plan",
+  "client-plans.change": "Change a Sub-account's Client plan",
+  "client-plans.checkout": "Buy a Client plan",
+  "client-plans.coupons.create": "Add a coupon to a Client plan",
+  "client-plans.create": "Build a Client plan",
+  "client-plans.handover.provider-end": "End handed-over Client plans at the payment provider",
+  "client-plans.list": "List the Account's Client plans",
+  "client-plans.price-override.set": "Give one Sub-account its own price",
+  "client-plans.provider-events.apply": "Apply a payment provider's event to a Client plan subscription",
+  "client-plans.restart": "Restart a business’s Client plan",
+  "client-plans.room.check": "Check the Sub-account's plan has room",
+  "client-plans.seats.add": "Add a seat for a new User",
+  "client-plans.seats.get": "Read a Sub-account's seats and limits",
+  "client-plans.seats.plan": "Plan the seat count before a per-seat plan's renewal",
+  "client-plans.seats.quote": "Read the price of inviting one staff User",
+  "client-plans.seats.renew": "Count the seats a per-seat plan's renewal charges",
+  "client-plans.signup-page.get": "Check a Client plan's sign-up link",
+  "client-plans.signups.approve": "Approve a sign-up",
+  "client-plans.signups.retry": "Set up a paid sign-up again",
+  "client-plans.signups.set-up": "Set up a paid sign-up's Sub-account",
+  "client-plans.signups.stuck": "Report a paid sign-up that could not be set up",
+  "client-plans.subscription.get": "Read this business's Client plan subscription",
+  "client-plans.subscriptions.move": "Move subscriptions to another Payment account",
+  "client-plans.subscriptions.period-end": "Move a Client plan on at its trial's end or its cancelAt",
+  "client-plans.subscriptions.period-end.plan": "Plan a Client plan's end of trial or cancel",
+  "client-plans.update": "Change a Client plan",
+  "clients.bulk.get": "Read a bulk job's results",
+  "clients.bulk.preview": "Preview a change to many Sub-accounts",
+  "clients.bulk.start": "Change many Sub-accounts at once",
+  "clients.bulk.step": "Change one Sub-account in a bulk job",
+  "clients.create": "Create a Sub-account",
+  "clients.delete": "Delete a Sub-account to the trash",
+  "clients.export": "Export Sub-accounts",
+  "clients.features.set": "Switch modules for a Sub-account",
+  "clients.get": "Read a Sub-account's details",
+  "clients.limits.set": "Set a Sub-account's User and Contact limits",
+  "clients.list": "List Sub-accounts",
+  "clients.pause": "Pause a Sub-account",
+  "clients.public-profile.get": "Read the Sub-account's public name, logo and website",
+  "clients.restore": "Restore a Sub-account from the trash",
+  "clients.resume": "Resume a paused Sub-account",
+  "clients.settings.lock": "Lock a Sub-account's settings",
+  "clients.tags.add": "Tag Sub-accounts",
+  "clients.tags.remove": "Untag Sub-accounts",
+  "clients.trash.names": "List names of Sub-accounts in the trash",
+  "clients.trash.purge": "Purge the Account's trashed Sub-accounts",
+  "clients.update": "Change a Sub-account's details",
+  "cloud.accounts.get": "Read a Cloud Account",
+  "cloud.accounts.list": "List Cloud Accounts",
+  "cloud.billing.read": "Read Cloud summary fields",
+  "cloud.calendars.read": "Read Cloud summary fields",
+  "cloud.contacts.read": "Read Cloud summary fields",
+  "cloud.conversations.read": "Read Cloud summary fields",
+  "cloud.email.read": "Read Cloud summary fields",
+  "cloud.marketing.read": "Read Cloud summary fields",
+  "cloud.partners.list": "List Cloud partners",
+  "cloud.phone.read": "Read Cloud summary fields",
+  "cloud.stuck.list": "Find Cloud Sub-accounts needing help",
+  "cloud.wallet.read": "Read Cloud summary fields",
+  "cloud.workflows.read": "Read Cloud summary fields",
+  "companies.contacts.holders": "Find the Companies a batch of new Contacts may link to",
+  "companies.contacts.link": "Link Contacts to the Companies of their email domains",
+  "companies.create": "Add a Company",
+  "companies.delete": "Delete a Company",
+  "companies.duplicates.dismiss": "Mark a pair of Companies as not duplicates",
+  "companies.duplicates.list": "List likely duplicate Companies",
+  "companies.export.get": "Read a Company export's progress",
+  "companies.export.start": "Export Companies to a CSV file",
+  "companies.get": "Read a Company",
+  "companies.import.get": "Read a Company import's progress",
+  "companies.import.start": "Import Companies from a CSV file",
+  "companies.list": "List Companies",
+  "companies.merge.apply": "Merge two Companies",
+  "companies.merge.preview": "Preview a merge of two Companies",
+  "companies.restore": "Restore a Company",
+  "companies.settings.get": "Read how Contacts link to Companies",
+  "companies.settings.update": "Set how Contacts link to Companies",
+  "companies.update": "Edit a Company",
+  "computer-use.tasks.get": "Read a computer-use task",
+  "computer-use.tasks.log": "Log a computer-use task's start",
+  "computer-use.tasks.start": "Run a computer-use task",
+  "computer-use.tasks.step": "Take a step of a computer-use task",
+  "computer-use.tasks.stop": "Stop a computer-use task",
+  "connectors.call": "Call a connected MCP server's tool",
+  "connectors.catalog.list": "List the MCP servers you can connect",
+  "connectors.create": "Connect an MCP server to an agent",
+  "connectors.delete": "Disconnect an MCP server",
+  "connectors.list": "List connected MCP servers",
+  "connectors.update": "Change a connected MCP server",
+  "consent-settings.get": "Read the consent defaults",
+  "consent-settings.update": "Change the consent defaults",
+  "consent.check": "Check a send against consent",
+  "consent.check.many": "Check a send to many Contacts against consent",
+  "consent.confirm": "Confirm a double opt-in",
+  "consent.confirmation.confirm": "Confirm a double opt-in from its link",
+  "consent.confirmation.send": "Send a visitor's double opt-in request",
+  "consent.dispatch.block": "Record the carrier's block a text met as it left",
+  "consent.dispatch.check": "Check a queued send against consent as it leaves",
+  "consent.evidence.export": "Export consent evidence",
+  "consent.list": "Read the consent ledger",
+  "consent.record": "Record consent",
+  "consent.replies.read": "Read what a reply means for consent",
+  "consent.text-opt-outs.list": "Count the Sub-accounts' text opt-outs",
+  "consent.withdraw": "Record a withdrawal or opt-out",
+  "contacts.addresses.get": "Read a Contact's addresses for a send",
+  "contacts.addresses.list": "Read many Contacts' addresses for a check",
+  "contacts.copy": "Copy a Contact to another Sub-account",
+  "contacts.create": "Add a Contact",
+  "contacts.delete": "Delete a Contact",
+  "contacts.dnd.by-person": "Turn DND on or off for a Contact's own opt-out or opt-in",
+  "contacts.dnd.set": "Turn Do Not Disturb on or off",
+  "contacts.duplicates.dismiss": "Mark a pair as not duplicates",
+  "contacts.duplicates.list": "List likely duplicates",
+  "contacts.emails.verify": "Verify Contacts' emails",
+  "contacts.engagement-score.apply": "Count an event toward an engagement score",
+  "contacts.engagement-score.modify": "Change a Contact's engagement score",
+  "contacts.engagement-score.rules.get": "Read the engagement score rules",
+  "contacts.engagement-score.rules.set": "Set the engagement score rules",
+  "contacts.erase": "Erase a Contact for good",
+  "contacts.erasures.get": "Read an erasure",
+  "contacts.export-data": "Export one Contact's data",
+  "contacts.export.get": "Read a Contact export's progress",
+  "contacts.export.start": "Export Contacts to a CSV file",
+  "contacts.get": "Read a Contact",
+  "contacts.holders.find": "Find the Contacts holding an address for a send",
+  "contacts.import.get": "Read a Contact import's progress",
+  "contacts.import.start": "Import Contacts from a CSV file",
+  "contacts.import.verify": "Verify an import's emails",
+  "contacts.imports.list": "List the imports",
+  "contacts.layout.get": "Read your Contact page layout",
+  "contacts.layout.set": "Arrange your Contact page",
+  "contacts.list": "List Contacts",
+  "contacts.match": "Find the Contact holding an email or phone, adding none",
+  "contacts.merge.apply": "Merge two Contacts",
+  "contacts.merge.many": "Merge many Contacts into one",
+  "contacts.merge.preview": "Preview a merge",
+  "contacts.restore": "Restore a Contact",
+  "contacts.settings.get": "Read the duplicate rules",
+  "contacts.settings.update": "Set the duplicate rules",
+  "contacts.setup": "Read setup progress",
+  "contacts.update": "Edit a Contact",
+  "contacts.upsert": "Add or update a Contact by email, phone or Channel handle",
+  "contacts.upsert.holders": "Reserve matching values for a batch of Contact upserts",
+  "conversations.assign": "Assign a conversation",
+  "conversations.attachments.upload": "Upload a file to send",
+  "conversations.bulk.cancel": "Cancel a bulk send's messages not yet sent",
+  "conversations.bulk.report": "Read what a bulk send's messages came to",
+  "conversations.calls.add": "Add a call to a conversation",
+  "conversations.comments.add": "Comment on a conversation",
+  "conversations.comments.contact.add": "Comment on a Contact's conversation",
+  "conversations.comments.delete": "Delete a comment",
+  "conversations.comments.update": "Edit a comment",
+  "conversations.contact-names.fill": "Name a Contact and file their photo from the network",
+  "conversations.contact-names.retry": "Ask the network again for a Contact's name",
+  "conversations.contact-numbers.change": "Move a Contact's phone to the WhatsApp number they changed to",
+  "conversations.contact-profiles.get": "Read who a Contact is on Instagram and Messenger",
+  "conversations.delete": "Delete conversations",
+  "conversations.dispatch.prepare": "Prepare a queued message to go",
+  "conversations.dispatch.settle": "Record what became of a queued message",
+  "conversations.dispatch.take": "Take an email's conversation message before its settle",
+  "conversations.dispatch.wait": "Note a network's rate limit on a queued message",
+  "conversations.drafts.save": "Save a draft",
+  "conversations.events.receive": "Receive a Channel provider's event",
+  "conversations.export": "Export conversations",
+  "conversations.feedback.add": "Add a Contact's feedback",
+  "conversations.get": "Open a conversation",
+  "conversations.handback": "Hand a conversation back to its AI agent",
+  "conversations.history.remove": "Remove imported messages",
+  "conversations.inbound.add": "Report an inbound message",
+  "conversations.list": "Open the inbox",
+  "conversations.mailbox-mail.delete": "Delete mail synced from a mailbox",
+  "conversations.manual-actions.complete": "Mark a manual call or text done",
+  "conversations.manual-actions.create": "Queue a manual call or text",
+  "conversations.manual-actions.list": "List manual calls and texts",
+  "conversations.manual-actions.skip": "Skip a manual call or text",
+  "conversations.mark-not-spam": "Mark a conversation not spam",
+  "conversations.mark-read": "Mark conversations read",
+  "conversations.mark-spam": "Mark a conversation as spam",
+  "conversations.mark-unread": "Mark conversations unread",
+  "conversations.messages.ai-info": "What an AI reply relied on",
+  "conversations.messages.get": "Read a message",
+  "conversations.messages.list": "Read a conversation",
+  "conversations.messages.retry": "Send again a message the Wallet or a carrier rule stopped",
+  "conversations.messages.take": "Take an email's conversation message before the email",
+  "conversations.response-report": "Response times",
+  "conversations.restore": "Restore a conversation",
+  "conversations.retention.purge": "Remove message data past its retention",
+  "conversations.scheduled.cancel": "Cancel a scheduled message",
+  "conversations.scheduled.due": "Say whether a waiting message still goes",
+  "conversations.search": "Search messages",
+  "conversations.send": "Send a message",
+  "conversations.senders.find": "Find the Contact a phone writes as",
+  "conversations.setup": "Read setup progress",
+  "conversations.snippets.create": "Add a snippet",
+  "conversations.snippets.delete": "Delete a snippet",
+  "conversations.snippets.list": "List snippets",
+  "conversations.snippets.test": "Send yourself a snippet",
+  "conversations.snippets.update": "Edit a snippet",
+  "conversations.snooze.end": "End a conversation's snooze",
+  "conversations.status.report": "Report a delivery state",
+  "conversations.team-chats.files.upload": "Upload a file to an internal chat",
+  "conversations.team-chats.get": "Get an internal chat",
+  "conversations.team-chats.leave": "Leave an internal chat",
+  "conversations.team-chats.list": "List internal chats",
+  "conversations.team-chats.messages.list": "Read an internal chat",
+  "conversations.team-chats.send": "Write in an internal chat",
+  "conversations.team-chats.start": "Start an internal chat",
+  "conversations.team-chats.update": "Change an internal chat",
+  "conversations.texting-stats.list": "Count the Sub-accounts' texts",
+  "conversations.texting-volume.get": "Read today's texting volume",
+  "conversations.texts.estimate": "Count a text's characters and segments as it goes",
+  "conversations.typing.set": "Show that you are typing",
+  "conversations.update": "Close, reopen, snooze or star a conversation",
+  "conversations.views.delete": "Delete an inbox view",
+  "conversations.views.save": "Save an inbox view",
+  "conversations.views.share": "Share an inbox view",
+  "conversations.workflow-messages.report": "Read what a workflow's messages came to",
+  "custom-field-folders.create": "Add a field folder",
+  "custom-field-folders.delete": "Delete a field folder",
+  "custom-field-folders.update": "Change a field folder",
+  "custom-fields.create": "Add a custom field",
+  "custom-fields.delete": "Delete custom fields",
+  "custom-fields.list": "List custom fields",
+  "custom-fields.update": "Change a custom field",
+  "custom-fields.usage": "What uses custom fields",
+  "custom-objects.create": "Define a custom object",
+  "custom-objects.delete": "Delete a custom object",
+  "custom-objects.get": "Read a custom object",
+  "custom-objects.import.get": "Read a custom object import's progress",
+  "custom-objects.import.start": "Import custom object Records from a CSV file",
+  "custom-objects.list": "List custom objects",
+  "custom-objects.records.create": "Add a custom object Record",
+  "custom-objects.records.delete": "Delete a custom object Record",
+  "custom-objects.records.get": "Read a custom object Record",
+  "custom-objects.records.list": "List custom object Records",
+  "custom-objects.records.restore": "Restore a custom object Record",
+  "custom-objects.records.update": "Edit a custom object Record",
+  "custom-objects.restore": "Restore a custom object",
+  "custom-objects.templates.list": "List custom object templates",
+  "custom-objects.update": "Change a custom object",
+  "custom-values.create": "Add a custom value",
+  "custom-values.delete": "Delete a custom value",
+  "custom-values.get": "Read a custom value",
+  "custom-values.list": "List custom values",
+  "custom-values.update": "Change a custom value",
+  "dashboard-templates.create": "Save a dashboard as a template",
+  "dashboard-templates.list": "List dashboard templates",
+  "dashboards.copy": "Copy a dashboard to Sub-accounts",
+  "dashboards.create": "Create a dashboard",
+  "dashboards.default.set": "Set the default dashboard",
+  "dashboards.delete": "Delete a dashboard",
+  "dashboards.embeds.settings.update": "Set what embedded pages receive",
+  "dashboards.export": "Export a dashboard",
+  "dashboards.get": "Open a dashboard",
+  "dashboards.list": "List dashboards",
+  "dashboards.preview": "Preview a dashboard",
+  "dashboards.share": "Share a dashboard",
+  "dashboards.summarize": "Summarise a dashboard with AI",
+  "dashboards.theme.update": "Change a dashboard's theme",
+  "dashboards.update": "Change a dashboard",
+  "dashboards.widgets.add": "Add a widget",
+  "dashboards.widgets.update": "Change a widget",
+  "data-exports.get": "Read a data export",
+  "data-exports.start": "Export all of a Sub-account's data",
+  "developer-apps.create": "Register a developer app",
+  "developer-apps.get": "Read a developer app",
+  "developer-apps.list": "List developer apps",
+  "developer-apps.secret.rotate": "Rotate a developer app's secret",
+  "developer-apps.update": "Change a developer app",
+  "email-blocks.create": "Add a global block",
+  "email-blocks.delete": "Delete a global block",
+  "email-blocks.list": "List global blocks",
+  "email-blocks.update": "Change a global block",
+  "email-campaigns.ab-test.decide": "Send an email A/B test's winner to the rest",
+  "email-campaigns.ab-test.set": "Set an email Campaign's A/B test",
+  "email-campaigns.cancel": "Cancel an email Campaign",
+  "email-campaigns.create": "Create an email Campaign",
+  "email-campaigns.delete": "Delete an email Campaign",
+  "email-campaigns.duplicate": "Duplicate an email Campaign",
+  "email-campaigns.folders.create": "Add an email Campaign folder",
+  "email-campaigns.folders.delete": "Delete an email Campaign folder",
+  "email-campaigns.folders.list": "List email Campaign folders",
+  "email-campaigns.folders.update": "Rename an email Campaign folder",
+  "email-campaigns.get": "Read an email Campaign",
+  "email-campaigns.list": "List email Campaigns",
+  "email-campaigns.move": "File email Campaigns in a folder",
+  "email-campaigns.pause": "Pause an email Campaign",
+  "email-campaigns.preview": "Preview an email Campaign",
+  "email-campaigns.resend": "Resend an email Campaign to those who did not open it",
+  "email-campaigns.results.contacts": "List the Contacts behind a result",
+  "email-campaigns.results.get": "See an email Campaign's results",
+  "email-campaigns.resume": "Resume a paused email Campaign",
+  "email-campaigns.rss.check": "Send an RSS email Campaign's new items",
+  "email-campaigns.rss.create": "Create an RSS email Campaign",
+  "email-campaigns.rss.get": "Read an RSS email Campaign",
+  "email-campaigns.rss.list": "List RSS email Campaigns",
+  "email-campaigns.rss.update": "Change an RSS email Campaign",
+  "email-campaigns.schedule": "Send an email Campaign",
+  "email-campaigns.send-test": "Send a test of an email Campaign",
+  "email-campaigns.statistics.get": "Read email Campaigns' statistics",
+  "email-campaigns.update": "Change an email Campaign",
+  "email-campaigns.usage.find": "Find the email Campaigns still to go from a sending domain",
+  "email-domains.create": "Add a sending domain",
+  "email-domains.delete": "Remove a sending domain",
+  "email-domains.get": "Read a sending domain",
+  "email-domains.list": "List sending domains",
+  "email-domains.recheck": "Check held sending domains again",
+  "email-domains.verify": "Check a sending domain",
+  "email-domains.warm-up.set": "Set a warming domain's daily limit",
+  "email-events.list": "List an email's events",
+  "email-health.get": "Read sending health",
+  "email-health.resume": "Resume marketing email",
+  "email-logs.engagement": "Count opens and clicks of sent emails",
+  "email-logs.get": "Read one email's log",
+  "email-logs.list": "Search the email log",
+  "email-logs.recipients": "Who a bulk send's emails reached",
+  "email-logs.stats": "Read email sent to many, by day",
+  "email-logs.summary": "Read a bulk send's email results",
+  "email-logs.went-out": "Read whether any email of bulk sends went out or waits to go",
+  "email-reply-settings.get": "Read reply settings",
+  "email-reply-settings.update": "Set reply settings",
+  "email-senders.create": "Add a sender address",
+  "email-senders.delete": "Remove a sender address",
+  "email-senders.update": "Change a sender address",
+  "email-suppressions.check": "Check addresses against suppressions",
+  "email-suppressions.clear": "Lift a suppression",
+  "email-suppressions.list": "List suppressed addresses",
+  "email-templates.create": "Create an email template",
+  "email-templates.delete": "Delete an email template",
+  "email-templates.drafts.discard": "Discard an email template's draft",
+  "email-templates.drafts.save": "Save an email template's draft",
+  "email-templates.export": "Read an email template to copy it",
+  "email-templates.get": "Get an email template",
+  "email-templates.list": "List email templates",
+  "email-templates.render": "Preview an email template",
+  "email-templates.send-test": "Send a test email",
+  "email-templates.update": "Change an email template",
+  "email-templates.versions.restore": "Restore a template version",
+  "email-validation.run": "Check addresses",
+  "email-validation.settings.get": "Read address validation",
+  "email-validation.settings.update": "Set address validation",
+  "email.bulk.cancel": "Cancel a bulk send's emails not yet gone",
+  "email.dispatch.prepare": "Prepare a queued email to go",
+  "email.dispatch.settle": "Record what became of a queued email",
+  "email.events.receive": "Receive a provider notification",
+  "email.platform-mail.mine": "Whether our mail reaches me",
+  "email.platform-mail.remove": "Let our mail reach an address again",
+  "email.preferences.update": "Change email preferences",
+  "email.retention.purge": "Remove email bodies or events past their retention",
+  "email.retry": "Send again an email the Wallet stopped",
+  "email.send": "Send an email",
+  "email.setup": "Read setup progress",
+  "email.spam-check": "Check an email for spam problems",
+  "email.tests.send": "Send a test of an email",
+  "email.unsubscribe": "Unsubscribe in one click",
+  "emergency-contacts.set": "Choose who is emailed about 911 calls",
+  "erasure-requests.complete": "Complete an erasure request",
+  "erasure-requests.create": "Log an erasure request",
+  "erasure-requests.decline": "Decline an erasure request",
+  "erasure-requests.list": "List erasure requests",
+  "get-started.get": "Read the getting-started steps",
+  "get-started.update": "Skip a getting-started step or finish them",
+  "grants.account.state": "Read whether an Account's Grant stands",
+  "grants.confirm": "Confirm a Grant after a restore",
+  "grants.connect.get": "Read how to connect an AI app",
+  "grants.create": "Give an assistant a Grant",
+  "grants.get": "Read a Grant",
+  "grants.list": "List Grants",
+  "grants.revoke": "Revoke a Grant",
+  "grants.state": "Read whether a Grant stands",
+  "grants.update": "Narrow a Grant",
+  "handovers.accept": "Accept a Sub-account from another Account",
+  "handovers.cancel": "Withdraw a handover",
+  "handovers.get": "Read a handover",
+  "handovers.list": "List handovers",
+  "handovers.lock.get": "Read whether handovers are locked",
+  "handovers.lock.set": "Lock or unlock handovers",
+  "handovers.start": "Offer a Sub-account to another Account",
+  "help-articles.create": "Write a help article",
+  "help-articles.delete": "Delete a help article",
+  "help-articles.get": "Read a help article",
+  "help-articles.list": "List help articles",
+  "help-articles.search": "Search help articles",
+  "help-articles.update": "Change a help article",
+  "help-centre.articles.get": "Open a help centre article",
+  "help-centre.get": "Read the help centre",
+  "help-centre.home": "Open the help centre",
+  "help-centre.update": "Change the help centre",
+  "help.search": "Look up how the app works",
+  "imports.get": "Read an import of history",
+  "imports.list": "List imports of history",
+  "imports.remove": "Remove an imported batch",
+  "imports.resume": "Run an import again once its source can answer",
+  "imports.run": "Write the next rows of an import",
+  "imports.sources.connect": "Connect another CRM to import from",
+  "imports.sources.disconnect": "Disconnect a CRM imported from",
+  "imports.sources.list": "List connected CRMs to import from",
+  "imports.sources.preview": "Preview an import from another CRM",
+  "imports.sources.start": "Start an import from another CRM",
+  "imports.start": "Start importing history",
+  "ivr.create": "Draft a phone menu",
+  "ivr.list": "List phone menus",
+  "ivr.options.check": "Check a phone menu option",
+  "ivr.publish": "Publish a phone menu",
+  "ivr.update": "Change a phone menu draft",
+  "ivr.versions.restore": "Restore an earlier phone menu",
+  "keys.confirm": "Confirm a key after a restore",
+  "keys.create": "Create a key",
+  "keys.list": "List keys",
+  "keys.revoke": "Revoke a key",
+  "keys.rotate": "Rotate a key",
+  "knowledge-bases.copy": "Make a knowledge base from a definition",
+  "knowledge-bases.crawl.refresh": "Refresh a knowledge base's website",
+  "knowledge-bases.crawl.schedule": "Set how often a website refreshes",
+  "knowledge-bases.crawl.start": "Add a website to a knowledge base",
+  "knowledge-bases.create": "Create a knowledge base",
+  "knowledge-bases.delete": "Delete a knowledge base",
+  "knowledge-bases.export": "Read a knowledge base whole",
+  "knowledge-bases.get": "Read a knowledge base",
+  "knowledge-bases.list": "List knowledge bases",
+  "knowledge-bases.pages.list": "List a website's pages",
+  "knowledge-bases.pages.update": "Exclude or edit a website's page",
+  "knowledge-bases.search": "Find what a knowledge base says",
+  "knowledge-bases.sources.add": "Add to a knowledge base",
+  "knowledge-bases.sources.remove": "Remove from a knowledge base",
+  "knowledge-bases.tables.export": "Download a knowledge base table",
+  "knowledge-bases.tables.import": "Import a table into a knowledge base",
+  "knowledge-bases.tables.update": "Edit a table in a knowledge base",
+  "links.cards.get": "Read a digital business card",
+  "links.cards.open": "Open a card's page or contact file",
+  "links.cards.update": "Turn on or change a digital business card",
+  "links.create": "Create a short link or QR code",
+  "links.get": "Read a short link or QR code",
+  "links.hits.record": "Record an opening of a link",
+  "links.list": "List short links and QR codes",
+  "links.personalize": "Make a message's trigger links the Contact's own",
+  "links.qr.render": "Download a link's QR code",
+  "links.resolve": "Resolve a generated link",
+  "links.stats": "A link's scans and clicks",
+  "links.update": "Change a short link or QR code",
+  "links.wallet-pass.create": "Offer a code or card as a wallet pass",
+  "links.wallet-passes.get": "Read a wallet pass",
+  "links.wallet-passes.sync": "Bring a link's wallet passes up to date",
+  "live-ai-agents.calls.answer": "Answer a call with a Live AI agent",
+  "live-ai-agents.calls.dial-ready": "Check the waiting agent before the phone rings",
+  "live-ai-agents.calls.end": "End an AI call past its longest length",
+  "live-ai-agents.calls.machine": "Tell a Live AI agent's call it reached a machine",
+  "live-ai-agents.calls.native-dial-ended": "Close an unanswered phone-first agent session",
+  "live-ai-agents.calls.outcome": "Read what an AI call did",
+  "live-ai-agents.calls.recorded": "Keep an AI call's recording",
+  "live-ai-agents.calls.transcribe": "Write down what an AI call's recording says",
+  "live-ai-agents.calls.unanswered": "End a Live AI agent's call nobody answered",
+  "live-ai-agents.channel-health": "Say when an AI agent cannot answer on a Channel account",
+  "live-ai-agents.channel-merged": "Keep an AI agent on a Channel account whose copies became one",
+  "live-ai-agents.channels.set": "Put an AI agent on Channel accounts",
+  "live-ai-agents.contact-switch.set": "Switch AI replies off for a Contact",
+  "live-ai-agents.contacts.erased": "Blank an erased Contact's conversations in agents' logs",
+  "live-ai-agents.copy": "Copy an AI agent",
+  "live-ai-agents.create": "Create an AI agent",
+  "live-ai-agents.delete": "Delete an AI agent",
+  "live-ai-agents.feature-off": "Stop AI agents switched off",
+  "live-ai-agents.follow-ups.due": "Queue a conversation's follow-up",
+  "live-ai-agents.get": "Read an AI agent",
+  "live-ai-agents.handoff": "Hand a conversation to a person or another agent",
+  "live-ai-agents.http.call": "Call one of an AI agent's HTTP actions",
+  "live-ai-agents.inbound": "Hand a message to the AI agent that answers it",
+  "live-ai-agents.limits.get": "Read an AI agent's daily cap",
+  "live-ai-agents.limits.set": "Set an AI agent's daily cap",
+  "live-ai-agents.list": "List AI agents",
+  "live-ai-agents.log.export": "Export an AI agent's log",
+  "live-ai-agents.log.get": "Read one entry of an AI agent's log",
+  "live-ai-agents.log.list": "Read an AI agent's log",
+  "live-ai-agents.options": "List what an AI agent may be given",
+  "live-ai-agents.outbound.start": "Start conversations or calls with Contacts",
+  "live-ai-agents.publish": "Publish an AI agent",
+  "live-ai-agents.rest.due": "Queue a quiet conversation's summary",
+  "live-ai-agents.restore": "Restore an AI agent",
+  "live-ai-agents.reviews.flag": "Flag an AI reply for its agent's review",
+  "live-ai-agents.rooms.receive": "Take the voice rooms' signed events",
+  "live-ai-agents.rooms.tell": "Tell an AI call's room what became of the call",
+  "live-ai-agents.run": "Run an agent on a task",
+  "live-ai-agents.run.check": "Check a saved agent step",
+  "live-ai-agents.share": "Share an AI agent with Sub-accounts",
+  "live-ai-agents.tasks.run": "Take a task a workflow hands a Live AI agent",
+  "live-ai-agents.test": "Test an AI agent",
+  "live-ai-agents.text.send": "Send one of an AI agent's text actions",
+  "live-ai-agents.texts.release": "Send the texts held for a chat widget",
+  "live-ai-agents.turns.run": "Run a Live AI agent turn",
+  "live-ai-agents.unpublish": "Unpublish an AI agent",
+  "live-ai-agents.update": "Change an AI agent",
+  "live-ai-agents.verify.check-code": "Check a one-time code",
+  "live-ai-agents.verify.send-code": "Send a one-time code to the number or email on file",
+  "live-ai-agents.verify.use": "Use a one-time code for its action",
+  "live-ai-agents.versions.list": "List an AI agent's versions",
+  "live-ai-agents.voice.set": "Set an AI agent's voice",
+  "live-ai-agents.voice.turn": "Take a Live AI agent's turn on a call",
+  "live-ai-agents.voices.list": "List the voices for AI calls",
+  "live-ai-agents.voices.sample": "Hear a voice for AI calls",
+  "live-chat.details.save": "Save a chat visitor's details",
+  "live-chat.member.read": "Read a chat as a Member",
+  "live-chat.member.write": "Write in a chat as a Member",
+  "live-chat.spam.apply": "Turn on Do Not Disturb for a flagged chat's new Contact",
+  "live-chat.visitor.details": "Give details in the chat widget",
+  "live-chat.visitor.file": "Open a file in the chat widget",
+  "live-chat.visitor.open": "Open the chat widget",
+  "live-chat.visitor.rate": "Rate the chat in the chat widget",
+  "live-chat.visitor.read": "Read the chat widget",
+  "live-chat.visitor.upload": "Add a file in the chat widget",
+  "live-chat.visitor.write": "Write in the chat widget",
+  "live-chat.widgets.configure": "Set a chat widget's settings",
+  "live-chat.widgets.stats": "Read a chat widget's figures",
+  "live-feeds.narrow": "Narrow a live notice to each follower's own feed",
+  "live-updates.token": "Get a live updates token",
+  "mailboxes.connect": "Connect your mailbox",
+  "mailboxes.disconnect": "Disconnect a mailbox",
+  "mailboxes.list": "List mailboxes",
+  "mailboxes.release": "Release a disconnected mailbox's sign-in",
+  "mailboxes.sign-in-link": "Get a mailbox provider's sign-in link",
+  "mailboxes.sync-status": "Read a mailbox's sync state",
+  "mailboxes.update": "Share or keep private a mailbox",
+  "marketing.setup": "Read setup progress",
+  "marketplace.apps.block": "Block a marketplace app",
+  "marketplace.apps.installable": "Check an app can be installed here",
+  "marketplace.apps.list": "Browse the marketplace",
+  "marketplace.apps.versions": "Read the versions apps install at here",
+  "marketplace.listings.queue": "Open the listing review queue",
+  "marketplace.listings.review": "Review an app listing",
+  "marketplace.listings.submit": "Submit an app to the marketplace",
+  "marketplace.listings.update": "Change an app listing",
+  "marketplace.resale.ended": "Uninstall a resold app whose subscription ended",
+  "marketplace.resale.set": "Resell a marketplace app",
+  "marketplace.reviews.create": "Review a marketplace app",
+  "media.files.content": "Read a media file's bytes",
+  "media.files.create": "Write a file",
+  "media.files.delete": "Delete media files",
+  "media.files.get": "Open a media file",
+  "media.files.list": "List a media folder",
+  "media.files.move": "Move media files",
+  "media.files.public-link": "Read an image's public address",
+  "media.files.rename": "Rename a media file",
+  "media.files.restore": "Restore media files",
+  "media.files.search": "Search the media library",
+  "media.files.upload": "Upload a file",
+  "media.files.versions.restore": "Restore a file's earlier version",
+  "media.folders.create": "Create a media folder",
+  "media.folders.delete": "Delete a media folder",
+  "media.images.edit": "Edit an image",
+  "media.trash.empty": "Empty the media trash",
+  "media.usage.summary": "Sum media storage per Sub-account",
+  "memberships.app.branded.build": "Build the branded member app",
+  "memberships.app.branded.configure": "Set up the branded member app",
+  "memberships.app.branded.get": "Read the branded member app",
+  "memberships.app.portals.list": "List a Member's portals in the member app",
+  "memberships.assessments.submit": "Submit a quiz or an assignment",
+  "memberships.assessments.update": "Set a lesson's quiz or assignment",
+  "memberships.assignments.review": "Review an assignment",
+  "memberships.attempts.list": "List quiz attempts and assignments",
+  "memberships.auth.delete-code": "Send a code to delete a portal account",
+  "memberships.auth.magic-link": "Send a sign-in link",
+  "memberships.auth.reset-password": "Send a password reset link",
+  "memberships.auth.sign-in": "Sign in to the Client Portal",
+  "memberships.badges.award": "Award a badge",
+  "memberships.badges.create": "Create a badge",
+  "memberships.badges.list": "List badges",
+  "memberships.badges.revoke": "Revoke a badge",
+  "memberships.bans.create": "Ban a Member from a group",
+  "memberships.blocks.create": "Block a Member",
+  "memberships.catalogue.list": "Browse the portal's Offers",
+  "memberships.certificates.export": "Export issued certificates",
+  "memberships.certificates.issue": "Issue a certificate",
+  "memberships.certificates.list": "List certificates",
+  "memberships.certificates.pdf": "Download a certificate",
+  "memberships.certificates.remind": "Remind a holder their certificate expires",
+  "memberships.certificates.revoke": "Revoke a certificate",
+  "memberships.certificates.templates.list": "List certificate templates",
+  "memberships.certificates.templates.update": "Create or change a certificate template",
+  "memberships.certificates.verify": "Verify a certificate",
+  "memberships.channels.access.grant": "Give a Member a private channel",
+  "memberships.channels.access.revoke": "Take a Member out of a private channel",
+  "memberships.channels.create": "Add a channel to a group",
+  "memberships.channels.delete": "Delete a channel",
+  "memberships.channels.update": "Change a channel",
+  "memberships.checkout.start": "Start an Offer's checkout",
+  "memberships.comments.create": "Comment on a post or a lesson",
+  "memberships.comments.tell": "Tell a Member staff replied to their lesson comment",
+  "memberships.communities.create": "Create a community group",
+  "memberships.communities.get": "Read a community group",
+  "memberships.communities.join": "Join a community group",
+  "memberships.communities.leave": "Leave a community group",
+  "memberships.communities.list": "List community groups",
+  "memberships.communities.members": "List a group's Members and join requests",
+  "memberships.communities.open": "Open a community group",
+  "memberships.communities.update": "Change a community group",
+  "memberships.courses.copy": "Copy a course",
+  "memberships.courses.create": "Create a course",
+  "memberships.courses.delete": "Delete a course, module or lesson",
+  "memberships.courses.export": "Export a course",
+  "memberships.courses.generate": "Draft a course with AI",
+  "memberships.courses.generate.preview": "Preview drafting a course with AI",
+  "memberships.courses.get": "Read a course",
+  "memberships.courses.list": "List courses",
+  "memberships.courses.publish": "Publish a course",
+  "memberships.courses.schedule.update": "Set when a module or lesson opens",
+  "memberships.courses.update": "Change a course",
+  "memberships.deletions.end-payments": "End a deleted portal account's payments",
+  "memberships.deletions.tell": "Confirm a Member deleted their portal account",
+  "memberships.dms.list": "List a Member's messages",
+  "memberships.dms.send": "Message another Member",
+  "memberships.entitlements.grant": "Grant an Offer",
+  "memberships.entitlements.list": "List entitlements",
+  "memberships.entitlements.revoke": "Revoke an Offer",
+  "memberships.erasure-requests.decide": "Decide a Member's erasure request",
+  "memberships.erasure-requests.file": "File a Member's erasure request",
+  "memberships.erasure-requests.list": "List Members' erasure requests",
+  "memberships.erasure-requests.tell": "Tell a Member why their erasure request was declined",
+  "memberships.events.cancel": "Cancel an event",
+  "memberships.events.create": "Schedule an event",
+  "memberships.events.list": "List events",
+  "memberships.events.remind": "Remind an event's Members",
+  "memberships.events.rsvp": "Answer an event",
+  "memberships.events.tell": "Tell an event's Members it changed",
+  "memberships.events.update": "Change an event",
+  "memberships.join-requests.decide": "Approve or decline a request to join",
+  "memberships.join-requests.tell": "Tell a Member their request to join a group was approved",
+  "memberships.leaderboards.get": "Read a leaderboard",
+  "memberships.lessons.get": "Open a lesson",
+  "memberships.lessons.plan": "Plan the emails for a Member's lessons that open later",
+  "memberships.lessons.start": "Start a lesson",
+  "memberships.lessons.tell": "Tell a Member lessons opened",
+  "memberships.lessons.unlock": "Open a lesson early for one Member",
+  "memberships.links.notice": "Tell a Member sign-in is paused",
+  "memberships.links.resend": "Resend a Member's sign-in link",
+  "memberships.links.send": "Send a portal link",
+  "memberships.live.end": "End a live session",
+  "memberships.live.get": "Read a live session",
+  "memberships.live.join": "Join a live session",
+  "memberships.live.list": "List live sessions",
+  "memberships.live.names": "Name the people in a live room",
+  "memberships.live.recordings.keep": "Keep a live session's recording",
+  "memberships.live.start": "Go live",
+  "memberships.members.delete-self": "Delete my portal account",
+  "memberships.members.delete-self.preview": "What deleting my portal account ends",
+  "memberships.members.get": "Read a Member",
+  "memberships.members.invite": "Invite Contacts to the Client Portal",
+  "memberships.members.list": "List Members",
+  "memberships.members.remove": "Remove Members from the Client Portal",
+  "memberships.moderation.rules.test": "Try a group's moderation rules",
+  "memberships.moderation.rules.update": "Set a group's moderation rules",
+  "memberships.money-held.get": "Check Offers for prices",
+  "memberships.offers.copy": "Copy an Offer",
+  "memberships.offers.create": "Create an Offer",
+  "memberships.offers.delete": "Delete an Offer",
+  "memberships.offers.export": "Export an Offer",
+  "memberships.offers.get": "Read an Offer",
+  "memberships.offers.list": "List Offers",
+  "memberships.offers.plans.create": "Add a pricing plan to an Offer",
+  "memberships.offers.plans.update": "Change a pricing plan",
+  "memberships.offers.plans.withdraw": "Withdraw or delete a pricing plan",
+  "memberships.offers.publish": "Publish an Offer",
+  "memberships.offers.update": "Change an Offer",
+  "memberships.onboarding.get": "Read a group's onboarding steps",
+  "memberships.pages.create": "Make a member page",
+  "memberships.pages.list": "List member pages",
+  "memberships.pages.open": "Open a member page",
+  "memberships.pages.publish": "Publish a member page",
+  "memberships.pages.unpublish": "Unpublish a member page",
+  "memberships.points.adjust": "Adjust a Member's points",
+  "memberships.points.rules.get": "Read how Members earn points",
+  "memberships.points.rules.update": "Set how Members earn points",
+  "memberships.portal.assistant.get": "Open the portal's assistant chat",
+  "memberships.portal.assistant.update": "Put an AI agent in the portal",
+  "memberships.portal.bookings.create": "Book in the portal",
+  "memberships.portal.bookings.list": "List my appointments",
+  "memberships.portal.bookings.slots": "Free times to book in the portal",
+  "memberships.portal.bookings.update": "Move or cancel my appointment",
+  "memberships.portal.estimates.decide": "Accept or decline my estimate",
+  "memberships.portal.files.link": "Open a shared file",
+  "memberships.portal.files.list": "List a Member's portal files",
+  "memberships.portal.files.notify": "Tell staff a Member uploaded a file",
+  "memberships.portal.files.share": "Share files with a Member's portal",
+  "memberships.portal.files.tell": "Tell a Member files were shared",
+  "memberships.portal.files.unshare": "Take files out of a Member's portal",
+  "memberships.portal.files.upload": "Upload a document to the portal",
+  "memberships.portal.get": "Read the Client Portal settings",
+  "memberships.portal.home": "Open a Member's portal home",
+  "memberships.portal.invoices.list": "List my invoices, estimates and subscriptions",
+  "memberships.portal.parts": "Read which parts the Client portal shows",
+  "memberships.portal.profile.get": "Read my portal profile",
+  "memberships.portal.profile.update": "Change my portal profile",
+  "memberships.portal.publish": "Publish the Client Portal",
+  "memberships.portal.subscriptions.cancel": "Cancel my subscription",
+  "memberships.portal.subscriptions.switch": "Switch my plan",
+  "memberships.portal.update": "Change the Client Portal settings",
+  "memberships.portal.view-as": "View the portal as a Member",
+  "memberships.posts.create": "Post in a group",
+  "memberships.posts.hide": "Hide a post",
+  "memberships.posts.list": "List a channel's posts",
+  "memberships.posts.search": "Search posts",
+  "memberships.posts.update": "Change a post",
+  "memberships.posts.vote": "Vote in a poll",
+  "memberships.progress.get": "Read course progress",
+  "memberships.progress.update": "Mark a lesson complete",
+  "memberships.purchases.end": "End what a refund or an ended subscription paid for",
+  "memberships.purchases.grant": "Grant what an order bought",
+  "memberships.reactions.set": "React to a post",
+  "memberships.reports.create": "Report a post, a Member or a message",
+  "memberships.reports.decide": "Decide on a report",
+  "memberships.reports.list": "List reports to moderate",
+  "memberships.videos.analytics.get": "Read video analytics",
+  "memberships.videos.captions.generate": "Generate captions for a video with AI",
+  "memberships.videos.captions.publish": "Publish a video’s captions",
+  "memberships.videos.captions.upload": "Upload captions for a video",
+  "memberships.videos.delete": "Delete a video",
+  "memberships.videos.events": "Report watch events",
+  "memberships.videos.get": "Read a video",
+  "memberships.videos.import-recording": "Keep a live room's recording as a video",
+  "memberships.videos.list": "List videos",
+  "memberships.videos.preview": "Watch a video as staff",
+  "memberships.videos.replay": "Stream a recording as if live",
+  "memberships.videos.stream": "Get a video stream link",
+  "memberships.videos.upload": "Upload a video",
+  "memberships.welcome.update": "Set a group's welcome",
+  "menu.layout.get": "Read your menu layout",
+  "menu.layouts.assign": "Apply a menu layout to Sub-accounts",
+  "menu.layouts.create": "Add a menu layout",
+  "menu.layouts.delete": "Delete a menu layout",
+  "menu.layouts.list": "List menu layouts",
+  "menu.layouts.update": "Change a menu layout",
+  "menu.pins.get": "Read your pinned pages",
+  "menu.pins.set": "Pin pages to your menu",
+  "merge-fields.check": "Check merge fields",
+  "merge-fields.list": "List merge fields",
+  "metrics.custom.create": "Define a custom Metric",
+  "metrics.custom.delete": "Delete a custom Metric",
+  "metrics.custom.update": "Change a custom Metric",
+  "metrics.list": "List the Metrics",
+  "metrics.query": "Read a Metric",
+  "metrics.query-many": "Read several Metrics for one period",
+  "metrics.records": "List the Records behind a figure",
+  "mobile.links.resolve": "Resolve a link into the team app",
+  "mobile.working-set.manifest": "Read the offline working set",
+  "needs-attention.list": "List what needs attention",
+  "notifications.defaults.set": "Set Notification defaults",
+  "notifications.dispatch.prepare": "Prepare a Notification's text to go",
+  "notifications.dispatch.settle": "Record what became of a Notification's text",
+  "notifications.list": "List your Notifications",
+  "notifications.mail.subject": "Name a Notification's subject for its email",
+  "notifications.preferences.get": "Read your Notification choices",
+  "notifications.preferences.set": "Choose your Notifications",
+  "notifications.push.register": "Register a phone for push",
+  "notifications.read": "Mark Notifications read",
+  "notifications.send": "Send Users a Notification",
+  "number-pools.create": "Create a number pool",
+  "number-pools.get": "Read a number pool",
+  "number-pools.list": "List number pools",
+  "number-pools.show": "Show a visitor a pool number",
+  "number-pools.update": "Change a number pool",
+  "onboarding-checklists.get": "Read a Brand's onboarding checklist",
+  "onboarding-checklists.update": "Change a Brand's onboarding checklist",
+  "operations.duties.do": "Do a duty from our operations queue",
+  "operations.duties.run": "Run an Operator's duty",
+  "operations.holds.clear": "Turn a kill switch off",
+  "operations.holds.list": "List the cell's kill switches",
+  "operations.holds.put": "Turn a kill switch on",
+  "operations.inbound.list": "List providers' kept posts",
+  "operations.inbound.replay": "Send a provider's kept post again",
+  "operations.queue.list": "Open our operations queue",
+  "operator-access.decide": "Decide on an Operator's access",
+  "operator-access.list": "List Operators' access requests",
+  "operator-access.request": "Ask for access to a customer's data",
+  "operator-access.revoke": "End an Operator's access",
+  "operators.invite": "Invite one of our Operators",
+  "operators.list": "List our Operators",
+  "operators.settings.get": "Read the install's settings for Operators",
+  "operators.settings.set": "Change the install's settings for Operators",
+  "opportunities.add-panel.get": "Read a pipeline's add panel",
+  "opportunities.add-panel.set": "Choose a pipeline's add panel",
+  "opportunities.board.cards.set": "Choose your board card fields",
+  "opportunities.bulk.cancel": "Cancel a bulk change of Opportunities",
+  "opportunities.bulk.get": "Read a bulk change of Opportunities",
+  "opportunities.bulk.preview": "Count Opportunities a bulk change would touch",
+  "opportunities.bulk.start": "Change many Opportunities at once",
+  "opportunities.contacts.add": "Add a Contact to an Opportunity",
+  "opportunities.create": "Add an Opportunity",
+  "opportunities.delete": "Delete an Opportunity",
+  "opportunities.export.get": "Read an Opportunity export's progress",
+  "opportunities.export.start": "Export Opportunities to a CSV file",
+  "opportunities.followers.add": "Add followers to an Opportunity",
+  "opportunities.followers.remove": "Remove followers from an Opportunity",
+  "opportunities.forecast": "Forecast pipelines",
+  "opportunities.get": "Read an Opportunity",
+  "opportunities.import.cancel": "Cancel an import",
+  "opportunities.import.get": "Read an Opportunity import's progress",
+  "opportunities.import.run": "Run an import's next rows",
+  "opportunities.import.start": "Import Opportunities",
+  "opportunities.list": "List Opportunities",
+  "opportunities.lost-reasons.list": "List the lost reasons",
+  "opportunities.lost-reasons.update": "Change the lost reasons",
+  "opportunities.money-held.get": "Check Opportunities for values",
+  "opportunities.move": "Move an Opportunity",
+  "opportunities.owner.set": "Set the owner of an Opportunity",
+  "opportunities.report": "Report on a pipeline",
+  "opportunities.restore": "Restore an Opportunity",
+  "opportunities.settings.get": "Read the Opportunities settings",
+  "opportunities.settings.update": "Change the Opportunities settings",
+  "opportunities.smart-tags.create": "Add a smart tag",
+  "opportunities.smart-tags.delete": "Delete a smart tag",
+  "opportunities.smart-tags.list": "List smart tags",
+  "opportunities.smart-tags.templates.list": "List ready-made smart tags",
+  "opportunities.smart-tags.update": "Change a smart tag",
+  "opportunities.status.set": "Set an Opportunity's status",
+  "opportunities.tags.add": "Tag an Opportunity",
+  "opportunities.tags.remove": "Untag an Opportunity",
+  "opportunities.undo": "Undo a change to Opportunities",
+  "opportunities.update": "Edit an Opportunity",
+  "opportunities.upsert": "Add or update a Contact's Opportunity",
+  "opportunities.upsert.holders": "Hold the pipeline and find open Opportunities for a batch of upserts",
+  "own-providers.account-recheck": "Recheck the Account's own provider",
+  "own-providers.check": "Check an own provider's health",
+  "own-providers.connect": "Connect the Account's own provider",
+  "own-providers.disconnect": "Disconnect an own provider",
+  "own-providers.failure.check": "Check rejected provider credentials",
+  "own-providers.list": "List the Account's own providers",
+  "own-providers.recheck": "Recheck a business's own provider",
+  "partners.access": "Check Partner Program access",
+  "partners.admin": "Review the Partner Program",
+  "partners.dashboard": "Read the Partner Program",
+  "partners.manage": "Administer the Partner Program",
+  "partners.update": "Manage your partnership",
+  "payments.account-sales.charge": "Pay another Account's sale",
+  "payments.accounts.connect": "Connect a Payment account",
+  "payments.accounts.disconnect": "Disconnect a Payment account",
+  "payments.accounts.list": "List Payment accounts",
+  "payments.accounts.onboarding": "Continue a Payment account's onboarding",
+  "payments.accounts.set-default": "Make a Payment account the default",
+  "payments.card-fields.get": "Open the card fields of a Payment account",
+  "payments.card-links.confirm": "Save a card through its link",
+  "payments.card-links.create": "Send a link to save a card",
+  "payments.card-links.page": "Open a link to save a card",
+  "payments.cards.charge": "Charge a saved card",
+  "payments.cards.detach-erased": "Remove erased Contacts' cards at the provider",
+  "payments.cards.list": "List a Contact's saved cards",
+  "payments.cards.remove": "Remove a saved card",
+  "payments.cards.save": "Save a card",
+  "payments.carts.update": "Fill a store cart",
+  "payments.charges.look": "Look again at pending charges",
+  "payments.checkout-pages.checked": "Finish a checkout's bank check",
+  "payments.checkout-pages.get": "Open a checkout's pay page",
+  "payments.checkout-theme.get": "Read the checkout theme",
+  "payments.checkout-theme.update": "Change the checkout theme",
+  "payments.checkouts.abandon": "Mark abandoned checkouts",
+  "payments.checkouts.close": "Close the checkouts of a cancelled sale",
+  "payments.checkouts.close-found": "Close the checkouts of a sale the platform cancelled",
+  "payments.checkouts.complete": "Pay a checkout",
+  "payments.checkouts.create": "Start a checkout",
+  "payments.checkouts.export": "Export checkouts",
+  "payments.checkouts.list": "List checkouts",
+  "payments.coupons.create": "Add a coupon",
+  "payments.coupons.list": "List coupons",
+  "payments.coupons.update": "Change a coupon",
+  "payments.documents.advance": "Take a document on",
+  "payments.documents.clone": "Copy a document",
+  "payments.documents.countersign": "Sign a document for the business",
+  "payments.documents.create": "Make a document",
+  "payments.documents.decline": "Decline a document",
+  "payments.documents.get": "Read a document",
+  "payments.documents.list": "List documents",
+  "payments.documents.open": "Open a document to sign",
+  "payments.documents.pdf": "Read a document's PDF",
+  "payments.documents.remind": "Remind recipients to sign",
+  "payments.documents.reminders.run": "Remind about a document waiting for signatures",
+  "payments.documents.send": "Send documents for signing",
+  "payments.documents.sign": "Sign a document",
+  "payments.documents.template-versions.list": "List a document template's versions",
+  "payments.documents.templates.create": "Make a document template",
+  "payments.documents.templates.delete": "Delete a document template",
+  "payments.documents.templates.duplicate": "Duplicate a document template",
+  "payments.documents.templates.get": "Read a document template",
+  "payments.documents.templates.list": "List document templates",
+  "payments.documents.templates.preview": "Preview a document template",
+  "payments.documents.templates.update": "Change a document template",
+  "payments.documents.withdraw": "Withdraw a document",
+  "payments.estimate-pages.get": "Open an estimate's page",
+  "payments.estimate-pages.view": "Count a view of an estimate's page",
+  "payments.estimates.convert": "Make an invoice from an estimate",
+  "payments.estimates.create": "Draft an estimate",
+  "payments.estimates.get": "Read an estimate",
+  "payments.estimates.list": "List estimates",
+  "payments.estimates.respond": "Accept or decline an estimate",
+  "payments.estimates.send": "Send an estimate",
+  "payments.estimates.update": "Change an estimate",
+  "payments.events.receive": "Receive a payment provider event",
+  "payments.gift-cards.issue": "Issue a gift card",
+  "payments.gift-cards.list": "List gift cards",
+  "payments.gift-cards.redeem": "Redeem a gift card",
+  "payments.history.add": "Import a past payment",
+  "payments.history.remove": "Remove imported payments",
+  "payments.inventory.adjust": "Adjust stock",
+  "payments.invoice-pages.get": "Open an invoice's pay page",
+  "payments.invoice-pages.pdf": "Download an invoice's PDF from its pay page",
+  "payments.invoice-pages.view": "Count a view of an invoice's pay page",
+  "payments.invoice-templates.create": "Make an invoice or estimate template",
+  "payments.invoice-templates.delete": "Delete an invoice or estimate template",
+  "payments.invoice-templates.get": "Read an invoice or estimate template",
+  "payments.invoice-templates.list": "List invoice and estimate templates",
+  "payments.invoice-templates.save": "Save an invoice or estimate as a template",
+  "payments.invoice-templates.update": "Change an invoice or estimate template",
+  "payments.invoice-templates.use": "Start an invoice or estimate from a template",
+  "payments.invoices.attachments.add": "Attach a file to an invoice",
+  "payments.invoices.attachments.remove": "Take a file off an invoice",
+  "payments.invoices.create": "Draft an invoice",
+  "payments.invoices.duplicate": "Copy an invoice",
+  "payments.invoices.list": "List the business's invoices",
+  "payments.invoices.pay": "Pay a Contact's invoice",
+  "payments.invoices.pdf": "Read an invoice and its PDF",
+  "payments.invoices.record-payment": "Record a payment by hand",
+  "payments.invoices.remind": "Send an invoice reminder now",
+  "payments.invoices.reminders.run": "Remind about an unpaid invoice",
+  "payments.invoices.schedules.create": "Schedule recurring invoices",
+  "payments.invoices.schedules.issue": "Issue a scheduled invoice",
+  "payments.invoices.schedules.list": "List recurring invoice schedules",
+  "payments.invoices.schedules.update": "Change a recurring schedule",
+  "payments.invoices.send": "Send invoices",
+  "payments.invoices.update": "Change a draft invoice",
+  "payments.invoices.void": "Void an invoice",
+  "payments.links.create": "Make a payment link",
+  "payments.links.list": "List payment links",
+  "payments.links.update": "Change a payment link",
+  "payments.manual-methods.get": "Read the manual payment methods",
+  "payments.manual-methods.update": "Change the manual payment methods",
+  "payments.money-held.get": "Check for anything priced or paid",
+  "payments.orders.export": "Export orders",
+  "payments.orders.fulfil": "Fulfil an order",
+  "payments.orders.history.add": "Import a past order",
+  "payments.orders.list": "List orders",
+  "payments.orders.mark-paid": "Mark an order paid by hand",
+  "payments.orders.mark-unpaid": "Call off an order never paid by hand",
+  "payments.orders.release-unpaid": "Call off an order left unpaid by hand",
+  "payments.payment-link.send": "Text a payment link",
+  "payments.payments.get": "Get a payment",
+  "payments.payouts.create": "Pay money out",
+  "payments.payouts.get": "Get a payout",
+  "payments.processing-fees.get": "Read the processing fees",
+  "payments.processing-fees.update": "Change a processing fee",
+  "payments.product-reviews.answer": "Draft an answer to a new product review with Reviews AI",
+  "payments.product-reviews.ask": "Ask for a review of what an order bought",
+  "payments.product-reviews.due": "Say whether a review request about an order still goes",
+  "payments.product-reviews.get": "Read a product review",
+  "payments.product-reviews.link": "An order's review link",
+  "payments.product-reviews.list": "List product reviews",
+  "payments.product-reviews.moderate": "Publish or hide product reviews",
+  "payments.product-reviews.open": "Open the product review form",
+  "payments.product-reviews.photo": "Read a product review's picture",
+  "payments.product-reviews.plan-ask": "Plan the review request after an order is fulfilled",
+  "payments.product-reviews.published": "A product's published reviews",
+  "payments.product-reviews.reply": "Answer a product review",
+  "payments.product-reviews.reply.suggest": "Have Reviews AI draft an answer to a product review",
+  "payments.product-reviews.settings.get": "Read the product review settings",
+  "payments.product-reviews.settings.update": "Change the product review settings",
+  "payments.product-reviews.submit": "Leave or change a product review",
+  "payments.product-reviews.summaries": "Products' review figures",
+  "payments.products.copy": "Copy a product",
+  "payments.products.create": "Add a product",
+  "payments.products.delete": "Delete a product",
+  "payments.products.export": "Export a product",
+  "payments.products.get": "Read a product",
+  "payments.products.import": "Import products from the payment provider",
+  "payments.products.import.get": "Read a product import's results",
+  "payments.products.import.start": "Import products from a CSV file",
+  "payments.products.list": "List products",
+  "payments.products.update": "Change a product",
+  "payments.providers.list": "List payment providers",
+  "payments.receipts.send": "Send a receipt",
+  "payments.refunds.create": "Refund a payment",
+  "payments.refunds.look": "Look again at pending refunds",
+  "payments.settings.get": "Read payment settings",
+  "payments.settings.update": "Change payment settings",
+  "payments.shipping.create": "Add a shipping rate",
+  "payments.shipping.list": "List shipping rates",
+  "payments.shipping.update": "Change a shipping rate",
+  "payments.subscription-checkouts.change": "Change what the provider charges for a subscription it runs",
+  "payments.subscription-checkouts.end": "End a subscription the provider runs",
+  "payments.subscription-checkouts.expired": "Check whether a restart checkout expired unpaid",
+  "payments.subscription-checkouts.resume": "Take back the end of a subscription the provider runs",
+  "payments.subscription-checkouts.start": "Open a subscription's page at the provider",
+  "payments.subscriptions.call-off": "Call off a subscription's payment still out",
+  "payments.subscriptions.cancel": "Cancel a subscription",
+  "payments.subscriptions.cancel-now": "Cancel a subscription at once",
+  "payments.subscriptions.create": "Start a subscription",
+  "payments.subscriptions.get": "Read a subscription",
+  "payments.subscriptions.list": "List subscriptions",
+  "payments.subscriptions.move": "Move a subscription to another Payment account",
+  "payments.subscriptions.pause": "Pause or resume a subscription",
+  "payments.subscriptions.renew": "Renew a subscription",
+  "payments.subscriptions.retry": "Retry a failed renewal",
+  "payments.subscriptions.update": "Change a subscription",
+  "payments.taxes.create": "Add a tax rate",
+  "payments.taxes.list": "List tax rates",
+  "payments.transactions.export": "Export transactions",
+  "payments.transactions.list": "List transactions",
+  "payments.upsells.accept": "Accept a one-click upsell",
+  "phone-blocks.create": "Block a number",
+  "phone-blocks.delete": "Lift a block",
+  "phone-blocks.list": "List blocked numbers",
+  "phone-lookups.list": "Read the lookups of phones",
+  "phone-lookups.run": "Look up a Contact's phone",
+  "phone-numbers.assign": "Assign a number",
+  "phone-numbers.buy": "Buy a number",
+  "phone-numbers.countries": "Countries we sell numbers in",
+  "phone-numbers.display-name.set": "Show a business name on calls",
+  "phone-numbers.emergency-address.set": "Save a number's emergency address",
+  "phone-numbers.link-campaign": "Add a number to an A2P campaign",
+  "phone-numbers.list": "List phone numbers",
+  "phone-numbers.move": "Move a number to another Sub-account",
+  "phone-numbers.places": "List places to search numbers in",
+  "phone-numbers.port-out-pin": "Read a number's port-out PIN",
+  "phone-numbers.release": "Release a number",
+  "phone-numbers.restore": "Restore a released number",
+  "phone-numbers.search": "Search numbers to buy",
+  "phone-numbers.update": "Change a number",
+  "phone-ports.create": "Port numbers in",
+  "phone-ports.get": "Read a port request",
+  "phone-ports.list": "List number ports",
+  "phone-settings.call-countries.set": "Switch countries on for calls",
+  "phone-settings.get": "Read phone settings",
+  "phone-settings.update": "Change phone settings",
+  "phone.arrears.check": "Act on a Wallet's arrears for a number or campaign",
+  "phone.carrier-accounts.open": "Open the Sub-account's carrier account",
+  "phone.client-defaults.apply": "Give a new Sub-account its phone settings",
+  "phone.client-defaults.get": "Read the phone settings new Sub-accounts start with",
+  "phone.client-defaults.update": "Change the phone settings new Sub-accounts start with",
+  "phone.clients.export": "Export the Sub-accounts' phone setup",
+  "phone.clients.list": "List the Sub-accounts' phone setup",
+  "phone.clients.update": "Switch a Sub-account's lookups or recording",
+  "phone.dispatch.prepare": "Prepare a text to a User's mobile to go",
+  "phone.dispatch.settle": "Record what became of a text to a User's mobile",
+  "phone.events.receive": "Take the carrier's signed events",
+  "phone.months.charge": "Charge a monthly carrier fee",
+  "phone.overview.get": "Read the Sub-accounts' phone overview",
+  "phone.own-numbers.add": "Add an own carrier account's numbers",
+  "phone.own-numbers.remove": "Close an own carrier account's numbers",
+  "phone.retention.purge": "Remove call recordings or transcripts past their retention",
+  "phone.setup": "Read setup progress",
+  "phone.sms.estimate": "Estimate a text's segments and cost",
+  "phone.sms.inbound": "Screen a text that came to a number",
+  "phone.texts.forward": "Copy a Contact's text to Users' mobiles",
+  "phone.texts.reply": "Take a User's reply from their mobile",
+  "phone.texts.reply.send": "Send a User's reply from their mobile",
+  "phone.warnings.check": "Check the phone warning levels",
+  "phone.warnings.get": "Read the phone warning emails",
+  "phone.warnings.update": "Change the phone warning emails",
+  "phone.whatsapp-numbers.add": "Take a WhatsApp account's calls",
+  "phone.whatsapp-numbers.take": "Have the carrier take a WhatsApp number's calls",
+  "pipelines.create": "Create a pipeline",
+  "pipelines.delete": "Delete a pipeline",
+  "pipelines.get": "Read a pipeline",
+  "pipelines.list": "List pipelines",
+  "pipelines.restore": "Restore a pipeline",
+  "pipelines.update": "Change a pipeline",
+  "pipelines.visibility.set": "Limit who sees a pipeline",
+  "portal-tickets.create": "Open a Ticket in the Client Portal",
+  "portal-tickets.get": "Read a Member's Ticket",
+  "portal-tickets.list": "List a Member's Tickets",
+  "portal-tickets.reply": "Reply to a Member's Ticket",
+  "projects.create": "Add a Project",
+  "projects.create-from-template": "Create a Project from a template",
+  "projects.create-from-template.preview": "Preview a Project from a template",
+  "projects.delete": "Delete a Project",
+  "projects.folders.create": "Add a Project folder",
+  "projects.folders.delete": "Delete a Project folder",
+  "projects.folders.update": "Rename or move a Project folder",
+  "projects.get": "Read a Project",
+  "projects.list": "List Projects",
+  "projects.move": "Move a Project to a folder",
+  "projects.restore": "Restore a Project",
+  "projects.templates.create": "Save a Project as a template",
+  "projects.templates.get": "Read a Project template",
+  "projects.templates.list": "List Project templates",
+  "projects.templates.update": "Change a Project template",
+  "projects.update": "Edit a Project",
+  "prospects.add-to-crm": "Add prospects to the CRM",
+  "prospects.audits.get": "Read a prospect audit",
+  "prospects.audits.list": "List a prospect's audits",
+  "prospects.audits.open": "Open a shared audit",
+  "prospects.audits.page": "Show a shared audit's page",
+  "prospects.audits.revoke": "Revoke a prospect audit's link",
+  "prospects.audits.run": "Run a marketing audit for a prospect",
+  "prospects.audits.share": "Share a prospect audit",
+  "prospects.create": "Add a prospect",
+  "prospects.drafts.save": "Save an outreach draft for a prospect",
+  "prospects.get": "Read a prospect",
+  "prospects.import": "Import prospects from a CSV",
+  "prospects.list": "List prospects",
+  "prospects.search": "Search for prospects",
+  "rebilling.clear": "Clear a Sub-account's own rebilling setting",
+  "rebilling.defaults.get": "Read a Brand's or Client plan's rebilling default",
+  "rebilling.get": "Read a Sub-account's price list",
+  "rebilling.list": "List every Sub-account's rebilling for a kind of usage",
+  "rebilling.report": "Report each Sub-account's rebilling margin",
+  "rebilling.set": "Set rebilling for a Sub-account, Client plan or Brand",
+  "records.asked.list": "The Records an agent's requests name",
+  "records.bulk.cancel": "Cancel a bulk job",
+  "records.bulk.get": "Read a bulk job",
+  "records.bulk.list": "List bulk jobs",
+  "records.bulk.pause": "Pause a bulk job",
+  "records.bulk.preview": "Preview a bulk action",
+  "records.bulk.resume": "Resume a paused bulk job, or bulk sends waiting for money",
+  "records.bulk.sending": "Read when a bulk send's message may go",
+  "records.bulk.start": "Start a bulk action",
+  "records.bulk.status": "Read whether bulk jobs still have work to do",
+  "records.conversation-links.add": "Link a conversation to a Record",
+  "records.conversation-links.list": "List a Record's linked conversations",
+  "records.conversation-links.remove": "Unlink a conversation",
+  "records.create": "Add a Record of any kind",
+  "records.delete": "Delete a Record of any kind",
+  "records.files.content": "Read a Record file's bytes",
+  "records.files.delete": "Delete a file",
+  "records.files.folders.create": "Add a file folder",
+  "records.files.folders.delete": "Delete a file folder",
+  "records.files.folders.update": "Change a file folder",
+  "records.files.link": "Open a file",
+  "records.files.list": "List a Record's files",
+  "records.files.move": "Move a file",
+  "records.files.upload": "Upload a file to a Record",
+  "records.followers.add": "Add followers",
+  "records.followers.remove": "Remove followers",
+  "records.link-labels.create": "Add a link label",
+  "records.link-labels.delete": "Delete a link label",
+  "records.link-labels.get": "Get a link label",
+  "records.link-labels.list": "List link labels",
+  "records.link-labels.update": "Change a link label",
+  "records.links.add": "Link two Records",
+  "records.links.between.remove": "Remove the link between two Records",
+  "records.links.list": "List a Record's links",
+  "records.links.primary.set": "Choose a primary link",
+  "records.links.remove": "Remove a link",
+  "records.notes.create": "Add a note",
+  "records.notes.delete": "Delete a note",
+  "records.notes.get": "Read a note",
+  "records.notes.update": "Edit a note",
+  "records.owner.set": "Set a Record's owner",
+  "records.search": "Find Records by their fields",
+  "records.smart-lists.delete": "Delete a smart list",
+  "records.smart-lists.get": "Get a smart list",
+  "records.smart-lists.list": "List smart lists",
+  "records.smart-lists.save": "Save a smart list",
+  "records.smart-lists.share": "Share a smart list",
+  "records.tags.add": "Tag a Record",
+  "records.tags.remove": "Untag a Record",
+  "records.timeline.list": "Read a Record's timeline",
+  "records.trash.purge": "Purge the trash",
+  "records.update": "Change a Record of any kind",
+  "registrations.review.report": "Apply the carrier's review result",
+  "regulatory-bundles.create": "Submit a regulatory bundle",
+  "regulatory-bundles.get": "Read a regulatory bundle",
+  "regulatory-bundles.list": "List regulatory bundles",
+  "regulatory-bundles.requirements": "What a regulatory bundle asks",
+  "regulatory-bundles.update": "Correct a regulatory bundle",
+  "relay-backups.delete": "Delete a backup kept at the relay",
+  "relay-backups.fetch": "Get a backup's download address",
+  "relay-backups.list": "List the backups kept at the relay",
+  "relay-backups.start": "Start keeping a backup at the relay",
+  "relay-connection.disconnect": "Disconnect this install from its relay",
+  "relay-connection.finish": "Finish connecting this install to a relay",
+  "relay-connection.get": "Read this install's relay connection",
+  "relay-connection.start": "Start connecting this install to a relay",
+  "relay-connection.switch": "Switch a provider between the relay and the server's own settings",
+  "relay-payments.open": "Open this install's own payment account at its relay",
+  "relay-sign-ins.release": "Ask the relay again to end a sign-in",
+  "reports.create": "Build a report",
+  "reports.delete": "Delete a report",
+  "reports.export": "Export a report's figures",
+  "reports.get": "Open a report",
+  "reports.list": "List reports",
+  "reports.run": "Run a report",
+  "reports.schedules.auto-create": "Give a new Sub-account its weekly report schedule",
+  "reports.schedules.create": "Email a report on a schedule",
+  "reports.schedules.delete": "Delete a report schedule",
+  "reports.schedules.list": "List report schedules",
+  "reports.schedules.pause": "Pause Sub-accounts' scheduled reports",
+  "reports.schedules.place": "Place a scheduled report in a Sub-account",
+  "reports.schedules.resume": "Resume a Sub-account's scheduled report",
+  "reports.schedules.rollup.run": "Run an Account rollup schedule",
+  "reports.schedules.rollup.unsubscribe": "Unsubscribe from an Account's scheduled rollup",
+  "reports.schedules.run": "Run a report schedule",
+  "reports.schedules.runs.list": "Read a report schedule's runs",
+  "reports.schedules.settings.get": "Read the Sub-accounts' scheduled report settings",
+  "reports.schedules.settings.update": "Change the Sub-accounts' scheduled report settings",
+  "reports.schedules.unsubscribe": "Unsubscribe from a scheduled report",
+  "reports.schedules.update": "Change a report schedule",
+  "reports.update": "Change a report",
+  "reputation.competitors.list": "Compare ratings with competitors",
+  "reputation.competitors.refresh": "Read competitors' figures again",
+  "reputation.competitors.update": "Choose competitors to compare with",
+  "reputation.layout.get": "Read my Reputation layout",
+  "reputation.layout.set": "Change my Reputation layout",
+  "reputation.overview.get": "Read the Reputation overview's set-up",
+  "reputation.settings.copy": "Copy review settings in",
+  "reputation.settings.export": "Export the review settings",
+  "reputation.settings.get": "Read Reputation's settings",
+  "reputation.settings.update": "Change Reputation's settings",
+  "reselling.apps.set": "Offer or stop a resold marketplace app",
+  "reselling.cancel": "Cancel a resold product",
+  "reselling.price.set": "Set the Account's price for a resold product",
+  "reselling.products.list": "List the products an Account can resell",
+  "reselling.subscribe": "Buy a resold product",
+  "reselling.subscriptions.end": "End a cancelled resold product",
+  "restored-work.drop": "Drop work a restore brought back",
+  "restored-work.list": "List work a restore brought back",
+  "restored-work.resume": "Resume work a restore brought back",
+  "retention.get": "Read retention settings",
+  "retention.run": "Remove data past its retention",
+  "retention.set": "Choose how long data is kept",
+  "revenue.get": "Read the Account's recurring revenue",
+  "review-pages.click": "Pick a review site on the review page",
+  "review-pages.feedback": "Send feedback from the review page",
+  "review-pages.feedback.deliver": "Put a review page's feedback in Conversations",
+  "review-pages.get": "Open the review page",
+  "review-pages.publish": "Publish the review page",
+  "review-pages.unpublish": "Unpublish the review page",
+  "review-pages.update": "Change the review page",
+  "review-qr.create": "Make a review QR code",
+  "review-qr.delete": "Delete a review QR code",
+  "review-qr.list": "List review QR codes",
+  "review-qr.render": "Download a review QR code",
+  "review-qr.update": "Change a review QR code",
+  "review-requests.list": "List review requests",
+  "review-requests.message-status": "Follow a review request's message",
+  "review-requests.open": "Open a tracked review link",
+  "review-requests.repeat": "Send a review request again",
+  "review-requests.send": "Ask a Contact for a review",
+  "review-requests.settings.get": "Read the review request settings",
+  "review-requests.settings.update": "Change the review request settings",
+  "review-sources.connect": "Connect a review site",
+  "review-sources.disconnect": "Disconnect a review site",
+  "review-sources.forget": "Forget what a review site answered for a location",
+  "review-sources.get": "Read a review site",
+  "review-sources.list": "List review sites",
+  "review-sources.sites": "List the review sites you can connect",
+  "review-sources.sync": "Read a review site's reviews again",
+  "review-widgets.create": "Build a review widget",
+  "review-widgets.delete": "Delete a review widget",
+  "review-widgets.embed": "A published review widget's embed",
+  "review-widgets.get": "Read a review widget",
+  "review-widgets.list": "List review widgets",
+  "review-widgets.preview": "Preview a review widget",
+  "review-widgets.show": "Show a review widget",
+  "review-widgets.summary.refresh": "Write a review widget's AI summary",
+  "review-widgets.templates.list": "List review widget templates",
+  "review-widgets.update": "Change or publish a review widget",
+  "reviews.ai.draft-reply": "Draft an answer to a review kept elsewhere with Reviews AI",
+  "reviews.ai.respond": "Answer a new review with Reviews AI",
+  "reviews.create": "Add a review received offline",
+  "reviews.delete": "Delete a review added by hand",
+  "reviews.get": "Read a review",
+  "reviews.import": "Import reviews from a CSV",
+  "reviews.import.template": "Download the reviews CSV template",
+  "reviews.link-contact": "Link a review to a Contact",
+  "reviews.list": "List reviews",
+  "reviews.reply": "Reply to a review",
+  "reviews.reply.delete": "Delete a reply to a review",
+  "reviews.reply.draft": "Save a draft reply",
+  "reviews.reply.suggest": "Have AI suggest a reply",
+  "reviews.reply.update": "Edit a reply to a review",
+  "reviews.report": "Report a review that breaks a site's policy",
+  "reviews.report.update": "Record a report's outcome",
+  "reviews.summary.get": "Read the reviews' AI summary",
+  "reviews.summary.refresh": "Write the reviews' AI summary again",
+  "reviews.update": "Change a review",
+  "roles.create": "Create a custom Role",
+  "roles.delete": "Delete a custom Role",
+  "roles.list": "List Roles",
+  "roles.update": "Change a custom Role",
+  "routines.account.due": "Run an Account's Routine when it is due",
+  "routines.create": "Schedule a Routine",
+  "routines.delete": "Delete a Routine",
+  "routines.due": "Run a Routine when it is due",
+  "routines.get": "Open a Routine",
+  "routines.list": "List Routines",
+  "routines.pause": "Pause a Routine",
+  "routines.resume": "Resume a Routine",
+  "routines.run": "Run a Routine now",
+  "routines.runs.step": "Take a step of a Routine run",
+  "routines.takeover": "Take over a Routine",
+  "routines.triggers.set": "Set what starts a Routine",
+  "routines.update": "Change a Routine",
+  "routines.webhook.receive": "Take a request to a Routine's webhook",
+  "routines.webhook.rotate": "Rotate a Routine's webhook secret",
+  "scripts.blocked-hosts.list": "List blocked script hosts",
+  "scripts.blocked-hosts.set": "Block a script host",
+  "scripts.create": "Add an Account script",
+  "scripts.identity.assert": "Name the User to a script host",
+  "scripts.identity.keys": "Read a Brand's script signing keys",
+  "scripts.list": "List Account scripts",
+  "scripts.publish": "Publish an Account script version",
+  "scripts.rollback": "Roll back an Account script",
+  "scripts.source.get": "Read an Account script's code",
+  "scripts.switches.set": "Choose where Account scripts run",
+  "scripts.tools.call": "Call a tool from an Account script",
+  "search.query": "Search Records",
+  "send-limits.check": "Check a send against the Send limit",
+  "send-limits.get": "Read the Send limit",
+  "send-limits.set": "Set the Send limit",
+  "sender-names.get": "Read the sender name",
+  "sender-names.registrations.decide": "Record how a sender name's registration ended",
+  "sender-names.registrations.request": "Register the sender name in a country",
+  "sender-names.remove": "Remove the sender name",
+  "sender-names.set": "Set the sender name",
+  "sending-businesses.create": "Set up the Sending business",
+  "sending-businesses.list": "Read the Sending businesses",
+  "sending-businesses.share": "Share a Sending business",
+  "sending-businesses.update": "Change a Sending business",
+  "session.boot": "Read what the app shows everywhere here",
+  "session.get": "Read the signed-in session",
+  "settings.business-hours.get": "Read business hours",
+  "settings.business-hours.set": "Set business hours",
+  "settings.gemini-search.set": "Allow or turn off Gemini web search",
+  "settings.general.set": "Change a general setting",
+  "settings.get": "Read a setting",
+  "settings.record-labels.set": "Rename a kind of Record",
+  "settings.search": "Find a setting",
+  "shared-items.copies.drift": "Read how copies differ from their version",
+  "shared-items.copies.get": "Is this object a Shared item copy",
+  "shared-items.copies.list": "Which objects are Shared item copies",
+  "shared-items.create": "Make a Shared item",
+  "shared-items.follow": "Return a copy to following",
+  "shared-items.get": "Read a Shared item",
+  "shared-items.link": "Link a Shared item to Sub-accounts",
+  "shared-items.list": "List Shared items",
+  "shared-items.lock": "Lock or unlock a Shared item",
+  "shared-items.override": "Override this Sub-account's copy",
+  "shared-items.publish": "Publish a Shared item's next version",
+  "shared-items.push": "Push a Shared item version",
+  "shared-items.pushes.get": "Read a push's progress",
+  "shared-items.pushes.pause": "Pause or resume a push",
+  "shared-items.pushes.rollback": "Roll back a push",
+  "shared-items.pushes.step": "Push a version to one Sub-account's copy",
+  "shared-items.sources.get": "Read what a Shared item would be made from",
+  "shared-items.sources.list": "List what a Shared item can be made from",
+  "shared-items.unlink": "Unlink a Shared item from Sub-accounts",
+  "sites.abuse.report": "Report abuse on a Site",
+  "sites.analytics.query": "Read site analytics",
+  "sites.analytics.settings.get": "Read the team's own networks",
+  "sites.analytics.settings.update": "Set the team's own networks",
+  "sites.backend.functions.deploy": "Deploy an app backend's function",
+  "sites.backend.functions.invoke": "Call an app backend's function",
+  "sites.backend.get": "Read a project's app backend",
+  "sites.backend.links.send": "Send an app user's link",
+  "sites.backend.purge": "Purge the backends of projects emptied from the trash",
+  "sites.backend.rows.list": "List an app backend's rows",
+  "sites.backend.rows.write": "Write an app backend's rows",
+  "sites.backend.tables.define": "Define an app backend's tables",
+  "sites.backend.users.confirm": "Confirm an app user's email",
+  "sites.backend.users.delete-self": "Delete your app account",
+  "sites.backend.users.erase": "Erase an app user's data",
+  "sites.backend.users.erase-linked": "Erase the app users of an erased Contact",
+  "sites.backend.users.list": "List an app's users",
+  "sites.backend.users.me": "Read your own app account",
+  "sites.backend.users.remove": "Remove an app's user",
+  "sites.backend.users.reset-password": "Ask for a new app password",
+  "sites.backend.users.set-password": "Choose a new app password",
+  "sites.backend.users.sign-in": "Sign in to an app",
+  "sites.backend.users.sign-out": "Sign out of an app",
+  "sites.backend.users.sign-up": "Sign up to an app",
+  "sites.blocks.list": "List global sections and saved blocks",
+  "sites.blocks.save": "Save part of a page as a block",
+  "sites.blocks.update": "Change or delete a block",
+  "sites.blocks.usage": "Where a block is used",
+  "sites.blog.feed.get": "A blog's RSS feed",
+  "sites.blog.feed.update": "Switch a blog's RSS feed on or off",
+  "sites.blog.posts.create": "Write a blog post",
+  "sites.blog.posts.delete": "Delete a blog post",
+  "sites.blog.posts.generate": "Draft blog posts with AI",
+  "sites.blog.posts.get": "Read a blog post",
+  "sites.blog.posts.import": "Import blog posts",
+  "sites.blog.posts.list": "List a blog's posts",
+  "sites.blog.posts.publish": "Publish a blog post",
+  "sites.blog.posts.update": "Change a blog post",
+  "sites.builds.list": "List a project's builds",
+  "sites.builds.start": "Build a project",
+  "sites.canvas.edit": "Edit selected Site elements",
+  "sites.canvas.read": "Read an editable Site page",
+  "sites.chat-widgets.copy": "Make a chat widget from a definition",
+  "sites.chat-widgets.create": "Create a chat widget",
+  "sites.chat-widgets.delete": "Delete a chat widget",
+  "sites.chat-widgets.export": "Export a chat widget",
+  "sites.chat-widgets.get": "Read a chat widget",
+  "sites.chat-widgets.list": "List chat widgets",
+  "sites.chat-widgets.restore": "Restore a chat widget from the trash",
+  "sites.chat-widgets.update": "Change a chat widget",
+  "sites.code.get": "Read a project's custom code",
+  "sites.code.update": "Change a project's custom code",
+  "sites.comments.list": "Read Site comments",
+  "sites.comments.write": "Comment on a Site",
+  "sites.components.list": "List site components",
+  "sites.connect": "Connect a website",
+  "sites.consent-banner.get": "Read a project's consent banner",
+  "sites.consent-banner.update": "Change a project's consent banner",
+  "sites.consent.check": "Check consent wording",
+  "sites.domains.add": "Connect a custom domain",
+  "sites.domains.check-upload": "Check a Site upload domain",
+  "sites.domains.get": "Read a custom domain",
+  "sites.domains.list": "List custom domains",
+  "sites.domains.recheck": "Check held domains again",
+  "sites.domains.remove": "Remove a custom domain",
+  "sites.domains.suspend": "Suspend a hostname",
+  "sites.domains.verify": "Verify a custom domain",
+  "sites.editor.close": "Leave the visual editor",
+  "sites.editor.components": "Load a project's components for the editor",
+  "sites.editor.forms": "List the forms a page's Form block may place",
+  "sites.editor.generation": "Read how a project's AI draft is going",
+  "sites.editor.media": "List the media library's pictures for a page",
+  "sites.editor.media.upload": "Upload a picture for a page",
+  "sites.editor.open": "Open a page in the visual editor",
+  "sites.editor.transcribe": "Write down what was said, in the editor",
+  "sites.files.read": "Read a project's files",
+  "sites.files.write": "Change a project's files",
+  "sites.fonts.upload": "Upload a font",
+  "sites.form-designs.list": "List starting designs",
+  "sites.form-themes.save": "Save a form theme",
+  "sites.forms.check": "A form's checks",
+  "sites.forms.create": "Build a form",
+  "sites.forms.email": "Email a form's answers",
+  "sites.forms.email-approved": "Send a form's approved email",
+  "sites.forms.embed-code": "A form's embed code",
+  "sites.forms.get": "Read a form",
+  "sites.forms.open": "Open a form as a visitor",
+  "sites.forms.phone-code": "Text a phone code",
+  "sites.forms.submit": "Submit a form",
+  "sites.forms.update": "Change a form",
+  "sites.funnels.stats": "Read a funnel's figures by step",
+  "sites.generations.answer": "Keep what a step of a project drafted with AI got",
+  "sites.generations.discard": "Discard a project being drafted with AI",
+  "sites.generations.finish": "Deliver a project drafted with AI",
+  "sites.generations.get": "Read a project being drafted with AI",
+  "sites.generations.list": "List projects being drafted with AI",
+  "sites.generations.picture": "Make a picture for a project drafted with AI",
+  "sites.generations.retry": "Retry drafting a project with AI",
+  "sites.generations.step": "Go on drafting a project with AI",
+  "sites.git.apply": "Save a repository's newest commit",
+  "sites.git.approval": "The repository provider's approval screen",
+  "sites.git.connect": "Link a Site to a repository",
+  "sites.git.disconnect": "Unlink a Site from its repository",
+  "sites.git.events.receive": "Receive a repository's pushes",
+  "sites.git.export": "Download a Site's code or history",
+  "sites.git.get": "Read a Site's repository link",
+  "sites.git.preview": "Build what a commit brought",
+  "sites.git.push": "Write a saved version to the linked branch",
+  "sites.git.sync": "Bring in a repository's newest commit now",
+  "sites.git.update": "Change how a Site's repository link publishes",
+  "sites.languages.add": "Add a language to a project",
+  "sites.notification.describe": "Open a Site draft from a Notification",
+  "sites.page-views.list": "A Contact's page views",
+  "sites.pages.create": "Add a page or funnel step",
+  "sites.pages.delete": "Delete a page",
+  "sites.pages.get": "Find a page by its id",
+  "sites.pages.update": "Change a page",
+  "sites.previews.create": "Preview a project",
+  "sites.projects.copy": "Copy a template or a shared project",
+  "sites.projects.create": "Create a site, funnel or other project",
+  "sites.projects.delete": "Delete projects",
+  "sites.projects.end-previews": "End a project's preview links",
+  "sites.projects.export": "Read a project's work to copy it",
+  "sites.projects.generate": "Draft a project with AI",
+  "sites.projects.get": "Read a project",
+  "sites.projects.list": "List sites and page projects",
+  "sites.projects.publish": "Publish projects",
+  "sites.projects.rename": "Rename a project",
+  "sites.projects.restore": "Restore a project from the trash",
+  "sites.projects.review": "Review a Site",
+  "sites.projects.share": "Share a project by link",
+  "sites.projects.share.get": "Read a project's share link",
+  "sites.projects.suspend": "Suspend or restore a Site",
+  "sites.projects.unpublish": "Unpublish a project",
+  "sites.projects.upload": "Upload a site",
+  "sites.quizzes.create": "Build a quiz",
+  "sites.redirects.list": "List a project's redirects",
+  "sites.redirects.set": "Set a redirect",
+  "sites.reviews.comment": "Leave feedback on a shared page",
+  "sites.reviews.get": "Read a Site review link",
+  "sites.reviews.open": "View a shared page",
+  "sites.reviews.share": "Share a page for review",
+  "sites.schema.delete": "Remove a page's structured data",
+  "sites.schema.generate": "Draft a page's structured data with AI",
+  "sites.schema.set": "Set a page's structured data",
+  "sites.seo.audit": "Check a site's pages for search engines",
+  "sites.seo.files.get": "Read a site's search settings",
+  "sites.seo.files.update": "Change a site's search settings",
+  "sites.seo.indexnow.send": "Tell search engines a site's pages changed",
+  "sites.split-tests.end": "End a split test",
+  "sites.split-tests.list": "List a project's split tests",
+  "sites.split-tests.start": "Start a split test",
+  "sites.store.catalogue": "A store's products as the catalogue has them now",
+  "sites.store.get": "Read what a store sells",
+  "sites.store.review-photo": "A store product review's picture",
+  "sites.store.reviews": "A store product's published reviews",
+  "sites.store.update": "Choose what a store sells",
+  "sites.studio.ask": "Ask the AI studio to change a Site",
+  "sites.studio.run": "Work an AI studio ask in the background",
+  "sites.studio.runs.discard": "Stop an AI studio ask going on",
+  "sites.studio.runs.get": "Read an AI studio ask going on",
+  "sites.styles.update": "Change a project's global styles",
+  "sites.submissions.delete": "Delete a submission",
+  "sites.submissions.export": "Export a form's submissions",
+  "sites.submissions.get": "Read a submission",
+  "sites.submissions.list": "List a form's submissions",
+  "sites.submissions.payment.found": "Apply a form's payment the platform found",
+  "sites.submissions.payment.report": "Apply a form's payment",
+  "sites.surveys.create": "Build a survey",
+  "sites.templates.list": "List templates",
+  "sites.tracking.capture": "Capture an outside site's form",
+  "sites.tracking.events.get": "Read a website event",
+  "sites.tracking.events.list": "List website events",
+  "sites.tracking.events.record": "Record a website event",
+  "sites.tracking.forms.list": "List captured outside forms",
+  "sites.tracking.forms.map": "Map captured outside forms",
+  "sites.tracking.get": "Read the tracking script for outside websites",
+  "sites.tracking.identify": "Name the visitor of an outside website",
+  "sites.tracking.install": "Get the tracking script for outside websites",
+  "sites.tracking.rotate": "Rotate the tracking script's key",
+  "sites.tracking.secret.get": "Read the identify secret",
+  "sites.tracking.secret.rotate": "Rotate the identify secret",
+  "sites.tracking.settings.get": "Read the tracking script's settings",
+  "sites.tracking.update": "Change the tracking script's websites and consent",
+  "sites.trash.empty": "Empty the sites trash",
+  "sites.trash.empty.preview": "What emptying the sites trash would purge",
+  "sites.versions.list": "List a project's versions",
+  "sites.versions.restore": "Restore a version",
+  "sites.visitor.banner": "What the consent banner does on a page",
+  "sites.visitor.consent": "Keep a visitor's consent choice",
+  "sites.visits.record": "Record a view",
+  "sites.webinars.create": "Create a webinar",
+  "sites.webinars.email": "Email a webinar's registrant",
+  "sites.webinars.get": "Read a webinar",
+  "sites.webinars.live.end": "End a webinar's live room",
+  "sites.webinars.live.start": "Go live in a webinar",
+  "sites.webinars.recordings.keep": "Keep a webinar room's recording",
+  "sites.webinars.register": "Register for a webinar",
+  "sites.webinars.registrants.list": "List a webinar's registrants",
+  "sites.webinars.sessions.update": "Change a webinar's sessions",
+  "sites.webinars.watch": "Open a webinar watch link",
+  "sites.work.ask": "Ask about a Site change",
+  "sites.work.check": "Check a private Site draft",
+  "sites.work.component": "Write a Site component",
+  "sites.work.control": "Review a private Site edit",
+  "sites.work.describe": "Open a private Site edit from a Notification",
+  "sites.work.destination": "Open private Site changes",
+  "sites.work.edit": "Edit a private Site draft",
+  "sites.work.events": "Follow private Site changes",
+  "sites.work.inspect": "Inspect a private Site draft",
+  "sites.work.open": "Start a private Site edit",
+  "sites.work.step": "Continue a private Site edit",
+  "sla-policies.get": "Read SLA targets",
+  "sla-policies.set": "Set SLA targets",
+  "sla.report": "SLA report",
+  "slack.connections.approval": "Slack's approval screen",
+  "slack.connections.create": "Connect Slack",
+  "slack.connections.delete": "Disconnect Slack",
+  "slack.connections.list": "List Slack connections",
+  "slack.events.receive": "Receive Slack's events",
+  "slack.messages.check": "Check a saved Slack post",
+  "slack.messages.post": "Post to Slack",
+  "snapshots.apply": "Apply a Snapshot",
+  "snapshots.apply.preview": "Preview applying a Snapshot",
+  "snapshots.copy": "Copy a starter into the Account",
+  "snapshots.create": "Make a Snapshot",
+  "snapshots.delete": "Delete a Snapshot",
+  "snapshots.get": "Read a Snapshot",
+  "snapshots.history.get": "Read where a Snapshot was applied",
+  "snapshots.import": "Import a shared Snapshot",
+  "snapshots.items.list": "List what a Snapshot can take from a Sub-account",
+  "snapshots.jobs.pause": "Pause or resume a Snapshot job",
+  "snapshots.jobs.step": "Place a Snapshot job in one Sub-account",
+  "snapshots.list": "List the Account's Snapshots",
+  "snapshots.purchase": "Buy a Snapshot",
+  "snapshots.purchases.complete": "Import a bought Snapshot",
+  "snapshots.purchases.stuck": "Report a bought Snapshot that was not imported",
+  "snapshots.share-links.create": "Share or sell a Snapshot by link",
+  "snapshots.share-links.list": "List a Snapshot's share links",
+  "snapshots.share-links.revoke": "Revoke a share link",
+  "snapshots.shared.get": "Read what a share link offers",
+  "snapshots.starters.list": "List starter Snapshots",
+  "snapshots.update": "Make a new Snapshot version",
+  "snapshots.update-applied": "Bring Sub-accounts up to a version",
+  "snapshots.update-applied.preview": "Preview bringing Sub-accounts up to a version",
+  "social-accounts.connect": "Connect social accounts",
+  "social-accounts.disconnect": "Disconnect a social account",
+  "social-accounts.forget": "Forget what a network answered for a social account",
+  "social-accounts.get": "Read a social account",
+  "social-accounts.groups.update": "Group social accounts",
+  "social-accounts.invites.connect": "Connect social accounts through an invite",
+  "social-accounts.invites.create": "Invite a client to connect its social accounts",
+  "social-accounts.invites.list": "List invites to connect social accounts",
+  "social-accounts.invites.open": "Open an invite to connect social accounts",
+  "social-accounts.invites.revoke": "Revoke an invite to connect social accounts",
+  "social-accounts.list": "List social accounts",
+  "social-accounts.networks": "List the social networks you can connect",
+  "social-accounts.signed-in-elsewhere": "Refresh the social accounts a Meta sign-in covers",
+  "social-accounts.sync": "Read a social account's posts again",
+  "social-comments.hide": "Hide a comment on a post",
+  "social-comments.post.get": "Read the post a comment is on",
+  "social-comments.unhide": "Show a hidden comment again",
+  "social.feeds.check": "Read a linked RSS feed again",
+  "social.feeds.create": "Link an RSS feed to social accounts",
+  "social.feeds.delete": "Remove a linked RSS feed",
+  "social.feeds.get": "Read a linked RSS feed",
+  "social.feeds.list": "List linked RSS feeds",
+  "social.feeds.update": "Change a linked RSS feed",
+  "social.insights.best-time": "Suggest the best time to post",
+  "social.insights.competitors.list": "Compare with public accounts",
+  "social.insights.competitors.update": "Choose public accounts to compare with",
+  "social.insights.get": "See a social account's figures",
+  "social.posts.create": "Draft a social post",
+  "social.posts.delete": "Delete a social post",
+  "social.posts.get": "Read a social post",
+  "social.posts.import": "Schedule many social posts from a CSV file",
+  "social.posts.import.template": "Download the social posts CSV template",
+  "social.posts.list": "List social posts",
+  "social.posts.preview": "Preview custom values in a post",
+  "social.posts.publish": "Publish a social post now",
+  "social.posts.schedule": "Schedule a social post",
+  "social.posts.sync": "Read a social account's posts now",
+  "social.posts.update": "Change a social post",
+  "social.posts.validate": "Check a post against its networks' rules",
+  "social.queues.create": "Make a category queue of social posts",
+  "social.queues.delete": "Delete a category queue",
+  "social.queues.get": "Read a category queue",
+  "social.queues.list": "List category queues",
+  "social.queues.run": "Publish a queue's next post at its slot",
+  "social.queues.update": "Change a category queue",
+  "tags.create": "Add a tag to the library",
+  "tags.delete": "Delete a tag",
+  "tags.list": "List tags",
+  "tags.update": "Change a tag",
+  "tasks.complete": "Complete a Task",
+  "tasks.create": "Add a Task",
+  "tasks.delete": "Delete a Task",
+  "tasks.dependencies.add": "Make a Task wait on another",
+  "tasks.dependencies.remove": "Remove a wait between Tasks",
+  "tasks.get": "Read a Task",
+  "tasks.list": "List Tasks",
+  "tasks.recurrences.create": "Repeat a Task",
+  "tasks.recurrences.delete": "Stop a Task repeating",
+  "tasks.recurrences.fire": "Make a repeating Task's occurrence",
+  "tasks.recurrences.update": "Change a repeating Task",
+  "tasks.reminders.fire": "Send a Task's reminder",
+  "tasks.reminders.set": "Set a Task's reminders",
+  "tasks.reopen": "Reopen a Task",
+  "tasks.restore": "Restore a Task",
+  "tasks.statuses.get": "Read Task statuses",
+  "tasks.statuses.update": "Set Task statuses",
+  "tasks.update": "Edit a Task",
+  "templates.list": "List templates of a type",
+  "testimonials.accept": "Accept the statement before recording",
+  "testimonials.collectors.clone": "Clone a Video collector",
+  "testimonials.collectors.create": "Create a Video collector",
+  "testimonials.collectors.delete": "Delete a Video collector",
+  "testimonials.collectors.get": "Read a Video collector",
+  "testimonials.collectors.list": "List Video collectors",
+  "testimonials.collectors.open": "Open a Video collector",
+  "testimonials.collectors.submit": "Send a video through a Video collector",
+  "testimonials.collectors.update": "Change a Video collector",
+  "testimonials.collectors.withdraw": "Withdraw the permission given on a Video collector",
+  "testimonials.erase-linked": "Erase an erased Contact's video testimonials",
+  "testimonials.get": "Read a video testimonial",
+  "testimonials.list": "List video testimonials",
+  "testimonials.open": "Open a video testimonial link",
+  "testimonials.request": "Ask a Contact for a video testimonial",
+  "testimonials.update": "Approve, reject or edit a video testimonial",
+  "testimonials.upload": "Send a recorded video testimonial",
+  "testimonials.withdraw": "Withdraw the permission to publish a video testimonial",
+  "texting-countries.list": "Where you can text",
+  "tickets.create": "Open a Ticket",
+  "tickets.get": "Read a Ticket",
+  "tickets.list": "Ticket queue",
+  "tickets.sla.warn": "Warn that a Ticket is about to miss its SLA",
+  "tickets.update": "Change a Ticket",
+  "toll-free.verify": "Verify a toll-free number for texting",
+  "tools.call": "Call a tool by name",
+  "tools.describe": "Describe a tool",
+  "tools.search": "Find tools",
+  "tracking.email.get": "Read the tracking of an email",
+  "tracking.set": "Choose tracking and recording",
+  "users.addresses.held": "Tell whether an address is a User's",
+  "users.get": "Read a staff User",
+  "users.invitations.cancel": "Cancel an invitation",
+  "users.invitations.list": "List waiting invitations",
+  "users.invite": "Invite a staff User",
+  "users.list": "List staff Users",
+  "users.owner.invite": "Invite a new Account's Owner",
+  "users.phone-settings.update": "Change a User's phone settings",
+  "users.preferences.get": "Read your language, time zone and formats",
+  "users.preferences.set": "Set your language, time zone and formats",
+  "users.reach.set": "Change which Sub-accounts a User reaches",
+  "users.remove": "Remove a staff User",
+  "users.restore": "Restore a removed User",
+  "users.role.set": "Change a User's Role",
+  "users.update": "Change a User's profile",
+  "verified-numbers.create": "Verify a number for caller ID",
+  "verified-numbers.list": "List verified caller IDs",
+  "verified-numbers.verify": "Enter the verification code",
+  "voicemail-drops.recordings.create": "Save a voicemail drop recording",
+  "voicemail-drops.recordings.list": "List voicemail drop recordings",
+  "voicemail-drops.send": "Leave a recording in a Contact's voicemail",
+  "voicemail.greeting.set": "Set a voicemail greeting",
+  "wallet.alerts.update": "Set the low-balance level",
+  "wallet.arrears.get": "Ask whether a Sub-account's Wallets are in arrears",
+  "wallet.auto-recharge.update": "Set automatic top-up",
+  "wallet.billing-card.get": "Read a Sub-account's billing card",
+  "wallet.billing-card.set": "Set a Sub-account's billing card",
+  "wallet.caps.get": "Read spending caps",
+  "wallet.caps.update": "Set spending caps",
+  "wallet.client-topups.check": "Check on a waiting Sub-account Wallet top-up",
+  "wallet.client-topups.create": "Top up a Sub-account Wallet",
+  "wallet.get": "Read the Wallet",
+  "wallet.promotional.grant": "Give promotional credit",
+  "wallet.promotional.write-off": "Write off promotional credit",
+  "wallet.provider-events.apply": "Apply a payment provider event to the Wallet",
+  "wallet.rates.list": "List usage rates",
+  "wallet.rebilling.apply": "Apply a Sub-account's rebilling to the Wallet",
+  "wallet.rebilling.usage": "Sum usage for the rebilling margin",
+  "wallet.receipts.list": "List Wallet receipts",
+  "wallet.reconciliation.list": "List the reconciliation with providers",
+  "wallet.refunds.legal": "Make a legally required refund",
+  "wallet.refunds.request": "Ask for a Wallet refund",
+  "wallet.reservations.get": "Read a reservation",
+  "wallet.reservations.list": "List open reservations",
+  "wallet.reversals.create": "Reverse charges we caused",
+  "wallet.reversals.get": "Get a service reversal",
+  "wallet.settled.get": "Ask whether a Sub-account's Wallet is settled",
+  "wallet.slices.close": "Close purged Sub-accounts' Budget slices",
+  "wallet.topups.check": "Check on a waiting top-up",
+  "wallet.topups.create": "Top up the Wallet",
+  "wallet.topups.people": "Name who can top up the Wallet",
+  "wallet.transfers.create": "Move Wallet money to another Account",
+  "wallet.usage.export": "Export usage and charges",
+  "wallet.usage.list": "List usage and charges",
+  "wallet.usage.summary": "Sum usage and charges",
+  "web.manifest.get": "Read the installable web app's manifest",
+  "webhooks.deliveries.list": "List webhook deliveries",
+  "webhooks.dispatch.prepare": "Build a webhook delivery as it leaves",
+  "webhooks.dispatch.settle": "Record a webhook delivery attempt",
+  "webhooks.subscriptions.create": "Subscribe to webhook events",
+  "webhooks.subscriptions.delete": "Delete a webhook subscription",
+  "webhooks.subscriptions.list": "List webhook subscriptions",
+  "whatsapp-templates.create": "Add a WhatsApp template",
+  "whatsapp-templates.delete": "Delete a WhatsApp template",
+  "whatsapp-templates.list": "List WhatsApp templates",
+  "whatsapp-templates.review.report": "Report a template's review",
+  "whatsapp-templates.submit": "Send a template for the provider's review",
+  "whatsapp-templates.update": "Change a WhatsApp template",
+  "workflows.ab-tests.end": "End an A/B test",
+  "workflows.app-steps.list": "List Apps' workflow triggers and actions",
+  "workflows.approvals.decide": "Approve or reject an approval step",
+  "workflows.approvals.request": "File an approval step's request",
+  "workflows.bulk": "Act on many workflows",
+  "workflows.code.run": "Run a code step",
+  "workflows.copy": "Copy a workflow",
+  "workflows.create": "Create a workflow",
+  "workflows.credentials.create": "Store a credential for webhook steps",
+  "workflows.credentials.list": "List credentials for webhook steps",
+  "workflows.delete": "Delete a workflow",
+  "workflows.drafts.discard": "Discard a draft",
+  "workflows.enrol": "Enrol Records in a workflow",
+  "workflows.enrol.check": "Check a workflow before a bulk enrolment",
+  "workflows.enrollments.erase.follow": "End an erased Contact's runs",
+  "workflows.enrollments.get": "Read an Enrollment",
+  "workflows.enrollments.list": "List Enrollments",
+  "workflows.enrollments.move": "Move an Enrollment to a step",
+  "workflows.enrollments.purge.follow": "End the runs of Records purged from the trash",
+  "workflows.enrollments.remove": "Remove Records from a workflow",
+  "workflows.enrollments.retry": "Retry Enrollments",
+  "workflows.enrollments.trash.follow": "Follow a Record's Enrollments into or out of the trash",
+  "workflows.error-notifications.get": "Read the Sub-account's workflow error notifications",
+  "workflows.error-notifications.set": "Change the Sub-account's workflow error notifications",
+  "workflows.export": "Export a workflow",
+  "workflows.failure-notifications.set": "Choose a Notification when a workflow's step fails",
+  "workflows.folders.create": "Add a workflow folder",
+  "workflows.folders.delete": "Delete a workflow folder",
+  "workflows.folders.update": "Rename or move a workflow folder",
+  "workflows.get": "Read a workflow",
+  "workflows.history.purge": "Remove workflow history past its retention",
+  "workflows.import": "Import a workflow",
+  "workflows.inbound-webhooks.enrol": "Start a workflow from its inbound webhook",
+  "workflows.inbound-webhooks.receive": "Take a request to an inbound webhook",
+  "workflows.inbound-webhooks.rotate": "Rotate an inbound webhook's address",
+  "workflows.list": "List workflows",
+  "workflows.logs.export": "Export a workflow's step log",
+  "workflows.logs.list": "List a workflow's step log",
+  "workflows.map.get": "Read how workflows connect",
+  "workflows.messages.stats": "Read what workflows' messages came to",
+  "workflows.metrics.backfill": "Count existing workflows in Reporting",
+  "workflows.move": "Move workflows to a folder",
+  "workflows.notes.update": "Change a workflow's notes",
+  "workflows.pause": "Pause a workflow",
+  "workflows.problems.list": "List workflow problems",
+  "workflows.publish": "Publish a workflow",
+  "workflows.recipes.list": "List ready-made workflows",
+  "workflows.restore": "Restore a workflow",
+  "workflows.resume": "Resume a workflow",
+  "workflows.rollback": "Roll back to a version",
+  "workflows.scheduled-pauses.list": "List scheduled pauses",
+  "workflows.scheduled-pauses.run": "Start or end a scheduled pause",
+  "workflows.scheduled-pauses.update": "Set the scheduled pauses",
+  "workflows.send-windows.get": "Read send windows",
+  "workflows.send-windows.update": "Set a send window",
+  "workflows.setup": "Read setup progress",
+  "workflows.stats.get": "Read a workflow's stats",
+  "workflows.steps.approve": "Ask a person before a workflow step's action",
+  "workflows.steps.copy": "Copy steps into a workflow",
+  "workflows.steps.copy-contact": "Run an Account workflow Copy Contact step",
+  "workflows.steps.list": "List step kinds",
+  "workflows.steps.run": "Run a workflow step",
+  "workflows.test.get": "Read a test run",
+  "workflows.test.start": "Test a workflow",
+  "workflows.test.step": "Test one step",
+  "workflows.test.steps.run": "Run a step of a workflow test",
+  "workflows.timed.fire": "Start a workflow on its schedule or a date",
+  "workflows.timed.zone-changed": "Plan schedules again in the Sub-account's new time zone",
+  "workflows.tools.list": "List the tools a step may call",
+  "workflows.triggers.fire": "Start workflows from an event",
+  "workflows.triggers.list": "List trigger kinds",
+  "workflows.unpublish": "Unpublish a workflow",
+  "workflows.update": "Change a workflow's draft",
+  "workflows.usage.find": "Find where something is used",
+  "workflows.validate": "Check a draft",
+  "workflows.versions.compare": "Compare two versions",
+  "workflows.versions.get": "Read a Workflow version",
+  "workflows.versions.list": "List Workflow versions",
+  "workflows.versions.restore": "Restore a version into the draft",
+  "workflows.wallet-waits.retry": "Retry the steps that wait for the Wallet",
+};

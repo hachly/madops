@@ -54,6 +54,7 @@ export interface CanvasActions {
   unsaved: ReadonlyMap<string, Held>;
   triggerKinds: readonly TriggerKind[];
   readOnly: boolean;
+  editAccess: 'pending' | 'granted' | 'denied' | 'unknown';
   stats: CanvasStats;
   notes: CanvasNotes;
   selection: ReadonlySet<string>;
@@ -110,7 +111,7 @@ function TriggerNode({ data }: NodeProps<Node<{ trigger: Trigger }>>) {
   const held = selected === trigger.id ? undefined : unsaved.get(trigger.id);
   const problem = held ? problemsSaid(held.problems) : problems.get(trigger.id);
   const title = triggerTitle(trigger, triggerKinds, t);
-  const when = trigger.kind === 'schedule' ? scheduleWords(trigger.options, t, clockWords(prefs.locale, prefs.hourCycle, format.list)) : '';
+  const when = trigger.kind === 'schedule' ? scheduleWords(trigger.options, t, clockWords(prefs.dateLocale, prefs.hourCycle, format.list)) : '';
   return (
     <div className="relative size-full">
       <div className={cn('flex size-full flex-col rounded-md border bg-surface', selected === trigger.id ? 'border-accent' : 'border-border-strong')}>
@@ -467,7 +468,16 @@ export function WorkflowCanvas({ definition, actions }: { definition: Definition
   const { t, prefs } = useApp();
   const sticky = actions.notes.sticky;
   const stepNames = useMemo(() => definition.steps.map((s) => ({ id: s.id, name: s.name || t(kindWords(s)) })), [definition.steps, t]);
-  const { selection, select, commands } = actions;
+  const { selection, select, commands, editAccess, readOnly } = actions;
+  const pendingDelete = useRef<{ from: HTMLElement; selection: ReadonlySet<string>; definition: Definition; ids: string[]; at: number } | null>(null);
+  const cancelDelete = () => { pendingDelete.current = null; };
+  useEffect(() => {
+    const key = pendingDelete.current;
+    if (!key || editAccess === 'pending') return;
+    cancelDelete();
+    if (editAccess !== 'granted' || readOnly || Date.now() - key.at > 2000) return;
+    if (key.from === document.activeElement && document.hasFocus() && key.definition === definition && key.selection === selection) commands.remove(key.ids);
+  }, [commands, definition, selection, readOnly, editAccess]);
   const { nodes, edges } = useMemo(() => {
     const laid = layoutDefinition(definition);
     return {
@@ -538,6 +548,7 @@ export function WorkflowCanvas({ definition, actions }: { definition: Definition
     openMenu(from, e.clientX === 0 && e.clientY === 0 ? null : { x: e.clientX, y: e.clientY });
   };
   const onKeyDown = (e: KeyboardEvent<HTMLElement>) => {
+    cancelDelete();
     if (!ours(e.target)) return;
     const from = e.target as HTMLElement;
     if (from.closest('input, textarea, select, [contenteditable="true"], [role="menu"], [role="dialog"], .react-flow__panel')) return;
@@ -560,6 +571,10 @@ export function WorkflowCanvas({ definition, actions }: { definition: Definition
     const run = act[which];
     if (!run) return;
     e.preventDefault();
+    if (which === 'delete' && editAccess === 'pending') {
+      pendingDelete.current = { from, selection, definition, ids: acting, at: Date.now() };
+      return;
+    }
     run();
   };
 
@@ -574,7 +589,9 @@ export function WorkflowCanvas({ definition, actions }: { definition: Definition
         className="@container/canvas relative h-full min-h-0 flex-1 bg-surface-subtle outline-none focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent"
         onContextMenu={onContextMenu}
         onKeyDown={onKeyDown}
+        onBlurCapture={cancelDelete}
         onPointerDownCapture={(e) => {
+          cancelDelete();
           if (!ours(e.target)) return;
           const from = e.target as HTMLElement;
           if (from.closest('input, textarea, select, a, .react-flow__panel')) return;

@@ -8,12 +8,16 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const CONTRACT_SINCE = '599419a019b01c98d96363634141d0233d6ce450';
-export const DEPLOYED_HEALTHS = process.env['MADOS_DEPLOYED_HEALTH'] ? [process.env['MADOS_DEPLOYED_HEALTH']] : stagingHealths();
+export const DEPLOYED_HEALTHS = process.env['MADOS_DEPLOYED_HEALTH'] ? [process.env['MADOS_DEPLOYED_HEALTH']] : healthsOf('staging');
 export const DEPLOYED_HEALTH = DEPLOYED_HEALTHS.join(' or ') || 'nowhere (no infra/deploy/staging.env; set MADOS_DEPLOYED_HEALTH)';
+const PRODUCTION_HEALTHS = process.env['MADOS_PRODUCTION_HEALTH'] ? [process.env['MADOS_PRODUCTION_HEALTH']] : healthsOf('production');
 
-/** @returns {string[]} */
-function stagingHealths() {
-  const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../../infra/deploy/staging.env');
+/**
+ * @param {'staging' | 'production'} environment
+ * @returns {string[]}
+ */
+function healthsOf(environment) {
+  const file = path.resolve(path.dirname(fileURLToPath(import.meta.url)), `../../infra/deploy/${environment}.env`);
   if (!existsSync(file)) return [];
   /** @type {Record<string, string>} */
   const env = {};
@@ -191,12 +195,12 @@ export async function contractProblems(root, options) {
   return problems;
 }
 
-export async function deployedCommit() {
+export async function deployedCommit(healths = DEPLOYED_HEALTHS, timeoutMs = 10_000) {
   /** @type {string[]} */
   const failed = [];
-  for (const url of DEPLOYED_HEALTHS) {
+  for (const url of healths) {
     try {
-      const answer = await fetch(url, { signal: AbortSignal.timeout(10_000) });
+      const answer = await fetch(url, { signal: AbortSignal.timeout(timeoutMs) });
       if (!answer.ok) throw new Error(`HTTP ${answer.status}`);
       const body = /** @type {{ version?: unknown }} */ (await answer.json());
       if (typeof body.version !== 'string' || !/^[0-9a-f]{7,40}$/.test(body.version)) throw new Error('its answer names no commit (version)');
@@ -205,5 +209,7 @@ export async function deployedCommit() {
       failed.push(`${url}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  throw new Error(failed.join('; '));
+  throw new Error(failed.join('; ') || 'no health address is configured');
 }
+
+export const productionCommit = () => deployedCommit(PRODUCTION_HEALTHS, 5_000);

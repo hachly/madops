@@ -65,7 +65,6 @@ export function DealRisk({ readOnly }: { readOnly: boolean }) {
   return (
     <SettingsCard
       title={t('settings.dealRisk.title')}
-      description={t('settings.dealRisk.description')}
       className="max-w-200"
       data-testid="deal-risk"
       aside={

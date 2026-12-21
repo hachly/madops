@@ -75,7 +75,6 @@ export function ElementsPanel({ specs, label, starterProps, onAdd, onDrag, saved
         </h3>
         <div className="grid grid-cols-3 gap-2">{blocks.map((spec) => tile(spec.type, ICONS[spec.type] ?? Square, label(spec.type), () => [newBlock(spec, starterProps)], spec.type))}</div>
       </section>
-      <p className="text-caption text-text-muted">{t('money.email.canvas.tilesHint')}</p>
     </div>
   );
   if (!saved) return <div data-testid="elements-panel">{elements}</div>;

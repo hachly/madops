@@ -97,13 +97,5 @@ export function zitadelSignIn(options: ZitadelOptions & { pool: Pool; outside?: 
   });
   return { client, keys: zitadelKeys(options.url), hosts, passwords, members, apps, mcp, passThrough };
 }
-
-export { INSTANCE_HOST_HEADER, PUBLIC_HOST_HEADER, STARTING_WAIT_MS, ZitadelError, instanceHost, startingRetry, zitadelClient, zitadelRead, type ZitadelClient, type ZitadelOptions } from './client.ts';
-export { CALLBACK_PATH, CLI_REDIRECT, LOCKOUT_AFTER, PORTAL_PROJECT, STAFF_PROJECT, zitadelInstances, type HostClients, type Instances, type SignInHosts } from './instances.ts';
-export { zitadelKeys } from './keys.ts';
-export { HANDLE_PREFIX, refreshChains, type RefreshChain, type RefreshChains } from './chains.ts';
-export { SIGN_IN_PATHS, signInPassThrough, type AppAudit, type ReuseLine, type SignInPassThrough } from './passthrough.ts';
-export { zitadelAppClients, type AppClientLink, type AppClientSecrets, type ZitadelAppClients } from './apps.ts';
-export { MCP_CALLBACK_PATH, MCP_PATHS, MCP_REGISTER_PATH, mcpClients, mcpServerMetadata, redirectMatches, type McpClient, type McpClients } from './mcp-clients.ts';
-export { mcpFrontDoor, type FrontBinding, type McpFrontDoor } from './front-door.ts';
-export { LOCKOUT_MS, personId, zitadelMemberPasswords, zitadelPasswords, type HostPlace, type OutsideRead, type PortalPlace, type SocialClients, type ZitadelMemberPasswords, type ZitadelPasswordOptions, type ZitadelSignIn } from './passwords.ts';
+export { signInPassThrough, type AppAudit, type SignInPassThrough } from './passthrough.ts';
+export { type OutsideRead } from './passwords.ts';

@@ -68,10 +68,6 @@ it('shows the verified purchaser the next discounted invoice for all three seats
     await page.locator('#invite-password').fill(password);
     await page.locator('#invite-again').fill(password);
     await page.locator('form button[type=submit]').click();
-    await page.getByTestId('invitation-sign-in').click();
-    await page.locator('input[type=email]').fill(email);
-    await page.locator('input[type=password]').fill(password);
-    await page.getByTestId('sign-in-submit').click();
     await page.waitForURL(url => url.pathname.startsWith('/s/' + purchasedBusiness + '/'));
     await page.goto(invitation.origin + '/s/' + purchasedBusiness + '/settings/billing');
     await checkBill(page, '$55.00', 'month', 3, '$20.00');

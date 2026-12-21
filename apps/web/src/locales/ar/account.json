@@ -1,25 +1,18 @@
 {
-  "shell.breadcrumb": "مسار التنقل",
   "shell.subAccount.preview": "معاينة",
   "shell.search.button": "بحث",
   "shell.search.title": "بحث",
-  "shell.search.placeholder": "ابحث في الوحدات والإعدادات",
   "shell.search.empty": "لا توجد نتائج مطابقة",
   "shell.needsAttention.label": "يحتاج إلى انتباه",
   "shell.needsAttention.emptyTitle": "لا شيء يحتاج إليك",
-  "shell.needsAttention.emptyDescription": "عندما يحتاج شيء إلى شخص، سيظهر هنا مع طريقة لإصلاحه.",
   "shell.notifications.label": "الإشعارات",
   "shell.notifications.emptyTitle": "لا جديد لديك",
-  "shell.notifications.emptyDescription": "تصلك هنا الأخبار التي تخصك، مثل الرسائل الجديدة والإشارات.",
   "shell.assistant.label": "المساعد",
   "shell.assistant.title": "المساعد",
   "shell.assistant.context": "تعرض الآن: {screen}",
-  "shell.assistant.emptyTitle": "اسأل عن هذه الشاشة",
-  "shell.assistant.emptyDescription": "سيجيب المساعد هنا، وستنتظر التغييرات التي يقترحها موافقتك.",
   "shell.assistant.placeholder": "اسأل عن أي شيء",
   "shell.assistant.send": "إرسال",
   "settings.preferences.title": "تفضيلاتك",
-  "settings.preferences.description": "تنطبق عليك وحدك.",
   "settings.language": "اللغة",
   "settings.theme": "المظهر",
   "settings.theme.light": "فاتح",
@@ -31,6 +24,5 @@
   "settings.hourCycle": "تنسيق الوقت",
   "settings.hourCycle.h12": "12 ساعة",
   "settings.hourCycle.h23": "24 ساعة",
-  "settings.timeZone": "المنطقة الزمنية",
-  "settings.example": "مثال: {example}"
+  "settings.timeZone": "المنطقة الزمنية"
 }

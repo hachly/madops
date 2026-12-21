@@ -2,12 +2,12 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { readPriceBook } from '../src/modules/wallet.ts';
 import { existsSync } from 'node:fs';
 import { createHmac, randomBytes, randomInt } from 'node:crypto';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { dialablePhone } from '@mados/shared/phone';
-import type { PriceLine } from '@mados/wallet';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { ACME_MAIN, accountScope, callAgent, draftAgent, said, voiceAgent, type Agent } from './attack-ai.ts';
 import { ADMIN, OWNER, bootInjection, ok, pause, person, rest, tag, until, type Driver, type Harness, type Person } from './attack-prompt-injection.ts';
@@ -835,9 +835,8 @@ describe('who may be called', () => {
 });
 
 describe('the Wallet', () => {
-  it.skipIf(!existsSync(join(ROOT, 'infra/pricing/price-list.json')))("our cloud's price list sells ai.voice per started minute, above its cost", async () => {
-    const list = (await import(join(ROOT, 'apps/api/src/price-book.ts'))) as { CLOUD_PRICE_LIST: string; readPriceList(file: string): { book: { items: Record<string, PriceLine> } } };
-    const line = list.readPriceList(list.CLOUD_PRICE_LIST).book.items['ai.voice'];
+  it.skipIf(!existsSync(join(ROOT, 'infra/pricing/price-list.json')))("our cloud's price list sells ai.voice per started minute, above its cost", () => {
+    const line = readPriceBook(join(ROOT, 'infra/pricing/price-list.json'))['ai.voice'];
     expect({ sold: (line?.cost ?? 0n) > 0n, above: (line?.price ?? 0n) > (line?.cost ?? 0n), per: line?.per ?? 1 }).toEqual({ sold: true, above: true, per: 1 });
   });
 

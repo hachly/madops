@@ -4,9 +4,6 @@
   "private": true,
   "type": "module",
   "license": "AGPL-3.0-only",
-  "exports": {
-    ".": "./src/index.ts"
-  },
   "mados": {
     "migrations": {
       "table": "__reporting_migrations",
@@ -20,28 +17,5 @@
         "@mados/marketing"
       ]
     }
-  },
-  "scripts": {
-    "typecheck": "tsc -p . --pretty false",
-    "lint": "eslint --max-warnings 0 --format ../../../tools/agent/eslint-formatter.cjs .",
-    "test": "vitest run"
-  },
-  "dependencies": {
-    "@mados/copying": "workspace:*",
-    "@mados/db": "workspace:*",
-    "@mados/engine": "workspace:*",
-    "@mados/outbox": "workspace:*",
-    "@mados/record-core": "workspace:*",
-    "@mados/shared": "workspace:*",
-    "@mados/tools": "workspace:*",
-    "pg": "catalog:",
-    "zod": "catalog:"
-  },
-  "devDependencies": {
-    "@types/node": "catalog:",
-    "@types/pg": "catalog:",
-    "eslint": "catalog:",
-    "typescript": "catalog:",
-    "vitest": "catalog:"
   }
 }

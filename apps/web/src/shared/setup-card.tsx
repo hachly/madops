@@ -23,12 +23,11 @@ export interface SetupCardProps {
   subAccountId: string;
   missing: boolean | undefined;
   title: string;
-  description: string;
   action: string;
   section: string;
 }
 
-export function SetupCard({ id, subAccountId, missing, title, description, action, section }: SetupCardProps) {
+export function SetupCard({ id, subAccountId, missing, title, action, section }: SetupCardProps) {
   const { t } = useApp();
   const key = hiddenKey(subAccountId, id);
   const [hidden, setHidden] = useState(() => wasHidden(key));
@@ -43,10 +42,7 @@ export function SetupCard({ id, subAccountId, missing, title, description, actio
   return (
     <div className="flex flex-wrap items-center gap-3 rounded-md border border-border bg-surface p-3" data-testid={`setup-card-${id}`}>
       <Icon icon={Plug} size="sm" className="shrink-0 text-text-accent" />
-      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
-        <span className="text-body font-medium text-text">{title}</span>
-        <span className="text-small text-text-muted">{description}</span>
-      </div>
+      <span className="min-w-0 flex-1 text-body font-medium text-text">{title}</span>
       <Button asChild variant="primary" size="sm">
         <Link to="/s/$subAccountId/settings/$section" params={{ subAccountId, section }} data-testid={`setup-card-${id}-go`}>
           {action}

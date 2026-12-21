@@ -136,7 +136,6 @@ export function PostsSection({ community }: { community: Community }) {
           </form>
         </Card>
       ) : null}
-      {posts.data && posts.data.posts.length === 0 ? <p className="text-body text-text-muted">{t('portal.post.empty')}</p> : null}
       <ul className="flex flex-col gap-3" data-testid="posts-feed">
         {(posts.data?.posts ?? []).map((p) => (
           <li key={p.id}>

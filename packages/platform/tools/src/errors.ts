@@ -25,19 +25,6 @@ export interface FieldProblem {
   message: string;
 }
 
-const FIELDS_SAID = 12;
-
-export function fieldsInWords(error: Pick<ToolErrorBody, 'message' | 'fields'>): string | null {
-  const all = error.fields ?? [];
-  const fields = all.slice(0, FIELDS_SAID);
-  const said = fields.filter((f) => f.message !== error.message).map((f) => `${f.path === '' ? 'the input' : f.path}: ${f.message}`);
-  const parts: string[] = [];
-  if (said.length > 0) parts.push(`Fields at fault: ${said.join('; ')}`);
-  else if (fields.length > 0) parts.push(`Field at fault: ${fields.map((f) => (f.path === '' ? 'the input' : f.path)).join(', ')}`);
-  if (all.length > FIELDS_SAID) parts.push(`and ${all.length - FIELDS_SAID} more fields`);
-  return parts.length === 0 ? null : parts.join(' ');
-}
-
 export interface ToolErrorBody {
   code: ErrorCode;
   message: string;
@@ -54,23 +41,12 @@ export interface ToolErrorBody {
 
 export type AccountStanding = { kind: 'account-suspended'; why: 'unpaid' | 'plan-ended' } | { kind: 'service-unavailable' } | { kind: 'account-closed' };
 
-export function setupProblem(error: ToolError): ToolError {
-  return new ToolError({ ...error.body, setup: true });
-}
-
 export const UNAUTHENTICATED: ToolErrorBody = {
   code: 'unauthenticated',
   message: SIGNED_OUT,
 };
 
 export type KeyEnded = 'revoked' | 'expired';
-
-export function keyEnded(why: KeyEnded): ToolErrorBody {
-  return {
-    code: 'unauthenticated',
-    message: why === 'revoked' ? 'This API key was revoked. Make a new key in Settings, API keys.' : 'This API key expired. Make a new key in Settings, API keys.',
-  };
-}
 
 export class ToolError extends Error {
   readonly body: ToolErrorBody;

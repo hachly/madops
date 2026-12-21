@@ -60,19 +60,6 @@ function BackLink({ subAccountId }: { subAccountId: string }) {
   );
 }
 
-function useSavedWords(at: Date): string {
-  const { t, format } = useApp();
-  const [, setTick] = useState(0);
-  useEffect(() => {
-    const timer = window.setInterval(() => setTick((n) => n + 1), 30_000);
-    return () => window.clearInterval(timer);
-  }, []);
-  const seconds = (Date.now() - at.getTime()) / 1000;
-  if (seconds < 60) return t('sites.chat.saved.seconds');
-  if (seconds < 3600) return t('sites.chat.saved.minutes', { count: format.number(Math.floor(seconds / 60)) });
-  return t('sites.chat.saved.at', { time: format.dateTime(at) });
-}
-
 function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: string }) {
   const { t } = useApp();
   const act = useAct();
@@ -82,7 +69,6 @@ function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: strin
   const [error, setError] = useState<ToolCallError | null>(null);
   const [tab, setTab] = useState<Tab>('style');
   const [device, setDevice] = useState<Device>('desktop');
-  const [savedAt, setSavedAt] = useState(() => new Date(widget.updatedAt));
   const [everSaved, setEverSaved] = useState(widget.updatedAt !== widget.createdAt);
   const [coding, setCoding] = useState(false);
   const [wordpress, setWordpress] = useState(false);
@@ -92,14 +78,12 @@ function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: strin
   const setDesign = (patch: Partial<Design>) => setDraft((d) => ({ ...d, design: { ...d.design, ...patch } }));
   const problem = (key: string) => error?.fieldMessage(key) ?? null;
   const ui: Ui = { draft, set, setDesign, problem };
-  const savedWords = useSavedWords(savedAt);
 
   const keep = (done: Partial<Widget>) => {
     const next = draftOf({ ...widget, ...done });
     setSaved(next);
     setDraft(next);
     setError(null);
-    setSavedAt(new Date());
     setEverSaved(true);
   };
 
@@ -151,7 +135,6 @@ function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: strin
     if (done) {
       setSaved((s) => ({ ...s, name: done.name }));
       setDraft((d) => ({ ...d, name: done.name }));
-      setSavedAt(new Date());
       setEverSaved(true);
     }
   };
@@ -163,9 +146,6 @@ function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: strin
         <div className="flex items-center gap-3">
           <BackLink subAccountId={subAccountId} />
           <span className="h-6 border-s border-border" aria-hidden="true" />
-          <span className="text-small text-text-muted" data-testid="widget-saved-at">
-            {savedWords}
-          </span>
         </div>
         <NameEditor name={saved.name} onRename={(name) => void rename(name)} />
         <div className="ms-auto flex flex-col items-end gap-1">
@@ -176,7 +156,7 @@ function Builder({ widget, subAccountId }: { widget: Widget; subAccountId: strin
             <Button
               variant="secondary"
               disabled={dirty || widget.allowedHosts.length > 0}
-              title={widget.allowedHosts.length > 0 ? t('sites.chat.testPage.limited') : t('sites.chat.testPage.hint')}
+              title={widget.allowedHosts.length > 0 ? t('sites.chat.testPage.limited') : undefined}
               onClick={() => window.open(`${new URL(widget.previewUrl).origin}/_ps/chat-test?key=${encodeURIComponent(widget.widgetKey)}`, '_blank', 'noopener')}
               data-testid="chat-test-page"
             >
@@ -301,6 +281,9 @@ function Preview({ widget, draft, tab, device, onDevice }: { widget: Widget; dra
   const showForm = tab === 'window' && hasForm && step.form;
   const view = tab === 'style' ? 'closed' : tab === 'messaging' ? 'ended' : showForm ? 'form' : 'chat';
   const brandName = theme?.ok ? theme.data.name : '';
+  const api = useOptionalApi();
+  const business = api?.session.subAccounts.find((s) => s.id === api.subAccountId)?.name ?? '';
+  const replier = api?.session.userName.trim().split(/\s+/)[0] ?? '';
 
   useEffect(() => {
     const heard = (event: MessageEvent) => {
@@ -326,15 +309,15 @@ function Preview({ widget, draft, tab, device, onDevice }: { widget: Widget; dra
           away: false,
           design: draft.design,
         },
-        chat: { type: widget.type, links: widget.links, brand: brandName },
+        chat: { type: widget.type, links: widget.links, brand: brandName, business },
         messages: [
           { body: t('sites.widgets.preview.visitor'), from: 'visitor' },
-          { body: t('sites.widgets.preview.reply'), from: mode === 'off' ? 'staff' : 'ai' },
+          { body: t('sites.widgets.preview.reply'), from: mode === 'off' ? 'staff' : 'ai', name: replier || null },
         ],
       },
       origin,
     );
-  }, [ready, draft, view, device, mode, origin, t, widget.type, widget.links, brandName]);
+  }, [ready, draft, view, device, mode, origin, t, widget.type, widget.links, brandName, business, replier]);
 
   const devices = [
     { value: 'desktop', icon: Monitor },
@@ -342,10 +325,10 @@ function Preview({ widget, draft, tab, device, onDevice }: { widget: Widget; dra
     { value: 'mobile', icon: Smartphone },
   ] as const;
   return (
-    <section className="flex min-h-120 min-w-0 flex-1 flex-col bg-surface" aria-label={t('sites.widgets.preview')} data-testid="widget-preview">
-      <div role="radiogroup" aria-label={t('sites.widgets.preview')} className="relative flex shrink-0 items-end justify-center gap-5 border-b border-border">
+    <section className="@container flex min-h-120 min-w-0 flex-1 flex-col bg-surface" aria-label={t('sites.widgets.preview')} data-testid="widget-preview">
+      <div className="flex shrink-0 flex-col border-b border-border px-3 @2xl:flex-row @2xl:items-center @2xl:justify-center">
         {view !== 'closed' ? (
-          <span className="absolute start-3 top-1/2 flex -translate-y-1/2 items-center gap-2">
+          <span className="flex items-center gap-2 whitespace-nowrap pt-2 @2xl:flex-1 @2xl:pt-0">
             <Badge tone="warning" data-testid="chat-preview-sample">
               {t('sites.widgets.preview.sample')}
             </Badge>
@@ -356,21 +339,24 @@ function Preview({ widget, draft, tab, device, onDevice }: { widget: Widget; dra
             ) : null}
           </span>
         ) : null}
-        {devices.map((d) => (
-          <button
-            key={d.value}
-            type="button"
-            role="radio"
-            aria-checked={device === d.value}
-            aria-label={t(`sites.chat.device.${d.value}`)}
-            title={t(`sites.chat.device.${d.value}`)}
-            onClick={() => onDevice(d.value)}
-            className={cn('-mb-px border-b-2 px-1 py-2', device === d.value ? 'border-accent text-accent' : 'border-transparent text-text-secondary hover:text-text')}
-            data-testid={`preview-${d.value}`}
-          >
-            <Icon icon={d.icon} size="md" />
-          </button>
-        ))}
+        <div role="radiogroup" aria-label={t('sites.widgets.preview')} className="flex items-end justify-center gap-5">
+          {devices.map((d) => (
+            <button
+              key={d.value}
+              type="button"
+              role="radio"
+              aria-checked={device === d.value}
+              aria-label={t(`sites.chat.device.${d.value}`)}
+              title={t(`sites.chat.device.${d.value}`)}
+              onClick={() => onDevice(d.value)}
+              className={cn('-mb-px border-b-2 px-1 py-2', device === d.value ? 'border-accent text-accent' : 'border-transparent text-text-secondary hover:text-text')}
+              data-testid={`preview-${d.value}`}
+            >
+              <Icon icon={d.icon} size="md" />
+            </button>
+          ))}
+        </div>
+        {view !== 'closed' ? <span className="hidden @2xl:block @2xl:flex-1" /> : null}
       </div>
       <div className="flex min-h-0 flex-1 items-center justify-center overflow-auto p-4">
         {device === 'mobile' ? (

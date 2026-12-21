@@ -4,7 +4,7 @@
 
 import { createHmac } from 'node:crypto';
 import type { Harness } from './boot.ts';
-import { loadGeneratedClient, type GeneratedClientModule } from './client.ts';
+import type { GeneratedClientModule } from './client.ts';
 import { restDriver, type Driver } from './drivers.ts';
 
 export const HISTORY_DAYS = 90;
@@ -379,7 +379,7 @@ class History {
   }
 
   async setup(): Promise<void> {
-    this.client = await loadGeneratedClient(this.h.registry);
+    this.client = this.h.client;
     const zone = await this.call<{ value: unknown }>(ADMIN, 'settings.get', { key: 'general.time-zone' }).catch(() => null);
     if (zone && typeof zone.value === 'string' && zone.value !== '') this.zone = zone.value;
     this.staff = ['Sam', 'Kim', ADMIN].filter((name) => this.h.world.users.some((u) => u.name === name));

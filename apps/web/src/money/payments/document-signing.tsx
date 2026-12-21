@@ -5,6 +5,7 @@
 import { Button, cn, Dialog, DialogContent, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Tabs, TabsList, TabsTrigger, Textarea } from '@mados/ui';
 import { Check, CheckSquare, ChevronRight, CircleCheck, Clock, Download, Minus, MoreHorizontal, PenLine, Square, Upload } from 'lucide-react';
 import { useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { flushSync } from 'react-dom';
 import type { ToolInput, ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
@@ -87,9 +88,12 @@ export function ProseSigning({
   const [picked, setCurrent] = useState<string | null>(null);
   const current = canSign ? picked : null;
   const [markerTop, setMarkerTop] = useState<number | null>(null);
+  const [brokenLogo, setBrokenLogo] = useState<string | null>(null);
   const sheet = useRef<HTMLElement>(null);
   const primary = useRef<HTMLButtonElement>(null);
   const advanceAfterAdopt = useRef(false);
+  const adopted = useRef(false);
+  const movedAfterAdopt = useRef(false);
   const focusAfterReview = useRef<string | null>(null);
   const roles = useMemo(() => [...new Set(page.signingFields.map((f) => f.role))], [page.signingFields]);
   const reading = useMemo(() => fillablesOf(page.content).map((f) => f.id), [page.content]);
@@ -137,6 +141,14 @@ export function ProseSigning({
   };
   const afterAdoptRef = useRef(afterAdopt);
   afterAdoptRef.current = afterAdopt;
+  useLayoutEffect(() => {
+    if (adopting !== null || !adopted.current) return;
+    adopted.current = false;
+    if (!advanceAfterAdopt.current) return;
+    advanceAfterAdopt.current = false;
+    movedAfterAdopt.current = true;
+    afterAdoptRef.current();
+  }, [adopting]);
 
   const onEnter = (f: Fillable) => (e: KeyboardEvent) => {
     if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing) return;
@@ -426,7 +438,7 @@ export function ProseSigning({
             className="min-h-11 md:min-h-0"
             onClick={() => {
               focusAfterReview.current = f.id;
-              setFinishing(false);
+              flushSync(() => setFinishing(false));
               go(f);
             }}
           >
@@ -438,11 +450,13 @@ export function ProseSigning({
   };
 
   const flow = canSign;
+  const logo = page.theme.logoUrl ?? page.businessLogoUrl;
   return (
     <div className="flex min-h-screen flex-col">
       <header className="glass sticky top-0 z-20 border-b border-border" data-testid="signing-header">
         <div className="mx-auto flex max-w-4xl flex-col gap-2 px-4 py-3 md:px-6">
           <div className="flex items-center gap-2">
+            {logo && logo !== brokenLogo ? <img src={logo} alt="" className="max-h-10 max-w-24 shrink-0 object-contain" onError={() => setBrokenLogo(logo)} data-testid="signing-logo" /> : null}
             <div className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-small text-text-secondary">{t('money.signing.from', { business: page.business })}</span>
               <h1 className="line-clamp-2 text-title-md text-text md:truncate">{page.document.title}</h1>
@@ -523,13 +537,13 @@ export function ProseSigning({
         onAdopt={(m) => {
           if (adopting === 'initials') setInitials(m);
           else setSignature(m);
+          adopted.current = true;
           setAdopting(null);
         }}
         onCloseAutoFocus={(e) => {
-          if (!advanceAfterAdopt.current) return;
-          advanceAfterAdopt.current = false;
+          if (!movedAfterAdopt.current) return;
+          movedAfterAdopt.current = false;
           e.preventDefault();
-          afterAdoptRef.current();
         }}
       />
       <Dialog open={finishing && canSign} onOpenChange={setFinishing}>
@@ -549,14 +563,9 @@ export function ProseSigning({
         >
           <div className="flex flex-col gap-4">
             {mine.length > 0 ? (
-              <section className="flex flex-col gap-2" aria-labelledby="signing-review">
-                <h3 id="signing-review" className="text-body-medium text-text">
-                  {t('money.signing.reviewTitle')}
-                </h3>
-                <ul className="flex flex-col divide-y divide-border rounded-sm border border-border" data-testid="signing-review">
-                  {mine.map(reviewRow)}
-                </ul>
-              </section>
+              <ul className="flex flex-col divide-y divide-border rounded-sm border border-border" data-testid="signing-review">
+                {mine.map(reviewRow)}
+              </ul>
             ) : signature ? (
               <div className="flex items-center gap-3 rounded-sm border border-border p-3">{mark(signature, false)}</div>
             ) : null}
@@ -690,7 +699,7 @@ export function AdoptDialog({
               ) : null}
             </div>
           ) : mode === 'drawn' ? (
-            <SignaturePad label={t('money.documentSign.drawLabel')} hint={t('money.documentSign.drawHint')} clearLabel={t('money.documentSign.clear')} disabled={false} onChange={setDrawn} />
+            <SignaturePad label={t('money.documentSign.drawLabel')} clearLabel={t('money.documentSign.clear')} disabled={false} onChange={setDrawn} />
           ) : (
             <div className="flex flex-col gap-2">
               <input
@@ -718,7 +727,6 @@ export function AdoptDialog({
               {picture ? <img src={picture} alt={t('money.signing.picturePreview')} className="h-20 w-auto self-start rounded-sm border border-border" /> : null}
             </div>
           )}
-          <p className="text-caption text-text-muted">{t('money.signing.adoptNote')}</p>
           <div className="flex justify-end gap-2">
             <Button variant="ghost" className="min-h-11 md:min-h-0" onClick={onClose}>
               {t('records.cancel')}
@@ -733,7 +741,7 @@ export function AdoptDialog({
   );
 }
 
-export function SignedNotice({ title, description, waiting, pdf, name, children }: { title: string; description: string; waiting: readonly string[]; pdf: string | null; name: string; children?: ReactNode }) {
+export function SignedNotice({ title, description, waiting, pdf, name, children }: { title: string; description?: string; waiting: readonly string[]; pdf: string | null; name: string; children?: ReactNode }) {
   const { t } = useApp();
   return (
     <section className="flex flex-col gap-4 rounded-sm border border-border bg-surface p-5 shadow-card md:p-6" aria-labelledby="signed-title" data-testid="signed-notice">
@@ -743,7 +751,7 @@ export function SignedNotice({ title, description, waiting, pdf, name, children 
           <h2 id="signed-title" className="text-title-md text-text">
             {title}
           </h2>
-          <p className="text-body text-text-secondary">{description}</p>
+          {description ? <p className="text-body text-text-secondary">{description}</p> : null}
         </div>
       </div>
       {waiting.length > 0 ? (
@@ -751,10 +759,8 @@ export function SignedNotice({ title, description, waiting, pdf, name, children 
           <h3 className="text-body-medium text-text">{t('money.signing.waitingFor')}</h3>
           <ul className="flex flex-col gap-1.5" data-testid="signed-waiting">
             {waiting.map((role) => (
-              <li key={role} className="flex items-center gap-2 text-body text-text">
-                <Icon icon={Clock} size="sm" className="text-text-muted" />
+              <li key={role} className="text-body text-text">
                 <span>{role}</span>
-                <span className="text-small text-text-muted">{t('money.signing.notYetSigned')}</span>
               </li>
             ))}
           </ul>

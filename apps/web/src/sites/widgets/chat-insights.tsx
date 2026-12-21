@@ -63,11 +63,7 @@ export function ChatInsights() {
 
   return (
     <div className="flex flex-col gap-4" data-testid="chat-insights">
-      <Card className="flex flex-wrap items-center justify-between gap-3 p-3">
-        <div className="flex flex-col">
-          <h2 className="text-heading text-text">{t('sites.chat.insights.title')}</h2>
-          <p className="text-small text-text-secondary">{t('sites.chat.insights.description')}</p>
-        </div>
+      <Card className="flex flex-wrap items-center gap-3 p-3">
         <div className="flex flex-wrap items-center gap-2">
           <Select value={picked} onValueChange={setPicked}>
             <SelectTrigger className="w-48" aria-label={t('sites.chat.insights.widget')} data-testid="chat-insights-widget">
@@ -95,7 +91,6 @@ export function ChatInsights() {
             <Search className="size-icon-md" aria-hidden="true" />
           </span>
           <p className="text-body-medium text-text">{t('sites.chat.insights.empty')}</p>
-          <p className="max-w-90 text-body text-text-secondary">{t('sites.chat.insights.emptyLine')}</p>
         </div>
       ) : null}
       {rows !== null && !empty ? (

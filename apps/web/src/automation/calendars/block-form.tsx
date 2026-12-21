@@ -116,7 +116,6 @@ export function BlockForm({ calendars, date: initialDate, startTime, zone, onDon
           <Input id="block-until" type="time" step={300} value={until} onChange={(e) => setUntil(e.target.value)} data-testid="block-until" />
         </FieldRow>
       </div>
-      <p className="text-small text-text-muted">{t('calendars.block.hint')}</p>
       <div className="flex justify-end gap-2 pt-1">
         <Button type="button" variant="ghost" onClick={onDone}>
           {t('records.cancel')}

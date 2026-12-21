@@ -60,7 +60,7 @@ async function withComponent(h: Parameters<typeof rest>[0], expect: Parameters<t
   return getProject(h, expect, p.id);
 }
 
-const SENDING_OFF = 'Sending is off in the preview. It sends from the published page.';
+const SENDING_OFF = 'Sending is off in the preview';
 const PUBLISH_IT = 'Publish this form in Forms to take answers here.';
 const CLOSED = 'This form is closed.';
 const BOOKING_NOTE = 'The booking calendar shows here on the published page.';

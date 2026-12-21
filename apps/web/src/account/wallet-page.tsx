@@ -14,6 +14,7 @@ import {
   FieldRow,
   Icon,
   Input,
+  Mono,
   Notice,
   PageHeader,
   fold,
@@ -29,6 +30,7 @@ import {
 import { useNavigate, useParams, useRouterState, useSearch } from '@tanstack/react-router';
 import { CreditCard, Download, Gauge, Plus, Receipt, Wallet } from 'lucide-react';
 import { type CSSProperties, type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { track } from '../api/analytics.ts';
 import { ReadCache, useApi, useOptionalApi, useToolQuery, type Query } from '../api/api-context.tsx';
 import { useAllowed, useBoot } from '../api/boot.ts';
@@ -36,10 +38,10 @@ import { Pager, useCursorPages } from '../money/payments/list-parts.tsx';
 import { useApp } from '../app-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { ToolCallError } from '../api/tools.ts';
+import { addMicros } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { ModulePage } from '../pages/module-page.tsx';
-import { SeriesChart } from '../money/reporting/charts.tsx';
-import type { MetricResult } from '../money/reporting/types.ts';
+import { roundTicks } from '../money/reporting/charts.tsx';
 import { saveBlob } from '../money/common.tsx';
 import { useIntent, type Intent } from '../shared/act.tsx';
 import { useCountryName } from '../shared/country-picker.tsx';
@@ -48,7 +50,7 @@ import { AccountScope, useStaff } from '../shell/scope.tsx';
 import { useToast } from '../shell/toasts.tsx';
 import { BILLING_HREF, BillingCardDialog } from './billing-settings.tsx';
 import { CardFields, KeepCardCountry, useCardStep } from './billing-card.tsx';
-import { Amount, AppLink, errorOf, FormDialog, Loaded, SkeletonRows, type Money } from './parts.tsx';
+import { AppLink, errorOf, FormDialog, Loaded, SkeletonRows, type Money } from './parts.tsx';
 import { type WalletSearch } from './search.ts';
 
 interface AutoRecharge {
@@ -87,6 +89,21 @@ interface Cap {
 
 const usd = (amountMicros: number): Money => ({ amountMicros, currency: 'USD' });
 const QUICK = [10, 50, 100, 500];
+
+type Formats = ReturnType<typeof useApp>['format'];
+
+function amountOf(format: Formats, { amountMicros, currency }: Money): { shown: string; exact: string | undefined } {
+  const shown = format.micros(amountMicros, currency);
+  const exact = format.unitPrice(amountMicros, currency);
+  return { shown, exact: exact === shown ? undefined : exact };
+}
+
+function WalletAmount({ value }: { value: Money | null }) {
+  const { format } = useApp();
+  if (!value) return <Mono className="whitespace-nowrap">—</Mono>;
+  const { shown, exact } = amountOf(format, value);
+  return <Mono className="whitespace-nowrap" title={exact}>{shown}</Mono>;
+}
 
 export function WalletScreen() {
   const { subAccountId } = useParams({ strict: false });
@@ -130,14 +147,12 @@ function TopUpDialog({ open, onClose, wallet, back, intent }: { open: boolean; o
   useEffect(() => {
     if (open) track('wallet-top-up.opened', { wallet: 'account' });
   }, [open]);
-  const left = Math.max(0, wallet.topUpLimit.daily.amountMicros - wallet.topUpLimit.usedToday.amountMicros);
   return (
     <FormDialog
       open={open}
       onClose={onClose}
       testId="top-up"
       title={t('wallet.topUp.title')}
-      description={t('wallet.topUp.description', { left: format.micros(left, 'USD'), resets: format.dateTime(new Date(wallet.topUpLimit.resetsAt)) })}
       submit={amount ? t('wallet.topUp.submit', { amount: format.micros(amount, 'USD') }) : t('wallet.topUp.title')}
       disabled={!amount || amount <= 0}
       fields={['amount']}
@@ -238,7 +253,7 @@ function WaitingTopUps({ waiting, canTopUp, check, intent, refresh }: { waiting:
       key={w.id}
       tone="warning"
       title={t('wallet.topUp.waiting', { amount: format.micros(w.amount.amountMicros, w.amount.currency) })}
-      description={t('wallet.topUp.waitingDescription', { since: format.dateTime(new Date(w.since)) })}
+      description={t('wallet.topUp.waitingDescription')}
       action={
         canTopUp ? (
           <Button size="sm" variant="secondary" disabled={checking} onClick={() => void onCheck(w)} data-testid="top-up-check">
@@ -386,7 +401,6 @@ function CapsDialog({ cap, name, onClose }: { cap: Cap | null; name: string; onC
       onClose={onClose}
       testId="caps"
       title={t('wallet.caps.title', { name })}
-      description={t('wallet.caps.description')}
       submit={t('wallet.save')}
       fields={['daily', 'monthly', 'clientTopUpsPerDay']}
       onSubmit={async () => {
@@ -435,12 +449,12 @@ function ClientWalletRow({ id, name, slice, onCaps, focused, rebills }: { id: st
     <TableRow data-testid={`client-wallet-${name}`} selected={focused}>
       <TableCell className="font-medium">{name}</TableCell>
       <TableCell>
-        <Amount value={slice ?? usd(0)} />
+        <WalletAmount value={slice ?? usd(0)} />
       </TableCell>
-      <TableCell>{cap.data ? <Amount value={cap.data.spentToday} /> : '…'}</TableCell>
-      <TableCell>{cap.data ? (cap.data.daily ? <Amount value={cap.data.daily} /> : <span className="text-text-muted">{t('wallet.caps.none')}</span>) : null}</TableCell>
-      <TableCell>{cap.data ? (cap.data.monthly ? <Amount value={cap.data.monthly} /> : <span className="text-text-muted">{t('wallet.caps.none')}</span>) : null}</TableCell>
-      {rebills ? <TableCell>{rebilled ? <Amount value={rebilled.available} /> : <span className="text-text-muted">{isRebilled === false || own.error || prices.error ? t('wallet.notRebilled') : '…'}</span>}</TableCell> : null}
+      <TableCell>{cap.data ? <WalletAmount value={cap.data.spentToday} /> : '…'}</TableCell>
+      <TableCell>{cap.data ? (cap.data.daily ? <WalletAmount value={cap.data.daily} /> : <span className="text-text-muted">—</span>) : null}</TableCell>
+      <TableCell>{cap.data ? (cap.data.monthly ? <WalletAmount value={cap.data.monthly} /> : <span className="text-text-muted">—</span>) : null}</TableCell>
+      {rebills ? <TableCell>{rebilled ? <WalletAmount value={rebilled.available} /> : <span className="text-text-muted">{isRebilled === false || own.error || prices.error ? '—' : '…'}</span>}</TableCell> : null}
       <TableCell className="text-end">
         <Button size="sm" variant="ghost" disabled={!cap.data} onClick={() => cap.data && onCaps(cap.data, name)} data-testid={`caps-${name}`}>
           <Icon icon={Gauge} size="sm" />
@@ -470,51 +484,47 @@ function HeldCard({ subAccountId, names, ourPrices }: { subAccountId: string | n
   const countryName = useCountryName();
   const held = useToolQuery('wallet.reservations.list', subAccountId ? { subAccountId } : {});
   const [open, setOpen] = useState<string | null>(null);
-  if (held.error?.code === 'forbidden') return null;
+  if (held.error?.code === 'forbidden' || held.data?.reservations.length === 0) return null;
   return (
     <Card data-flat className="-mx-4" title={t('wallet.held.title')} data-testid="wallet-held">
       <div className="px-3 pb-3">
         <Loaded query={held} rows={2}>
-          {(data) =>
-            data.reservations.length === 0 ? (
-              <p className="py-2 text-body text-text-muted">{t('wallet.held.none')}</p>
-            ) : (
-              <Table data-testid="wallet-held-table">
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('wallet.held.since')}</TableHead>
-                    {subAccountId ? null : <TableHead>{t('wallet.usage.client')}</TableHead>}
-                    <TableHead>{t('wallet.usage.item')}</TableHead>
-                    <TableHead>{t('wallet.held.amount')}</TableHead>
-                    <TableHead className="text-end">
-                      <span className="sr-only">{t('wallet.held.open')}</span>
-                    </TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {data.reservations.map((r) => {
-                    const on = heldOn(r, ourPrices);
-                    return (
-                      <TableRow key={r.id} data-testid="wallet-held-row">
-                        <TableCell className="whitespace-nowrap text-text-muted">{format.dateTime(new Date(r.createdAt))}</TableCell>
-                        {subAccountId ? null : <TableCell>{names.get(r.subAccountId) ?? <span className="text-text-muted">{t('wallet.spend.removed')}</span>}</TableCell>}
-                        <TableCell>
-                          <span data-item={r.item}>{itemWords(r.item, t, countryName)}</span>
-                          {r.state === 'unknown' ? <Badge className="ms-2">{t('wallet.held.unknown')}</Badge> : null}
-                        </TableCell>
-                        <TableCell>{on ? <Amount value={on.reserved} /> : <span className="text-text-muted">—</span>}</TableCell>
-                        <TableCell className="text-end">
-                          <Button size="sm" variant="ghost" onClick={() => setOpen(r.id)} data-testid="wallet-held-open">
-                            {t('wallet.held.open')}
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    );
-                  })}
-                </TableBody>
-              </Table>
-            )
-          }
+          {(data) => (
+            <Table data-testid="wallet-held-table">
+              <TableHeader>
+                <TableRow>
+                  <TableHead>{t('wallet.held.since')}</TableHead>
+                  {subAccountId ? null : <TableHead>{t('wallet.usage.client')}</TableHead>}
+                  <TableHead>{t('wallet.usage.item')}</TableHead>
+                  <TableHead>{t('wallet.held.amount')}</TableHead>
+                  <TableHead className="text-end">
+                    <span className="sr-only">{t('wallet.held.open')}</span>
+                  </TableHead>
+                </TableRow>
+              </TableHeader>
+              <TableBody>
+                {data.reservations.map((r) => {
+                  const on = heldOn(r, ourPrices);
+                  return (
+                    <TableRow key={r.id} data-testid="wallet-held-row">
+                      <TableCell className="whitespace-nowrap text-text-muted">{format.dateTime(new Date(r.createdAt))}</TableCell>
+                      {subAccountId ? null : <TableCell>{names.get(r.subAccountId) ?? <span className="text-text-muted">{t('wallet.spend.removed')}</span>}</TableCell>}
+                      <TableCell>
+                        <span data-item={r.item}>{itemWords(r.item, t, countryName)}</span>
+                        {r.state === 'unknown' ? <Badge className="ms-2">{t('wallet.held.unknown')}</Badge> : null}
+                      </TableCell>
+                      <TableCell>{on ? <WalletAmount value={on.reserved} /> : <span className="text-text-muted">—</span>}</TableCell>
+                      <TableCell className="text-end">
+                        <Button size="sm" variant="ghost" onClick={() => setOpen(r.id)} data-testid="wallet-held-open">
+                          {t('wallet.held.open')}
+                        </Button>
+                      </TableCell>
+                    </TableRow>
+                  );
+                })}
+              </TableBody>
+            </Table>
+          )}
         </Loaded>
       </div>
       <HeldDialog id={open} ourPrices={ourPrices} onClose={() => setOpen(null)} />
@@ -546,15 +556,15 @@ function HeldDialog({ id, ourPrices, onClose }: { id: string | null; ourPrices: 
                   <>
                     <dt className="text-text-muted">{t('wallet.held.reserved')}</dt>
                     <dd>
-                      <Amount value={on.reserved} />
+                      <WalletAmount value={on.reserved} />
                     </dd>
                     <dt className="text-text-muted">{t('wallet.held.settled')}</dt>
                     <dd>
-                      <Amount value={on.settled} />
+                      <WalletAmount value={on.settled} />
                     </dd>
                     <dt className="text-text-muted">{t('wallet.held.released')}</dt>
                     <dd>
-                      <Amount value={on.released} />
+                      <WalletAmount value={on.released} />
                     </dd>
                   </>
                 ) : null}
@@ -572,7 +582,7 @@ function UsageTable({ subAccountId, names, ourPrices }: { subAccountId: string |
   const countryName = useCountryName();
   const api = useApi();
   const toast = useToast();
-  const input = { limit: 50, ...(subAccountId ? { subAccountId } : {}) };
+  const input = { limit: 50, released: false, ...(subAccountId ? { subAccountId } : {}) };
   const usage = useToolQuery('wallet.usage.list', input);
   const key = JSON.stringify([input, usage.data?.cursor ?? null]);
   const [more, setMore] = useState<{ key: string; lines: UsageLine[]; cursor: string | null }>({ key: '', lines: [], cursor: null });
@@ -596,14 +606,14 @@ function UsageTable({ subAccountId, names, ourPrices }: { subAccountId: string |
       {(first) => {
         const data = { ...first, usage: [...first.usage, ...extra.filter((line) => !first.usage.some((u) => u.id === line.id))] };
         return data.usage.length === 0 ? (
-          <EmptyState icon={Receipt} title={t('wallet.usage.empty')} description={t('wallet.usage.emptyDescription')} />
+          <EmptyState icon={Receipt} title={t('wallet.usage.empty')} />
         ) : (
           <div className="flex flex-col gap-2">
             <p className="text-small text-text-muted">
               {t('wallet.usage.totals', { count: data.totals.count })}{' '}
-              {ourPrices && data.totals.charge ? <Amount value={data.totals.charge} /> : data.totals.clientCharge ? <Amount value={data.totals.clientCharge} /> : null}
+              {ourPrices && data.totals.charge ? <WalletAmount value={data.totals.charge} /> : data.totals.clientCharge ? <WalletAmount value={data.totals.clientCharge} /> : null}
             </p>
-            <Table data-testid="wallet-usage">
+            <Table data-testid="wallet-usage" className="max-md:[&_td]:px-2 max-md:[&_th]:px-2">
               <TableHeader>
                 <TableRow>
                   <TableHead>{t('wallet.usage.when')}</TableHead>
@@ -626,10 +636,10 @@ function UsageTable({ subAccountId, names, ourPrices }: { subAccountId: string |
                     <TableCell className="font-mono">{format.number(u.units)}</TableCell>
                     {ourPrices ? (
                       <TableCell>
-                        <Amount value={u.charge} />
+                        <WalletAmount value={u.charge} />
                       </TableCell>
                     ) : null}
-                    <TableCell>{u.clientCharge ? <Amount value={u.clientCharge} /> : <span className="text-text-muted">—</span>}</TableCell>
+                    <TableCell>{u.clientCharge ? <WalletAmount value={u.clientCharge} /> : <span className="text-text-muted">—</span>}</TableCell>
                   </TableRow>
                 ))}
               </TableBody>
@@ -650,10 +660,15 @@ function spendMonths(now: Date) {
   const day = (d: Date) => d.toISOString().slice(0, 10);
   const y = now.getUTCFullYear();
   const m = now.getUTCMonth();
+  const lastStart = new Date(Date.UTC(y, m - 1, 1));
+  const lastEnd = new Date(Date.UTC(y, m, 0));
+  const sameDay = new Date(Date.UTC(y, m - 1, Math.min(now.getUTCDate(), lastEnd.getUTCDate())));
   return {
     month: new Date(Date.UTC(y, m, 15, 12)),
     current: { from: day(new Date(Date.UTC(y, m, 1))), to: day(now) },
-    last: { from: day(new Date(Date.UTC(y, m - 1, 1))), to: day(new Date(Date.UTC(y, m, 0))) },
+    last: { from: day(lastStart), to: day(lastEnd) },
+    sameDays: { from: day(lastStart), to: day(sameDay) },
+    sameDaysRange: [lastStart, sameDay] as const,
   };
 }
 
@@ -666,10 +681,13 @@ function chartMonths(now: Date) {
   return { months, from: `${months[0] ?? ''}-01`, to: now.toISOString().slice(0, 10) };
 }
 
-function SpendByMonth({ since }: { since: string | null }) {
-  const { t } = useApp();
+const CHART_TICK = { fill: 'var(--text-muted)', fontSize: 11 };
+const CENT = 10_000;
+
+function SpendByMonth({ since, subAccountId }: { since: string | null; subAccountId: string | null }) {
+  const { t, format, prefs } = useApp();
   const [range] = useState(() => chartMonths(new Date()));
-  const summary = useToolQuery('wallet.usage.summary', { from: range.from, to: range.to, by: 'month' });
+  const summary = useToolQuery('wallet.usage.summary', { from: range.from, to: range.to, by: 'month', ...(subAccountId ? { subAccountId } : {}) });
   return (
     <Card title={t('wallet.spend.months')} data-testid="wallet-spend-months">
       <Loaded query={summary}>
@@ -678,22 +696,44 @@ function SpendByMonth({ since }: { since: string | null }) {
           const made = since === null ? '' : since.slice(0, 7);
           const first = range.months.findIndex((month) => month >= made || (byMonth.get(month) ?? 0) !== 0);
           const shown = range.months.slice(first < 0 ? range.months.length - 1 : first);
-          const series = shown.map((month) => ({ date: `${month}-01`, value: byMonth.get(month) ?? 0, currency: 'USD', byCurrency: [] }));
-          const result: MetricResult = {
-            metric: 'wallet.spend',
-            period: { from: range.from, to: range.to },
-            unit: 'money',
-            exact: true,
-            total: { value: series.reduce((sum, p) => sum + p.value, 0), currency: 'USD', byCurrency: [] },
-            previous: null,
-            rows: [],
-            series,
-            gaps: [],
-          };
+          const short = new Intl.DateTimeFormat(prefs.dateLocale, { month: 'short', year: '2-digit', timeZone: 'UTC' });
+          const series = shown.map((month) => {
+            const date = new Date(`${month}-01T00:00:00Z`);
+            return { month, label: format.month(date), tick: short.format(date), value: byMonth.get(month) ?? 0 };
+          });
+          const amount = (value: number) => format.micros(value, 'USD');
+          const top = series.reduce((max, p) => Math.max(max, p.value), 0);
+          const whole = roundTicks(top, 'money').map(Math.round);
+          const ticks = [...new Set(whole.every((v) => v % CENT === 0) ? whole : roundTicks(Math.ceil(top / CENT), 'count').map((c) => c * CENT))];
+          const width = ticks.reduce((max, v) => Math.max(max, amount(v).length), 0) * 7 + 12;
           return (
-            <div className="h-64 p-3" data-testid="wallet-spend-months-chart" data-months={series.map((p) => `${p.date.slice(0, 7)}=${String(p.value)}`).join(',')}>
-              <SeriesChart result={result} caption={t('wallet.spend.monthsCaption', { count: shown.length })} kind="bar" />
-            </div>
+            <figure className="h-64 p-3" data-testid="wallet-spend-months-chart" data-months={series.map((p) => `${p.month}=${String(p.value)}`).join(',')}>
+              <div className="h-full" aria-hidden="true">
+                <ResponsiveContainer width="100%" height="100%">
+                  <BarChart data={series} accessibilityLayer={false} margin={{ top: 8, right: 4, bottom: 0, left: 0 }} barCategoryGap="20%">
+                    <CartesianGrid stroke="var(--border)" vertical={false} />
+                    <XAxis dataKey="tick" tick={CHART_TICK} tickLine={false} axisLine={false} interval="preserveStartEnd" tickMargin={8} />
+                    <YAxis tick={CHART_TICK} tickLine={false} axisLine={false} width={width} tickFormatter={amount} ticks={ticks} domain={[0, ticks.at(-1) ?? 1]} interval={0} />
+                    <Tooltip cursor={{ fill: 'var(--hover)' }} isAnimationActive={false} content={({ active, label }) => {
+                      const point = active && series.find((p) => p.tick === label);
+                      return point ? (
+                        <div className="glass flex flex-col gap-1.5 rounded-md px-3 py-2" data-testid="chart-tooltip">
+                          <span className="text-small text-text-muted">{point.label}</span>
+                          <span className="text-body-medium text-text tabular-nums">{amount(point.value)}</span>
+                        </div>
+                      ) : null;
+                    }} />
+                    <Bar dataKey="value" fill="var(--chart-1)" radius={[4, 4, 0, 0]} maxBarSize={24} isAnimationActive={false} />
+                  </BarChart>
+                </ResponsiveContainer>
+              </div>
+              <table className="sr-only">
+                <caption>{t('wallet.spend.monthsCaption', { count: series.length })}</caption>
+                <tbody>
+                  {series.map((p) => <tr key={p.month}><th scope="row">{p.label}</th><td>{amount(p.value)}</td></tr>)}
+                </tbody>
+              </table>
+            </figure>
           );
         }}
       </Loaded>
@@ -701,43 +741,82 @@ function SpendByMonth({ since }: { since: string | null }) {
   );
 }
 
-const shareOf = (part: number, whole: number): number => (whole > 0 ? Math.round((part / whole) * 100) : 0);
+const shareOf = (part: number, whole: number): number => (whole > 0 ? (part / whole) * 100 : 0);
 
-function SpendOverview({ names, single, since }: { names: ReadonlyMap<string, string>; single: boolean; since: string | null }) {
-  const { t, format } = useApp();
+const REMOVED = 'removed';
+
+interface SpendRow {
+  key: string;
+  now: number;
+  last: number;
+}
+
+function foldRemoved(current: readonly SummaryRow[], last: readonly SummaryRow[], names: ReadonlyMap<string, string> | null): { rows: SpendRow[]; removed: number } {
+  const rows = new Map<string, SpendRow>();
+  const gone = new Set<string>();
+  const add = (r: SummaryRow, field: 'now' | 'last') => {
+    const removed = names !== null && !names.has(r.key);
+    if (removed) gone.add(r.key);
+    const key = removed ? REMOVED : r.key;
+    const row = rows.get(key) ?? { key, now: 0, last: 0 };
+    row[field] = addMicros(row[field], r.charge?.amountMicros ?? 0);
+    rows.set(key, row);
+  };
+  for (const r of current) add(r, 'now');
+  for (const r of last) add(r, 'last');
+  const sorted = [...rows.values()].sort((a, b) => b.now - a.now || b.last - a.last || Number(a.key === REMOVED) - Number(b.key === REMOVED));
+  return { rows: sorted, removed: gone.size };
+}
+
+type SummaryRow = ToolOutput<'wallet.usage.summary'>['rows'][number];
+
+function SpendOverview({ names, single, since, subAccountId, subAccountName }: { names: ReadonlyMap<string, string> | null; single: boolean; since: string | null; subAccountId: string | null; subAccountName: string | null }) {
+  const { t, format, prefs } = useApp();
+  const percent = (value: number) => {
+    if (value > 0 && value < 0.1) return t('wallet.spend.lessThan', { value: format.number(0.1) });
+    if (value > 99.9 && value < 100) return t('wallet.spend.moreThan', { value: format.number(99.9) });
+    return format.number(Math.round(value * 10) / 10);
+  };
   const [months] = useState(() => spendMonths(new Date()));
-  const current = useToolQuery('wallet.usage.summary', { ...months.current, by: 'sub-account' });
-  const last = useToolQuery('wallet.usage.summary', { ...months.last, by: 'sub-account' });
-  const kinds = useToolQuery('wallet.usage.summary', { ...months.current, by: 'item' });
+  const scope = subAccountId ? { subAccountId } : {};
+  const current = useToolQuery('wallet.usage.summary', { ...months.current, ...scope, by: 'sub-account' });
+  const last = useToolQuery('wallet.usage.summary', { ...months.last, ...scope, by: 'sub-account' });
+  const sameDays = useToolQuery('wallet.usage.summary', { ...months.sameDays, ...scope, by: 'month' });
+  const kinds = useToolQuery('wallet.usage.summary', { ...months.current, ...scope, by: 'item' });
   const total = current.data?.total?.amountMicros ?? 0;
-  const before = last.data?.total?.amountMicros ?? null;
+  const before = sameDays.data?.total?.amountMicros ?? null;
   const change = before !== null && before > 0 ? ((total - before) / before) * 100 : null;
-  const top = current.data?.rows[0];
-  const lastBy = new Map((last.data?.rows ?? []).map((r) => [r.key, r.charge]));
-  const clientRows = [...(current.data?.rows ?? []), ...(last.data?.rows ?? []).filter((r) => !current.data?.rows.some((c) => c.key === r.key)).map((r) => ({ ...r, charge: null }))];
+  const folded = foldRemoved(current.data?.rows ?? [], last.data?.rows ?? [], names);
+  const clientRows = folded.rows;
+  const top = clientRows[0];
+  const nameOf = (r: SpendRow): string | null => (r.key === REMOVED ? t('wallet.spend.removedGroup', { count: folded.removed }) : (names?.get(r.key) ?? null));
+  const days = new Intl.DateTimeFormat(prefs.dateLocale, { day: 'numeric', month: 'short', timeZone: 'UTC' }).formatRange(...months.sameDaysRange);
+  const totalShown = amountOf(format, usd(total));
   return (
     <section className="flex flex-col gap-4" data-testid="wallet-spend" aria-label={t('wallet.spend.title')}>
       <div className={single ? 'grid grid-cols-1 gap-4 md:grid-cols-2' : 'grid grid-cols-1 gap-4 md:grid-cols-3'}>
-        <Stat label={t('wallet.spend.thisMonth')} value={format.micros(total, 'USD')} hint={format.month(months.month)} loading={!current.data && !current.error} />
+        <div className="flex min-w-0 flex-col" title={totalShown.exact}>
+          <Stat className="flex-1" label={t('wallet.spend.thisMonth')} value={totalShown.shown} hint={subAccountName === null ? format.month(months.month) : t('wallet.spend.monthOf', { name: subAccountName, month: format.month(months.month) })} loading={!current.data && !current.error} />
+        </div>
         <Stat
           label={t('wallet.spend.change')}
-          value={change === null ? t('wallet.spend.none') : t(change >= 0 ? 'wallet.spend.up' : 'wallet.spend.down', { value: format.number(Math.round(Math.abs(change) * 10) / 10) })}
-          {...(change === null || before === null
+          value={change === null ? t('wallet.spend.none') : t(change === 0 ? 'wallet.spend.percent' : change > 0 ? 'wallet.spend.up' : 'wallet.spend.down', { value: percent(Math.abs(change)) })}
+          {...(change === null || change === 0 || before === null
             ? {}
             : { change: { text: format.micros(Math.abs(total - before), 'USD'), direction: change >= 0 ? ('up' as const) : ('down' as const), tone: 'neutral' as const } })}
-          {...(before === null ? {} : { hint: t('wallet.spend.changeHint', { amount: format.micros(before, 'USD') }) })}
-          loading={(!current.data && !current.error) || (!last.data && !last.error)}
+          {...(before === null ? {} : { hint: t('wallet.spend.changeHint', { days, amount: format.micros(before, 'USD') }) })}
+          loading={(!current.data && !current.error) || (!sameDays.data && !sameDays.error)}
         />
         {single ? null : (
           <Stat
             label={t('wallet.spend.top')}
-            value={top && total > 0 ? (names.get(top.key) ?? '…') : t('wallet.spend.none')}
-            {...(top && total > 0 ? { hint: t('wallet.spend.topHint', { share: format.number(shareOf(top.charge?.amountMicros ?? 0, total)) }) } : {})}
+            value={top && top.now > 0 && total > 0 ? (nameOf(top) ?? '…') : t('wallet.spend.none')}
+            {...(top && top.now > 0 && total > 0 ? { hint: t('wallet.spend.topHint', { share: percent(shareOf(top.now, total)) }) } : {})}
             loading={!current.data && !current.error}
           />
         )}
       </div>
-      <SpendByMonth since={since} />
+      <SpendByMonth since={since} subAccountId={subAccountId} />
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
         {single ? null : (
         <Card title={t('wallet.spend.byClient')} className="lg:col-span-2" data-testid="wallet-spend-clients">
@@ -746,7 +825,7 @@ function SpendOverview({ names, single, since }: { names: ReadonlyMap<string, st
               clientRows.length === 0 ? (
                 <EmptyState icon={Receipt} title={t('wallet.spend.empty')} />
               ) : (
-                <Table>
+                <Table className="max-md:[&_td]:px-2 max-md:[&_th]:px-2 max-md:[&_th]:whitespace-normal">
                   <TableHeader>
                     <TableRow>
                       <TableHead>{t('wallet.spend.client')}</TableHead>
@@ -757,22 +836,23 @@ function SpendOverview({ names, single, since }: { names: ReadonlyMap<string, st
                   </TableHeader>
                   <TableBody>
                     {clientRows.map((r) => {
-                      const share = shareOf(r.charge?.amountMicros ?? 0, total);
+                      const share = shareOf(r.now, total);
+                      const name = nameOf(r);
                       return (
-                        <TableRow key={r.key} data-testid={`wallet-spend-client-${names.get(r.key) ?? r.key}`}>
-                          <TableCell className="font-medium">{names.get(r.key) ?? <span className="text-text-muted">{t('wallet.spend.removed')}</span>}</TableCell>
+                        <TableRow key={r.key} data-testid={`wallet-spend-client-${r.key === REMOVED ? REMOVED : (name ?? r.key)}`}>
+                          <TableCell className="font-medium">{r.key === REMOVED ? <span className="text-text-muted">{name}</span> : (name ?? <span className="text-text-muted">{names === null ? '…' : t('wallet.spend.removed')}</span>)}</TableCell>
                           <TableCell>
-                            <Amount value={r.charge ?? usd(0)} />
+                            <WalletAmount value={usd(r.now)} />
                           </TableCell>
                           <TableCell>
-                            <Amount value={lastBy.get(r.key) ?? usd(0)} />
+                            <WalletAmount value={usd(r.last)} />
                           </TableCell>
                           <TableCell>
                             <span className="flex items-center gap-2">
-                              <span className="h-2 w-24 shrink-0 overflow-hidden rounded-full bg-chip">
+                              <span className="hidden h-2 w-24 shrink-0 overflow-hidden rounded-full bg-chip md:block">
                                 <span className="block h-full w-(--bar) rounded-full bg-accent" style={{ '--bar': `${String(share)}%` } as CSSProperties} />
                               </span>
-                              <span className="font-mono text-mono-small text-text">{t('wallet.spend.percent', { value: format.number(share) })}</span>
+                              <span className="font-mono text-mono-small text-text">{t('wallet.spend.percent', { value: percent(share) })}</span>
                             </span>
                           </TableCell>
                         </TableRow>
@@ -803,7 +883,7 @@ function SpendOverview({ names, single, since }: { names: ReadonlyMap<string, st
                       <TableRow key={r.key}>
                         <TableCell>{t(`wallet.item.kind.${r.key}` as MessageKey) || t('wallet.item.kind.other')}</TableCell>
                         <TableCell>
-                          <Amount value={r.charge ?? usd(0)} />
+                          <WalletAmount value={r.charge ?? usd(0)} />
                         </TableCell>
                       </TableRow>
                     ))}
@@ -827,28 +907,36 @@ function Receipts() {
         data.receipts.length === 0 ? (
           <EmptyState icon={Receipt} title={t('wallet.receipts.empty')} />
         ) : (
-          <Table data-testid="wallet-receipts">
+          <Table data-testid="wallet-receipts" className="max-md:[&_td]:px-2 max-md:[&_td]:py-2 max-md:[&_th]:px-2">
             <TableHeader>
               <TableRow>
-                <TableHead>{t('wallet.receipts.issued')}</TableHead>
+                <TableHead>{t('wallet.receipts.date')}</TableHead>
                 <TableHead>{t('wallet.receipts.kind')}</TableHead>
                 <TableHead>{t('wallet.amount')}</TableHead>
                 <TableHead>{t('wallet.receipts.tax')}</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
-              {data.receipts.map((r) => (
-                <TableRow key={r.id}>
-                  <TableCell className="text-text-muted">{format.dateTime(new Date(r.issuedAt))}</TableCell>
-                  <TableCell>{r.kind === 'statement' ? t('wallet.receipts.statement', { month: r.month ?? '' }) : r.kind === 'topup' ? t('wallet.receipts.topUp') : t('wallet.receipts.clientTopUp')}</TableCell>
-                  <TableCell>
-                    <Amount value={r.amount} />
-                  </TableCell>
-                  <TableCell>
-                    <Amount value={r.tax} />
-                  </TableCell>
-                </TableRow>
-              ))}
+              {data.receipts.map((r) => {
+                // Closed statements are issued at the start of the next UTC month.
+                const live = r.kind === 'statement' && r.month === r.issuedAt.slice(0, 7);
+                return (
+                  <TableRow key={r.id}>
+                    <TableCell className="text-text-muted max-md:whitespace-normal">
+                      {live ? `${t('wallet.receipts.asOf')} ` : ''}{format.dateTime(new Date(r.issuedAt))}
+                    </TableCell>
+                    <TableCell className="max-md:whitespace-normal">
+                      {r.kind === 'statement' ? t('wallet.receipts.statement', { month: r.month ?? '' }) : r.kind === 'topup' ? t('wallet.receipts.topUp') : t('wallet.receipts.clientTopUp')}
+                    </TableCell>
+                    <TableCell>
+                      <WalletAmount value={r.amount} />
+                    </TableCell>
+                    <TableCell>
+                      <WalletAmount value={r.tax} />
+                    </TableCell>
+                  </TableRow>
+                );
+              })}
             </TableBody>
           </Table>
         )
@@ -889,19 +977,39 @@ function UsageBusinessPicker({ value, names, onChange, disabled }: { value: stri
   );
 }
 
+const NAMED = 3;
+
+function NoWalletAccess() {
+  const { t, format } = useApp();
+  const people = useToolQuery('wallet.topups.people', {});
+  const found = people.data?.people ?? [];
+  const named = found.slice(0, NAMED).map((p) => t('wallet.access.person', { name: p.name, role: p.role }));
+  const rest = found.length - named.length;
+  const listed = format.list(rest > 0 ? [...named, t('wallet.access.others', { count: rest })] : named);
+  return (
+    <div className="flex flex-col" data-testid="wallet">
+      <PageHeader title={t('wallet.title')} />
+      <div className="px-4 py-4 md:px-6">
+        {people.data === undefined && !people.error ? (
+          <SkeletonRows rows={1} />
+        ) : (
+          <Notice
+            tone="info"
+            title={found.length > 0 ? t(people.data?.wallet === 'sub-account' ? 'wallet.access.whoHere' : 'wallet.access.who', { people: listed }) : t('wallet.access.title')}
+            {...(found.length > 0 ? {} : { description: people.data?.wallet === 'sub-account' ? t('wallet.access.nobodyHere') : t('wallet.access.nobody') })}
+            data-testid="wallet-no-access"
+          />
+        )}
+      </div>
+    </div>
+  );
+}
+
 function WalletAccess({ children }: { children: ReactNode }) {
   const boot = useBoot();
-  const { t } = useApp();
   return (
     <Loaded query={boot}>
-      {({ may }) => may.includes('wallet.get') ? children : (
-        <div className="flex flex-col" data-testid="wallet">
-          <PageHeader title={t('wallet.title')} />
-          <div className="px-4 py-4 md:px-6">
-            <Notice tone="info" title={t('wallet.access.title')} description={t('wallet.access.description')} data-testid="wallet-no-access" />
-          </div>
-        </div>
-      )}
+      {({ may }) => may.includes('wallet.get') ? children : <NoWalletAccess />}
     </Loaded>
   );
 }
@@ -941,7 +1049,7 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
   const exportUsage = async () => {
     setExporting(true);
     try {
-      const { data } = await api.change('wallet.usage.export', usageFor === 'all' ? {} : { subAccountId: usageFor });
+      const { data } = await api.change('wallet.usage.export', { released: false, ...(usageFor === 'all' ? {} : { subAccountId: usageFor }) });
       saveBlob(new Blob([data.csv], { type: 'text/csv' }), data.fileName);
       toast({ message: t('wallet.usage.exported', { count: format.number(data.count) }) });
     } catch (caught) {
@@ -951,10 +1059,14 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
     }
   };
   const trashed = useToolQuery('clients.trash.names', directory ? {} : null);
-  const names = useMemo(() => new Map([...(trashed.data?.clients ?? []), ...active].map(c => [c.id, c.name])), [trashed.data, active]);
   const view = wallet.data?.account ?? null;
+  const names = useMemo(() => new Map([...(view?.slices ?? []).map((s) => ({ id: s.subAccountId, name: s.name })), ...(trashed.data?.clients ?? []), ...active].map(c => [c.id, c.name])), [view?.slices, trashed.data, active]);
   const slices = useMemo(() => new Map(view?.slices.map(slice => [slice.subAccountId, slice.available])), [view?.slices]);
   const single = boot.data?.session.account.kind === 'single-business';
+  const scoped = focus !== null && !single;
+  const namesReady = directory === undefined ? view !== null : trashed.data !== undefined || Boolean(trashed.error);
+  const shownClients = scoped ? active.filter((c) => c.id === focus) : matches.slice(offset, offset + CLIENTS_PER_PAGE);
+  const balance = (money: Money) => amountOf(format, money);
   const planKnown = allowed?.has('billing.get') === true ? billing.data !== undefined : allowed !== undefined;
   const rebills = boot.data !== undefined && !single && planKnown && allowed?.has('rebilling.get') === true && billing.data?.plan?.rebilling !== false;
 
@@ -962,7 +1074,6 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
     <div className="flex flex-col" data-testid="wallet">
       <PageHeader
         title={t('wallet.title')}
-        description={t('wallet.description')}
         actions={
           view && canTopUp && (!needsCard || mayAddCard) ? (
             <Button variant="primary" onClick={() => setTopUp(true)} data-testid="top-up-open">
@@ -988,28 +1099,25 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
                   intent={topUpIntent}
                   refresh={['wallet.get', 'wallet.receipts.list', 'needs-attention.list']}
                 />
-                <SpendOverview names={names} single={single} since={boot.data?.session.account.createdAt ?? null} />
+                <SpendOverview names={namesReady ? names : null} single={single || scoped} since={boot.data?.session.account.createdAt ?? null} subAccountId={scoped ? focus : null} subAccountName={scoped ? (names.get(focus) ?? '…') : null} />
                 <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  <Card title={t('wallet.balance')} data-testid="wallet-balance">
+                  <Card title={scoped ? t('wallet.balance.account') : t('wallet.balance')} data-testid="wallet-balance">
                     <div className="flex flex-col gap-1 p-4">
-                      <span className="font-mono text-title-lg text-text" data-testid="wallet-balance-amount">
-                        {format.micros(data.account.balance.amountMicros, data.account.balance.currency)}
+                      <span className="font-mono text-title-lg text-text" data-testid="wallet-balance-amount" title={balance(data.account.balance).exact}>
+                        {balance(data.account.balance).shown}
                       </span>
-                      <span className="text-small text-text-muted">
-                        {t('wallet.reservedNote', { reserved: format.micros(data.account.reserved.amountMicros, data.account.reserved.currency) })}
-                      </span>
-                      {data.account.owed && data.account.owed.amountMicros > 0 ? (
-                        <span className="text-small text-danger" data-testid="wallet-owed">
-                          {t('wallet.owedNote', { owed: format.micros(data.account.owed.amountMicros, data.account.owed.currency) })}
+                      {data.account.reserved.amountMicros > 0 ? (
+                        <span className="text-small text-text-muted">
+                          {t('wallet.reservedNote', { reserved: balance(data.account.reserved).shown })}
                         </span>
                       ) : null}
-                      {data.account.balance.currency === 'USD' ? (
-                        <span className="text-small text-text-muted" data-testid="wallet-in-dollars">
-                          {t('wallet.inDollars')}
+                      {data.account.owed && data.account.owed.amountMicros > 0 ? (
+                        <span className="text-small text-danger" data-testid="wallet-owed">
+                          {t('wallet.owedNote', { owed: balance(data.account.owed).shown })}
                         </span>
                       ) : null}
                       {data.account.promotional.unspent.amountMicros > 0 ? (
-                        <span className="text-small text-text-muted">{t('wallet.promotional', { amount: format.micros(data.account.promotional.unspent.amountMicros, 'USD') })}</span>
+                        <span className="text-small text-text-muted">{t('wallet.promotional', { amount: balance(data.account.promotional.unspent).shown })}</span>
                       ) : null}
                     </div>
                   </Card>
@@ -1080,10 +1188,10 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
         </Loaded>
 
         {view ? <HeldCard subAccountId={focus} names={names} ourPrices /> : null}
-        <Card data-flat className="-mx-4" title={t('wallet.tab.clients')} data-testid="wallet-section-clients">
+        <Card data-flat className="-mx-4" title={scoped ? t('wallet.tab.clients.here') : t('wallet.tab.clients')} data-testid="wallet-section-clients">
           <Loaded query={boot}>
             {() => <>
-              {active.length > CLIENTS_PER_PAGE || clientSearch ? <Input className="m-3 w-auto" aria-label={t('agency.clients.search')} placeholder={t('agency.clients.search')} value={clientSearch} onChange={e => setClientSearch(e.target.value)} data-testid="wallet-client-search" /> : null}
+              {!scoped && (active.length > CLIENTS_PER_PAGE || clientSearch) ? <Input className="m-3 w-auto" aria-label={t('agency.clients.search')} placeholder={t('agency.clients.search')} value={clientSearch} onChange={e => setClientSearch(e.target.value)} data-testid="wallet-client-search" /> : null}
               {active.length === 0 ? (
                 <EmptyState icon={CreditCard} title={t('wallet.clients.empty')} />
               ) : matches.length === 0 ? <EmptyState icon={CreditCard} title={t('agency.clients.noMatch')} /> : (
@@ -1102,7 +1210,7 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {matches.slice(offset, offset + CLIENTS_PER_PAGE).map((c) => (
+                    {shownClients.map((c) => (
                         <ClientWalletRow
                           key={c.id}
                           id={c.id}
@@ -1116,13 +1224,13 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
                   </TableBody>
                 </Table>
               )}
-              <Pager page={pages.page} nextCursor={offset + CLIENTS_PER_PAGE < matches.length ? String(offset + CLIENTS_PER_PAGE) : null} onNext={pages.next} onPrevious={pages.previous} testId="wallet-client" />
+              {scoped ? null : <Pager page={pages.page} nextCursor={offset + CLIENTS_PER_PAGE < matches.length ? String(offset + CLIENTS_PER_PAGE) : null} onNext={pages.next} onPrevious={pages.previous} testId="wallet-client" />}
             </>}
           </Loaded>
         </Card>
         <Card
           data-flat
-          className="-mx-4"
+          className="-mx-4 max-sm:[&>header]:flex-wrap max-sm:[&>header]:py-2"
           title={t('wallet.tab.usage')}
           data-testid="wallet-section-usage"
           actions={
@@ -1131,7 +1239,7 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
                 <Icon icon={Download} size="sm" />
                 {t('wallet.usage.export')}
               </Button>
-              <UsageBusinessPicker value={usageFor} names={names} onChange={setUsageFor} disabled={wallet.loading} />
+              {scoped ? null : <UsageBusinessPicker value={usageFor} names={names} onChange={setUsageFor} disabled={wallet.loading} />}
             </div>
           }
         >
@@ -1139,10 +1247,9 @@ function AccountWalletContent({ focus }: { focus: string | null }) {
             <UsageTable subAccountId={usageFor === 'all' ? null : usageFor} names={names} ourPrices />
           </div>
         </Card>
-        <Card data-flat className="-mx-4" title={t('wallet.tab.receipts')} data-testid="wallet-section-receipts">
+        <Card data-flat className="-mx-4" title={scoped ? t('wallet.tab.receipts.account') : t('wallet.tab.receipts')} data-testid="wallet-section-receipts">
           <Receipts />
         </Card>
-        <p className="text-small text-text-muted">{t('wallet.final')}</p>
       </div>
       <CapsDialog cap={caps?.cap ?? null} name={caps?.name ?? ''} onClose={() => setCaps(null)} />
     </div>
@@ -1190,7 +1297,6 @@ function TopUpCardOnFile({ subAccountId, current, canSet, forTopUp, cancelTopUp 
         ) : (
           <SkeletonRows rows={1} />
         )}
-        <span className="text-small text-text-muted">{t('wallet.billingCard.description')}</span>
       </div>
       <FormDialog
         open={open}
@@ -1201,7 +1307,6 @@ function TopUpCardOnFile({ subAccountId, current, canSet, forTopUp, cancelTopUp 
         }}
         testId="wallet-billing-card-dialog"
         title={card ? t('account.billing.card.replace') : t('account.billing.card.add')}
-        description={t('wallet.billingCard.description')}
         submit={t('account.billing.card.save')}
         disabled={!step.fieldsUrl || step.check !== null}
         fields={['token']}
@@ -1261,7 +1366,6 @@ function ClientWalletPage({ subAccountId }: { subAccountId: string }) {
     <div className="flex flex-col" data-testid="wallet">
       <PageHeader
         title={t('wallet.title')}
-        description={t('wallet.clientDescription')}
         actions={
           own && canFund ? (
             <Button variant="primary" onClick={() => setOpen(true)} data-testid="top-up-open">
@@ -1278,15 +1382,15 @@ function ClientWalletPage({ subAccountId }: { subAccountId: string }) {
             own ? (
               <Card title={t('wallet.balance')} data-testid="wallet-balance">
                 <div className="flex flex-col gap-1 p-4">
-                  <span className="font-mono text-title-lg text-text" data-testid="wallet-balance-amount">
+                  <span className="font-mono text-title-lg text-text" data-testid="wallet-balance-amount" title={amountOf(format, own.available).exact}>
                     {format.micros(own.available.amountMicros, own.available.currency)}
                   </span>
-                  <span className="text-small text-text-muted">{t('wallet.reservedNote', { reserved: format.micros(own.reserved.amountMicros, own.reserved.currency) })}</span>
+                  {own.reserved.amountMicros > 0 ? <span className="text-small text-text-muted">{t('wallet.reservedNote', { reserved: format.micros(own.reserved.amountMicros, own.reserved.currency) })}</span> : null}
                   {own.paused ? <Notice tone="danger" title={t('wallet.clientPaused')} /> : null}
                 </div>
               </Card>
             ) : (
-              <EmptyState icon={Wallet} title={t('wallet.agencyPays')} description={t('wallet.agencyPaysDescription')} />
+              <EmptyState icon={Wallet} title={t('wallet.agencyPays')} />
             )
           }
         </Loaded>

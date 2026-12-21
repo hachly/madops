@@ -64,18 +64,3 @@ export async function retireBrandHost(migrator: Queryable, brandHost: Pick<Brand
   );
   return rows.length > 0;
 }
-
-export async function appHostsOf(migrator: Queryable, accountId: string): Promise<string[]> {
-  if (!isUuid(accountId)) return [];
-  const { rows } = await migrator.query<{ host: string }>("SELECT host FROM identity.hosts WHERE account_id = $1 AND kind = 'app' AND removed_at IS NULL ORDER BY host", [accountId]);
-  return rows.map((r) => r.host).filter((h) => HOST.test(h));
-}
-
-export async function portalHostsOf(migrator: Queryable, accountId: string, subAccountId: string): Promise<string[]> {
-  if (!isUuid(accountId) || !isUuid(subAccountId)) return [];
-  const { rows } = await migrator.query<{ host: string }>(
-    "SELECT host FROM identity.hosts WHERE account_id = $1 AND removed_at IS NULL AND (kind = 'app' OR (kind = 'portal' AND (sub_account_id IS NULL OR sub_account_id = $2))) ORDER BY host",
-    [accountId, subAccountId],
-  );
-  return rows.map((r) => r.host).filter((h) => HOST.test(h));
-}

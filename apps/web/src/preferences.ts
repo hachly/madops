@@ -4,7 +4,8 @@
 
 import { defaultDensity } from '@mados/ui';
 import { isTimeZone } from '@mados/shared/local-time';
-import { deviceHourCycle, deviceTimeZone, type HourCycle } from './i18n/format.ts';
+import { initialClock } from './i18n/device-clock.ts';
+import type { HourCycle } from './i18n/format.ts';
 import { isLocale, SOURCE_LOCALE, textDirection, type Locale } from './i18n/translator.ts';
 
 export type ThemeChoice = 'light' | 'dark' | 'system';
@@ -12,6 +13,7 @@ export type Density = 'compact' | 'comfortable';
 
 export interface Preferences {
   locale: Locale;
+  dateLocale: string;
   theme: ThemeChoice;
   density: Density;
   timeZone: string;
@@ -20,8 +22,8 @@ export interface Preferences {
 
 export const STORAGE_KEY = 'madops.preferences';
 
-export function defaultPreferences(timeZone = deviceTimeZone()): Preferences {
-  return { locale: SOURCE_LOCALE, theme: 'light', density: defaultDensity, timeZone, hourCycle: deviceHourCycle() };
+export function defaultPreferences(timeZone = initialClock().timeZone): Preferences {
+  return { locale: SOURCE_LOCALE, dateLocale: initialClock().locale, theme: 'system', density: defaultDensity, timeZone, hourCycle: initialClock().hourCycle };
 }
 
 export function parsePreferences(saved: string | null, defaults: Preferences = defaultPreferences()): Preferences {
@@ -37,6 +39,7 @@ export function parsePreferences(saved: string | null, defaults: Preferences = d
   const timeZone = value['timeZone'];
   return {
     locale: isLocale(value['locale']) ? value['locale'] : defaults.locale,
+    dateLocale: defaults.dateLocale,
     theme: pick('theme', ['light', 'dark', 'system'], defaults.theme),
     density: pick('density', ['compact', 'comfortable'], defaults.density),
     timeZone: typeof timeZone === 'string' && isTimeZone(timeZone) ? timeZone : defaults.timeZone,
@@ -48,6 +51,10 @@ export function resolveTheme(choice: ThemeChoice, deviceIsDark: boolean): 'light
   return choice === 'system' ? (deviceIsDark ? 'dark' : 'light') : choice;
 }
 
+export function shownTheme(choice: ThemeChoice): 'light' | 'dark' {
+  return resolveTheme(choice, typeof window !== 'undefined' && typeof window.matchMedia === 'function' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+}
+
 export interface RootElement {
   lang: string;
   dir: string;
@@ -55,7 +62,7 @@ export interface RootElement {
   setAttribute: (name: string, value: string) => void;
 }
 
-const STAFF_PATHS = ['/s/', '/agency', '/operator', '/gallery', '/first-run', '/sign-up', '/l/'] as const;
+const STAFF_PATHS = ['/s/', '/agency', '/operator', '/gallery', '/first-run', '/sign-up', '/sign-in', '/auth/', '/l/'] as const;
 
 export function isPublicPath(pathname: string): boolean {
   return pathname !== '/' && !STAFF_PATHS.some((p) => pathname.startsWith(p));

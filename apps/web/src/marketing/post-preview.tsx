@@ -32,30 +32,25 @@ export function PostPreview({ accounts, link, when }: { accounts: PreviewAccount
   const { t } = useApp();
   const [picked, setPicked] = useState<string | null>(null);
   const account = accounts.find((a) => a.id === picked) ?? accounts[0];
+  if (!account) return null;
   return (
     <Card title={t('marketing.post.preview')} data-testid="post-preview">
       <div className="flex flex-col gap-3 p-3">
-        {!account ? (
-          <p className="text-body text-text-muted">{t('marketing.post.previewEmpty')}</p>
-        ) : (
-          <>
-            {accounts.length > 1 ? (
-              <Select value={account.id} onValueChange={setPicked}>
-                <SelectTrigger aria-label={t('marketing.post.previewAccount')} data-testid="post-preview-account">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {accounts.map((a) => (
-                    <SelectItem key={a.id} value={a.id}>
-                      {t('marketing.post.previewAccountName', { name: a.name, network: a.networkLabel })}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            ) : null}
-            <Version account={account} link={link} when={when} />
-          </>
-        )}
+        {accounts.length > 1 ? (
+          <Select value={account.id} onValueChange={setPicked}>
+            <SelectTrigger aria-label={t('marketing.post.previewAccount')} data-testid="post-preview-account">
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {accounts.map((a) => (
+                <SelectItem key={a.id} value={a.id}>
+                  {t('marketing.post.previewAccountName', { name: a.name, network: a.networkLabel })}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+        ) : null}
+        <Version account={account} link={link} when={when} />
       </div>
     </Card>
   );
@@ -121,7 +116,7 @@ function Version({ account, link, when }: { account: PreviewAccount; link: strin
             leftVideos ? (rules.maxVideos === 0 ? t('marketing.post.previewNoVideos', { network: account.networkLabel }) : t('marketing.post.previewVideosLeft', { count: leftVideos, network: account.networkLabel })) : null,
           ]
             .filter((x) => x !== null)
-            .join(' ')}
+            .join(' · ')}
         </p>
       ) : null}
       {rules?.needsMedia && account.media.length === 0 ? <p className="text-small text-danger">{t(rules.maxImages === 0 ? 'marketing.post.previewNeedsVideo' : rules.maxVideos === 0 ? 'marketing.post.previewNeedsImage' : 'marketing.post.previewNeedsMedia', { network: account.networkLabel })}</p> : null}

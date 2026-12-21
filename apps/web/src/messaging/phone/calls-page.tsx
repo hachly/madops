@@ -97,7 +97,7 @@ function LogCallDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (o
   };
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent title={t('phone.log.add')} description={t('phone.log.addDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={t('phone.log.add')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3">
           <RecordPicker kind={contactKind} label={t('phone.log.contact')} value={contactId} onChange={setContactId} />
           <FieldRow label={t('phone.log.direction')}>
@@ -162,18 +162,15 @@ function CallRow({ call, contacts }: { call: Call; contacts: ReturnType<typeof u
           {call.contactId ? <ContactLabel row={contacts.rows.get(call.contactId)} loading={contacts.loading} className="truncate text-body-medium text-text" /> : <Mono>{displayPhone(otherParty(call))}</Mono>}
         </span>
       </TableCell>
-      <TableCell>
-        <Mono className="text-mono-meta text-text-secondary">{displayPhone(otherParty(call))}</Mono>
-      </TableCell>
+      <TableCell>{call.contactId ? <Mono className="text-mono-meta text-text-secondary">{displayPhone(otherParty(call))}</Mono> : null}</TableCell>
       <TableCell>
         <span className="flex items-center gap-1">
           <Badge tone={TONE[call.status] ?? 'neutral'}>{t(`phone.status.${call.status}` as MessageKey)}</Badge>
           {call.logged ? <Badge>{t('phone.log.loggedBadge')}</Badge> : null}
         </span>
-        {call.noVoicemail ? <span className="block text-caption text-text-muted" data-testid="call-no-voicemail">{t('conversations.call.noVoicemail')}</span> : null}
         {call.outcome ? <span className="block text-caption text-text-muted">{call.outcome}</span> : null}
       </TableCell>
-      <TableCell>{call.userId ? <PersonName userId={call.userId} /> : call.answeredBy ? <PersonName userId={call.answeredBy} /> : <span className="text-text-muted">{t('phone.log.nobody')}</span>}</TableCell>
+      <TableCell>{call.userId ? <PersonName userId={call.userId} /> : call.answeredBy ? <PersonName userId={call.answeredBy} /> : null}</TableCell>
       <TableCell>
         <Mono className="text-mono-meta">{length > 0 ? clock(length) : t('phone.log.noLength')}</Mono>
       </TableCell>
@@ -232,7 +229,6 @@ function CallItem({ call, contacts }: { call: Call; contacts: ReturnType<typeof 
               </span>
             ) : null}
           </div>
-          {call.noVoicemail ? <span className="text-caption text-text-muted" data-testid="call-no-voicemail">{t('conversations.call.noVoicemail')}</span> : null}
           {call.outcome ? <span className="text-caption text-text-muted">{call.outcome}</span> : null}
         </div>
         <Button
@@ -273,7 +269,6 @@ function CallLog({ subAccountId }: { subAccountId: string }) {
         <PageHeader
           className="p-0 md:px-0"
           title={t('phone.log.title')}
-          description={t('phone.log.description')}
           actions={
             <>
               <Button asChild variant="ghost">
@@ -305,7 +300,7 @@ function CallLog({ subAccountId }: { subAccountId: string }) {
             </>
           }
         />
-        <SetupCard id="phone" subAccountId={subAccountId} missing={numbers.data ? numbers.data.numbers.length === 0 : undefined} title={t('phone.setup.title')} description={t('phone.setup.description')} action={t('phone.setup.action')} section="phone-numbers" />
+        <SetupCard id="phone" subAccountId={subAccountId} missing={numbers.data ? numbers.data.numbers.length === 0 : undefined} title={t('phone.setup.title')} action={t('phone.setup.action')} section="phone-numbers" />
         {page.error ? (
           <Notice
             tone="danger"
@@ -324,7 +319,7 @@ function CallLog({ subAccountId }: { subAccountId: string }) {
             ))}
           </div>
         ) : calls.length === 0 ? (
-          <EmptyState icon={Phone} title={t('phone.log.empty')} description={t('phone.log.emptyDescription')} />
+          <EmptyState icon={Phone} title={t('phone.log.empty')} />
         ) : !wide ? (
           <ul aria-label={t('phone.log.title')} className="-mt-2 flex flex-col">
             {calls.map((call) => (

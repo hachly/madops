@@ -8,7 +8,7 @@ import { useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
 import { useApp } from '../app-context.tsx';
 import { BusinessProfileEditor } from './listings.tsx';
-import { TabPage, Teaching } from './parts.tsx';
+import { PageTitle, TabPage, Teaching } from './parts.tsx';
 import { ConnectSiteDialog } from './review-sites-section.tsx';
 
 export function GoogleProfileTab() {
@@ -22,10 +22,7 @@ export function GoogleProfileTab() {
   const loading = sites.data === undefined || sources.data === undefined;
   return (
     <TabPage testId="reputation-google-profile">
-      <header className="flex flex-col gap-0.5">
-        <h2 className="text-title-sm text-text">{site?.label ?? t('reputation.tab.google-profile')}</h2>
-        <p className="text-body text-text-muted">{t('reputation.google.description')}</p>
-      </header>
+      <PageTitle title={t('reputation.tab.google-profile')} />
       {loading ? (
         <Skeleton className="h-64 w-full rounded-lg" />
       ) : source ? (
@@ -35,7 +32,6 @@ export function GoogleProfileTab() {
           <Teaching
             icon={Store}
             title={t('reputation.google.emptyTitle')}
-            description={t('reputation.google.emptyDescription')}
             action={
               <div className="flex flex-col items-center gap-3">
                 <Button variant="primary" onClick={() => (site ? setConnecting(site.name) : setUnavailable(true))} data-testid="google-connect">

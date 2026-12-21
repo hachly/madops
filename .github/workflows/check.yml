@@ -33,21 +33,8 @@ jobs:
           --health-interval 2s
           --health-timeout 3s
           --health-retries 30
-      meilisearch:
-        image: getmeili/meilisearch:v1.55.0@sha256:ff546679970126f8822e15d1b6a06bfbff1f2ce2e43f810cfb5258012f92de5c
-        env:
-          MEILI_ENV: development
-          MEILI_NO_ANALYTICS: "true"
-        ports:
-          - 7700:7700
-        options: >-
-          --health-cmd "curl --fail --silent http://127.0.0.1:7700/health"
-          --health-interval 2s
-          --health-timeout 3s
-          --health-retries 30
     env:
       DATABASE_URL: postgres://mados@127.0.0.1:5432/mados
-      MEILI_URL: http://127.0.0.1:7700
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

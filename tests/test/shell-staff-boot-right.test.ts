@@ -58,7 +58,7 @@ it('opens the agency for the Owner without loading the client catalogue until th
 it.each([
   { who: 'Acme Admin', agency: false },
   { who: staff, agency: true },
-])('shows the switcher allowed by the actual Account role and business grant for $who', async ({ who, agency }) => {
+])('shows only the businesses the actual Account role and business grant allow for $who', async ({ who, agency }) => {
   const places = await checkAuthority(who, agency);
   if (agency) expect(places).toEqual(['Acme']);
   const contacts = await rest(h, who, 'Acme').call('contacts.list', { limit: 1 });
@@ -70,6 +70,15 @@ it.each([
   const reads = listReads(page);
   try {
     await page.goto(browser.path('Acme', 'contacts'));
+    if (!agency) {
+      await page.locator('nav a[data-module="home"]').first().waitFor();
+      await page.waitForLoadState('networkidle');
+      expect(await page.getByTestId('sub-account-switcher').count(), 'one business and no Account scope: its name stands alone, with no switcher').toBe(0);
+      expect(await page.getByText('Birch', { exact: true }).count()).toBe(0);
+      expect(await page.getByTestId('agency-view-link').count()).toBe(0);
+      expect(reads, 'the business shell does not retrieve 200 Account clients').not.toContain('200');
+      return;
+    }
     await page.getByTestId('sub-account-switcher').click();
     await page.getByRole('menu').getByText('Acme', { exact: true }).waitFor();
     await page.waitForLoadState('networkidle');

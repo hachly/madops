@@ -349,7 +349,7 @@ export async function seedDemo(h: Harness): Promise<DemoPart[]> {
     }
     const settle = async (contactId: string) => {
       for (let i = 0; i < 40; i++) {
-        const list = await demo.call<{ conversations: { id: string }[] }>('Sam', 'Acme', 'conversations.list', { contactId });
+        const list = await demo.call<{ conversations: { id: string }[] }>('Sam', 'Acme', 'conversations.list', { filter: { contactId } });
         if (list.conversations.length > 0) return;
         await new Promise((resolve) => setTimeout(resolve, 250));
       }
@@ -387,7 +387,7 @@ export async function seedDemo(h: Harness): Promise<DemoPart[]> {
       format: 1,
       triggers: [{ id: 'tag-new-lead', kind: 'tag.added', options: { tag: 'new lead' }, filter: null, start: 'task' }],
       steps: [
-        { id: 'task', kind: 'task', title: 'Call the new lead', assignee: 'owner', dueIn: { amount: 1, unit: 'days' }, next: 'wait' },
+        { id: 'task', kind: 'task', title: 'Call the new lead', assignee: 'owner', otherwise: demo.userId('Sam'), dueIn: { amount: 1, unit: 'days' }, next: 'wait' },
         { id: 'wait', kind: 'wait', for: { amount: 1, unit: 'days' }, next: 'note' },
         { id: 'note', kind: 'note', body: 'Followed up by the New lead follow-up workflow.', next: 'tag' },
         { id: 'tag', kind: 'tags', action: 'add', tags: ['contacted'], next: null },
@@ -404,6 +404,16 @@ export async function seedDemo(h: Harness): Promise<DemoPart[]> {
       enrolled = (await demo.call<{ enrollments: unknown[] }>(OWNER, 'Acme', 'workflows.enrollments.list', { workflowId: made.id })).enrollments.length;
     }
     return `New lead follow-up published with ${enrolled} Contacts enrolled, and a draft`;
+  });
+
+  await demo.part("Acme's email sender", async () => {
+    const admin = 'Acme Admin';
+    let domain = await demo.call<{ id: string; canSend: boolean; records: { type: string; host: string; value: string }[] }>(admin, 'Acme', 'email-domains.create', { domain: 'acme.example' });
+    demo.h.fakes.dns.publish(domain.records.map((r) => ({ type: r.type, host: r.host, value: r.value })));
+    domain = await demo.call(admin, 'Acme', 'email-domains.verify', { id: domain.id });
+    if (!domain.canSend) throw new Error('acme.example did not verify');
+    await demo.call(admin, 'Acme', 'email-senders.create', { address: 'hello@acme.example', displayName: 'Acme' });
+    return 'hello@acme.example on a verified acme.example';
   });
 
   await demo.part('Acme calendar and bookings', async () => {
@@ -430,16 +440,6 @@ export async function seedDemo(h: Harness): Promise<DemoPart[]> {
     }
     if (made === 0) throw new Error(`the calendar was made but no booking was: ${problems[0] ?? ''}`);
     return `Discovery call with ${made} bookings`;
-  });
-
-  await demo.part("Acme's email sender", async () => {
-    const admin = 'Acme Admin';
-    let domain = await demo.call<{ id: string; canSend: boolean; records: { type: string; host: string; value: string }[] }>(admin, 'Acme', 'email-domains.create', { domain: 'acme.example' });
-    demo.h.fakes.dns.publish(domain.records.map((r) => ({ type: r.type, host: r.host, value: r.value })));
-    domain = await demo.call(admin, 'Acme', 'email-domains.verify', { id: domain.id });
-    if (!domain.canSend) throw new Error('acme.example did not verify');
-    await demo.call(admin, 'Acme', 'email-senders.create', { address: 'hello@acme.example', displayName: 'Acme' });
-    return 'hello@acme.example on a verified acme.example';
   });
 
   await demo.part('Acme product and invoice', async () => {

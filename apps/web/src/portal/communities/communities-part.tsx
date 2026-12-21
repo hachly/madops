@@ -64,7 +64,6 @@ export function CommunitiesPart({ subAccountId }: { subAccountId: string }) {
         empty={(d) => d.communities.length === 0}
         icon={UsersRound}
         emptyTitle={t('portal.communities.empty')}
-        emptyDescription={t('portal.communities.emptyDescription')}
         emptyAction={
           <Button variant="primary" onClick={() => setMaking(true)}>
             {t('portal.community.new')}
@@ -132,7 +131,6 @@ export function CommunitiesPart({ subAccountId }: { subAccountId: string }) {
             </SelectContent>
           </Select>
         </FieldRow>
-        <p className="text-small text-text-muted">{t('portal.community.privateHint')}</p>
       </NameDialog>
     </div>
   );

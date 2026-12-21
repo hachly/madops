@@ -310,8 +310,6 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
       <div className="flex min-w-0 flex-col gap-4 lg:col-span-2">
         <ApprovalRequired error={error} />
         {error && error.code !== 'approval_required' ? <Notice tone="danger" title={error.message} data-testid="post-error" /> : null}
-        {p?.approvalComment && p.approval === 'rejected' ? <Notice tone="danger" title={t('marketing.post.rejectedNote')} description={p.approvalComment} /> : null}
-        {outside ? <Notice title={t('marketing.post.outsideNote')} /> : null}
         <Card title={t('marketing.post.accounts')}>
           <div className="flex flex-col gap-2 p-3">
             {accounts.data && usable.length === 0 ? (
@@ -368,7 +366,7 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
                 </div>
               </div>
               <div className="flex items-start gap-1">
-                <Textarea ref={textField} id="post-text" rows={6} className="flex-1" value={draft.text} readOnly={!open} onChange={(e) => set({ text: e.target.value })} placeholder={t('marketing.post.textPlaceholder')} data-testid="post-text" />
+                <Textarea ref={textField} id="post-text" rows={6} className="flex-1" value={draft.text} readOnly={!open} onChange={(e) => set({ text: e.target.value })} data-testid="post-text" />
                 {open ? <WriteWithAi compact adapter={textareaAdapter(() => textField.current, () => draftNow.current.text, writeText)} example={t('marketing.post.writeAiText')} place={maxText === null ? { kind: 'social-post' } : { kind: 'social-post', maxCharacters: maxText }} testId="post-text-write-ai" /> : null}
               </div>
               <FilledPreview
@@ -519,9 +517,6 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
                           <SelectItem value="following">{t('marketing.post.seriesFollowing', { count: later.length })}</SelectItem>
                         </SelectContent>
                       </Select>
-                      <p className="text-small text-text-muted" data-testid="post-series-hint">
-                        {scope === 'following' ? t('marketing.post.seriesFollowingHint', { count: later.length }) : t('marketing.post.seriesThisHint')}
-                      </p>
                     </>
                   ) : null}
                 </div>
@@ -549,10 +544,10 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
           </Card>
         ) : null}
         {!outside ? <PostPreview accounts={previewsAsGoing} link={draft.link} when={previewAt ? zf.dateTime(new Date(previewAt)) : null} /> : null}
-        {p && !isNew ? <ApprovalCard campaignId={p.id} approval={p.approval} request={p.approvalRequest} contentVersion={p.contentVersion} open={open} beforeAsk={async () => (await save()) !== null} /> : null}
+        {p && !isNew ? <ApprovalCard campaignId={p.id} request={p.approvalRequest} contentVersion={p.contentVersion} open={open} beforeAsk={async () => (await save()) !== null} /> : null}
         <Card title={t('marketing.post.notes')}>
           <div className="flex flex-col gap-2 p-3">
-            <Textarea aria-label={t('marketing.post.notes')} rows={3} value={draft.notes} onChange={(e) => set({ notes: e.target.value })} placeholder={t('marketing.post.notesPlaceholder')} data-testid="post-notes" />
+            <Textarea aria-label={t('marketing.post.notes')} rows={3} value={draft.notes} onChange={(e) => set({ notes: e.target.value })} data-testid="post-notes" />
             <div className="flex flex-wrap gap-1">
               {draft.tags.map((tag) => (
                 <Tag key={tag} removeLabel={t('marketing.post.removeTag', { tag })} onRemove={() => set({ tags: draft.tags.filter((x) => x !== tag) })}>
@@ -642,17 +637,15 @@ function Post({ subAccountId, postId }: { subAccountId: string; postId: string }
       <SaveAsTemplateDialog
         open={savingTemplate}
         onClose={() => setSavingTemplate(false)}
-        type="social"
         defaultName={draft.text.trim().split('\n')[0]?.slice(0, 80) ?? ''}
         tool="campaign-templates.create"
         input={(name) => ({ name, campaignId: postId })}
         refresh={['campaign-templates.list']}
         testPrefix="template"
       >
-        <p className="text-small text-text-muted">{t('marketing.templates.saveDescription')}</p>
       </SaveAsTemplateDialog>
       <Dialog open={deleting} onOpenChange={setDeleting}>
-        <DialogContent title={t('marketing.post.delete')} description={p && !NOT_GONE.includes(p.status) ? t('marketing.post.deletePublished') : t('marketing.post.deleteDraft')} closeLabel={t('shell.close')}>
+        <DialogContent title={t('marketing.post.delete')} {...(p && !NOT_GONE.includes(p.status) ? { description: t('marketing.post.deletePublished') } : {})} closeLabel={t('shell.close')}>
           <div className="flex flex-wrap justify-end gap-2">
             <Button variant="ghost" onClick={() => setDeleting(false)}>
               {t('records.cancel')}

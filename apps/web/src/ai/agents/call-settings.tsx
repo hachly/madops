@@ -27,7 +27,7 @@ export function CallSettingsCard({ agent }: { agent: LiveAgent }) {
   const d = s.draft;
   const set = (patch: Partial<typeof d>) => s.setDraft({ ...d, ...patch });
   return (
-    <SectionCard id="call-settings" title={t('ai.builder.callSettings')} description={t('ai.builder.callSettingsHint')} summary={agent.voice?.on ? t('ai.builder.callSettingsSummary', { minutes: String(agent.voice.maxMinutes) }) : t('ai.builder.callsOffShort')} {...(agent.voice?.on ? { state: s } : {})}>
+    <SectionCard id="call-settings" title={t('ai.builder.callSettings')} summary={agent.voice?.on ? t('ai.builder.callSettingsSummary', { minutes: String(agent.voice.maxMinutes) }) : t('ai.builder.callsOffShort')} {...(agent.voice?.on ? { state: s } : {})}>
       {!agent.voice?.on ? (
         <CallsOff />
       ) : (
@@ -89,9 +89,6 @@ export function NoticesCard({ agent }: { agent: LiveAgent }) {
             <Switch checked={d.aiNotice !== null} onCheckedChange={(on) => s.setDraft({ ...d, aiNotice: on ? (saidNotice ?? t('ai.builder.aiNoticeDefault')) : null })} data-testid="notice-ai-switch" />
             {t('ai.builder.aiNoticeOn')}
           </label>
-          <p className="text-small text-text-muted" data-testid="notice-ai-hint">
-            {t('ai.builder.aiNoticeHint')}
-          </p>
           {d.aiNotice !== null ? (
             <Field label={t('ai.builder.aiNoticeWords')} htmlFor="notice-ai" error={s.problem('aiNotice')}>
               <Textarea id="notice-ai" rows={2} value={d.aiNotice} onChange={(e) => s.setDraft({ ...d, aiNotice: e.target.value })} data-testid="notice-ai" />
@@ -143,7 +140,7 @@ export function AdvancedCard({ agent }: { agent: LiveAgent }) {
   const options = useAgentOptions();
   const models = options?.models ?? [];
   return (
-    <SectionCard id="advanced" title={t('ai.builder.advanced')} description={t('ai.builder.advancedHint')} summary={null}>
+    <SectionCard id="advanced" title={t('ai.builder.advanced')} summary={null}>
       <Field label={t('ai.builder.brain')} htmlFor="advanced-model">
         <Select value={agent.model} onValueChange={(next) => {
           if (models.includes(next)) void act({ tool: 'live-ai-agents.update', input: { id: agent.id, model: next }, done: () => t('ai.builder.savedAdvanced'), refresh: AGENT_READS });

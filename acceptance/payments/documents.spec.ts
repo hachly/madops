@@ -312,7 +312,9 @@ export default {
     expect.ok(completed.sha256 !== null, 'its signed PDF is frozen with its hash');
     await settle(h);
     for (const [who, address] of [['Ada', a.email], ['Bob', b.email]] as const) {
-      expect.ok(mailTo(h, address, mark).some((m) => /signed/i.test(textOf(m))), `${who} gets the signed PDF`);
+      const mail = mailTo(h, address, mark).find((m) => /signed/i.test(textOf(m)));
+      const pdf = (mail?.attachments ?? []).find((f) => f.contentType === 'application/pdf');
+      expect.ok(pdf !== undefined && sha(pdf.contentBase64) === completed.sha256, `${who} gets the signed PDF: ${JSON.stringify((mail?.attachments ?? []).map((f) => f.fileName))}`);
     }
     const history = completed.history;
     for (const [who, id, browser] of [['Ada', a.id, 'Edge'], ['Bob', b.id, 'iPhone']] as const) {

@@ -23,7 +23,7 @@ import {
   waitMessage,
   without,
 } from '../_support/messaging.ts';
-import { attentionMentions } from '../_support/money.ts';
+import { attentionLacks, attentionMentions } from '../_support/money.ts';
 import { wallet } from '../_support/phone.ts';
 import { withEmptyWallet } from '../_support/wallet.ts';
 import { ADMIN, OWNER, R, ada, approve, call, cast, done, entries, forbidden, lastEntry, mentions, poll, refused, rest, shaped, userId, withRole, ident } from '../_support/steps.ts';
@@ -184,7 +184,9 @@ export default {
       const message = await sms(h, expect, a.id, 'Your order is ready');
       expect.equal(message.status, 'blocked', `the SMS is not sent: it shows as blocked, got ${message.status}`);
       expect.equal(smsTo(h, mark, ident(h, '+12025550143')).length, 0, 'nothing reaches the fake SMS provider');
-      await attentionMentions(expect, h, USER, ['wallet', 'top up'], 'Needs attention says the Wallet is empty, with a way to fund it', 'Acme');
+      mentions(expect, message.statusDetail ?? '', ['wallet'], 'the message says the Wallet is empty');
+      await attentionMentions(expect, h, OWNER, ['wallet', 'top up'], "the Owner's Needs attention says the Wallet is empty, with a way to fund it", 'Acme');
+      await attentionLacks(expect, h, USER, ['wallet'], "Sam, who cannot top up, gets no Wallet item in his Needs attention", 'Acme');
     });
   },
   'conversations.send.ac3': async ({ h, expect }) => {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Badge, Button, Card, EmptyState, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton } from '@mados/ui';
+import { Badge, Button, Card, Checkbox, EmptyState, FieldRow, Icon, Input, Mono, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Sheet, SheetContent, Skeleton } from '@mados/ui';
 import { useParams } from '@tanstack/react-router';
 import { Activity, ClipboardList, Code2, Eye, EyeOff, KeyRound, Plus, RefreshCw, X } from 'lucide-react';
 import { useState } from 'react';
@@ -34,7 +34,7 @@ interface CapturedForm {
   formId: string | null;
 }
 
-const READS = ['sites.tracking.get', 'sites.tracking.forms.list', 'sites.tracking.settings.get', 'sites.tracking.events.list', 'sites.tracking.secret.get'];
+const READS = ['sites.tracking.forms.list', 'sites.tracking.settings.get', 'sites.tracking.events.list', 'sites.tracking.secret.get'];
 const REGIONS = ['eu', 'uk', 'us', 'other'] as const;
 const MODES = ['ask', 'notice', 'off'] as const;
 type Settings = ToolOutput<'sites.tracking.settings.get'>;
@@ -51,23 +51,23 @@ const hostOf = (url: string) => {
 
 export function ExternalTrackingSection() {
   const { t } = useApp();
-  const tracking = useToolQuery('sites.tracking.get', {});
+  const [capture, setCapture] = useState(false);
+  const tracking = useToolQuery('sites.tracking.settings.get', capture ? { capture } : {});
   const forms = useToolQuery('sites.tracking.forms.list', {});
   const [mapping, setMapping] = useState<string | null>(null);
   const open = forms.data?.forms.find((f) => f.formKey === mapping) ?? null;
   return (
     <div className="flex flex-col gap-4" data-testid="external-tracking">
-      <SectionHeader title={t('settings.section.external-tracking')} description={t('settings.section.external-tracking.description')} />
+      <SectionHeader title={t('settings.section.external-tracking')} />
       <ReadOnlyNotice />
       {tracking.error && !tracking.data ? <ReadError error={tracking.error} onRetry={() => void tracking.refresh()} /> : null}
-      {tracking.data ? <ScriptCard tracking={tracking.data} /> : tracking.error ? null : <Skeleton className="h-32 w-full" />}
-      {tracking.data?.siteKey ? <ConsentCard /> : null}
+      {tracking.data ? <ScriptCard tracking={tracking.data} capture={capture} setCapture={setCapture} /> : tracking.error ? null : <Skeleton className="h-32 w-full" />}
+      {tracking.data?.siteKey ? <ConsentCard settings={tracking.data} /> : null}
       {tracking.data?.siteKey ? <EventsCard /> : null}
       <Card title={t('sites.tracking.forms')}>
         <div className="flex flex-col gap-2 p-3">
-          <p className="text-body text-text-muted">{t('sites.tracking.formsDescription')}</p>
           {forms.error && !forms.data ? <ReadError error={forms.error} onRetry={() => void forms.refresh()} /> : null}
-          {forms.data && forms.data.forms.length === 0 ? <EmptyState icon={ClipboardList} title={t('sites.tracking.noForms')} description={t('sites.tracking.noFormsDescription')} /> : null}
+          {forms.data && forms.data.forms.length === 0 ? <EmptyState icon={ClipboardList} title={t('sites.tracking.noForms')} /> : null}
           {forms.data && forms.data.forms.length > 0 ? (
             <ul className="flex flex-col divide-y divide-border rounded-md border border-border" data-testid="captured-forms">
               {forms.data.forms.map((f) => {
@@ -105,7 +105,7 @@ export function ExternalTrackingSection() {
   );
 }
 
-function ScriptCard({ tracking }: { tracking: Tracking }) {
+function ScriptCard({ tracking, capture, setCapture }: { tracking: Tracking; capture: boolean; setCapture: (enabled: boolean) => void }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
   const [host, setHost] = useState('');
@@ -160,6 +160,12 @@ function ScriptCard({ tracking }: { tracking: Tracking }) {
     <Card title={t('sites.tracking.script')}>
       <div className="flex flex-col gap-3 p-3">
         <p className="text-body text-text-muted">{t('sites.tracking.scriptDescription')}</p>
+        {tracking.code ? (
+          <label className="flex items-center gap-2 text-small">
+            <Checkbox checked={capture} onCheckedChange={(value) => setCapture(value === true)} />
+            {t('sites.tracking.capture')}
+          </label>
+        ) : null}
         {error && !error.fieldMessage('hosts') ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.message} /> : null}
         {tracking.code ? (
           <div className="flex items-start gap-2 rounded-md border border-border bg-surface-subtle p-2">
@@ -220,9 +226,7 @@ function ScriptCard({ tracking }: { tracking: Tracking }) {
                 </li>
               ))}
             </ul>
-          ) : (
-            <p className="text-small text-text-muted">{t('sites.tracking.noHosts')}</p>
-          )}
+          ) : null}
         </div>
         <form
           className="flex flex-col gap-1"
@@ -245,10 +249,9 @@ function ScriptCard({ tracking }: { tracking: Tracking }) {
   );
 }
 
-function ConsentCard() {
+function ConsentCard({ settings }: { settings: Settings }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
-  const read = useToolQuery('sites.tracking.settings.get', {});
   const [error, setError] = useState<ToolCallError | null>(null);
   const save = async (settings: Settings, region: (typeof REGIONS)[number], mode: (typeof MODES)[number]) => {
     const done = await change({
@@ -268,13 +271,9 @@ function ConsentCard() {
   return (
     <Card title={t('sites.tracking.consent')}>
       <div className="flex flex-col gap-3 p-3" data-testid="tracking-consent">
-        <p className="text-body text-text-muted">{t('sites.tracking.consentDescription')}</p>
-        {read.error && !read.data ? <ReadError error={read.error} onRetry={() => void read.refresh()} /> : null}
         {error && !REGIONS.some((r) => error.fieldMessage(`consent.${r}`)) ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.message} /> : null}
-        {read.data ? (
           <div className="grid gap-x-4 gap-y-2 sm:grid-cols-2">
             {REGIONS.map((region) => {
-              const settings = read.data as Settings;
               const held = settings.floor[region] === 'ask';
               return (
                 <FieldRow key={region} label={t(`sites.consent.region.${region}` as MessageKey)} htmlFor={`tracking-consent-${region}`} error={error?.fieldMessage(`consent.${region}`) ?? null}>
@@ -291,15 +290,11 @@ function ConsentCard() {
                         ))}
                       </SelectContent>
                     </Select>
-                    {held ? <span className="text-caption text-text-muted">{t('sites.consent.lawKeepsAsk')}</span> : null}
                   </div>
                 </FieldRow>
               );
             })}
           </div>
-        ) : read.error ? null : (
-          <Skeleton className="h-24 w-full" />
-        )}
         <div className="flex flex-col gap-1">
           <p className="text-small text-text-muted">{t('sites.tracking.consentCode')}</p>
           <CodeLine code="pst.consent({ analytics: true })" />
@@ -325,11 +320,9 @@ function EventsCard() {
   return (
     <Card title={t('sites.tracking.events')}>
       <div className="flex flex-col gap-3 p-3" data-testid="tracking-events">
-        <p className="text-body text-text-muted">{t('sites.tracking.eventsDescription')}</p>
         <div className="flex flex-col gap-1">
           <p className="text-small-medium text-text">{t('sites.tracking.trackCode')}</p>
           <CodeLine code="pst.track('Pricing viewed', { plan: 'pro' })" />
-          <p className="text-caption text-text-muted">{t('sites.tracking.trackHint')}</p>
         </div>
         <div className="flex flex-col gap-1">
           <p className="text-small-medium text-text">{t('sites.tracking.identifyCode')}</p>
@@ -340,7 +333,7 @@ function EventsCard() {
         <div className="flex flex-col gap-1">
           <h3 className="text-body-medium text-text">{t('sites.tracking.recent')}</h3>
           {events.error && !events.data ? <ReadError error={events.error} onRetry={() => void events.refresh()} /> : null}
-          {events.data && events.data.events.length === 0 ? <EmptyState icon={Activity} title={t('sites.tracking.noEvents')} description={t('sites.tracking.noEventsDescription')} /> : null}
+          {events.data && events.data.events.length === 0 ? <EmptyState icon={Activity} title={t('sites.tracking.noEvents')} /> : null}
           {events.data && events.data.events.length > 0 ? (
             <ul className="flex flex-col divide-y divide-border rounded-md border border-border" data-testid="tracking-event-list">
               {events.data.events.map((event) => (
@@ -472,7 +465,7 @@ function MappingForm({ form, onDone }: { form: CapturedForm; onDone: () => void 
   const custom = useToolQuery('custom-fields.list', { kind: 'contact' });
   const [mapping, setMapping] = useState<Record<string, string>>(form.mapping);
   const [error, setError] = useState<ToolCallError | null>(null);
-  if (!form.capturable) return <Notice tone="warning" title={t('sites.tracking.cannot')} description={form.reason ?? t('sites.tracking.cannotDescription')} data-testid="captured-form-reason" />;
+  if (!form.capturable) return <Notice tone="warning" title={t('sites.tracking.cannot')} description={form.reason} data-testid="captured-form-reason" />;
   const choices = [...CONTACT_FIELDS.map((key) => ({ value: key, label: t(`sites.contactField.${key}` as MessageKey) })), ...(custom.data?.fields ?? []).map((f) => ({ value: f.key, label: f.name }))];
   const save = async () => {
     const done = await change({
@@ -497,7 +490,6 @@ function MappingForm({ form, onDone }: { form: CapturedForm; onDone: () => void 
       }}
       data-testid="captured-form-mapping"
     >
-      <p className="text-body text-text-muted">{t('sites.tracking.mapDescription')}</p>
       {error?.beyond('mapping') ? <Notice tone="danger" title={t('sites.page.notSaved')} description={error.beyond('mapping')} /> : null}
       {form.fields.map((name) => (
         <FieldRow key={name} label={<Mono className="text-mono-meta">{name}</Mono>} htmlFor={`map-${name}`} error={error?.fieldMessage(`mapping.${name}`) ?? null}>

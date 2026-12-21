@@ -22,13 +22,13 @@ const READS = ['ad-accounts.list', 'ad-accounts.get', 'ad-conversions.list'];
 const EVENTS = ['form-lead', 'booking', 'opportunity-won', 'payment'] as const;
 
 export function AdAccountsSection() {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const { change } = useSettingsChange();
   const list = useToolQuery('ad-accounts.list', {});
   const [connecting, setConnecting] = useState<string | null>(null);
   return (
     <div className="flex flex-col gap-4" data-testid="ad-accounts">
-      <SectionHeader title={t('settings.section.ad-accounts')} description={t('settings.section.ad-accounts.description')} />
+      <SectionHeader title={t('settings.section.ad-accounts')} />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" onClick={() => setConnecting('')} data-testid="connect-ad-account">
           <Icon icon={Plus} size="sm" />
@@ -36,13 +36,13 @@ export function AdAccountsSection() {
         </Button>
       </div>
       <ReadOnlyNotice />
-      <ReadState query={list} empty={(d) => d.adAccounts.length === 0} icon={Megaphone} emptyTitle={t('marketing.adAccounts.empty')} emptyDescription={t('marketing.adAccounts.emptyDescription')} testId="ad-accounts">
+      <ReadState query={list} empty={(d) => d.adAccounts.length === 0} icon={Megaphone} emptyTitle={t('marketing.adAccounts.empty')} testId="ad-accounts">
         {(d) => (
           <div className="flex flex-col gap-3">
             {d.adAccounts.map((a) => (
               <Card key={a.id} title={`${a.name} · ${a.networkLabel}`} actions={<StatusBadge status={a.status} />} data-testid={`ad-account-${a.name}`}>
                 <div className="flex flex-col gap-3 p-3">
-                  <p className="text-small text-text-muted">{t('marketing.adAccounts.facts', { currency: a.currency, zone: a.timeZone, when: format.date(new Date(a.connectedAt)) })}</p>
+                  <p className="text-small text-text-muted">{t('marketing.adAccounts.facts', { currency: a.currency, zone: a.timeZone })}</p>
                   {a.statusReason ? <Notice tone="danger" title={a.statusReason} /> : null}
                   <MakesAdsNote account={a} network={a.networkLabel} />
                   <div className="flex flex-wrap items-center gap-2">
@@ -237,7 +237,7 @@ function ConnectAdDialog({ network: start, onClose }: { network: string | null; 
   };
   return (
     <Dialog open={start !== null} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('marketing.adAccounts.connect')} description={t('marketing.adAccounts.connectDescription')} closeLabel={t('shell.close')} data-testid="connect-ad-dialog">
+      <DialogContent title={t('marketing.adAccounts.connect')} closeLabel={t('shell.close')} data-testid="connect-ad-dialog">
         <div className="flex flex-col gap-3">
           <Select value={network} onValueChange={(v) => { setNetwork(v); setLink(null); setCode(''); setAccountId(''); setError(null); }}>
             <SelectTrigger aria-label={t('marketing.accounts.network')} data-testid="connect-ad-network">
@@ -258,10 +258,9 @@ function ConnectAdDialog({ network: start, onClose }: { network: string | null; 
               <span className="text-text-muted">{t('marketing.adAccounts.onlyIdHint')}</span>
             </label>
           ) : null}
-          {chosen?.closedToOutsideAgents ? <p className="text-small text-text-muted">{t('marketing.accounts.closedNote')}</p> : null}
           <Button variant="primary" disabled={!network} onClick={() => disclosure.ask(googleFeatureOf(network), () => void signIn())} data-testid="connect-ad-sign-in">
             <Icon icon={ExternalLink} size="sm" />
-            {t('marketing.accounts.signIn', { network: chosen?.label ?? network })}
+            {chosen ? t('marketing.accounts.signIn', { network: chosen.label }) : t('marketing.accounts.pickNetwork')}
           </Button>
           {link && !chosen?.signIn ? (
             <form
@@ -346,7 +345,7 @@ export function AdAudiences() {
           {t('marketing.audiences.new')}
         </Button>
       </div>
-      <ReadState query={list} empty={(d) => d.audiences.length === 0} icon={Users} emptyTitle={t('marketing.audiences.empty')} emptyDescription={t('marketing.audiences.emptyDescription')} testId="audiences">
+      <ReadState query={list} empty={(d) => d.audiences.length === 0} icon={Users} emptyTitle={t('marketing.audiences.empty')} testId="audiences">
         {(d) => (
           <Table data-testid="audiences-table">
             <TableHeader>
@@ -386,7 +385,7 @@ export function AdAudiences() {
         )}
       </ReadState>
       <Dialog open={making} onOpenChange={setMaking}>
-        <DialogContent title={t('marketing.audiences.new')} description={t('marketing.audiences.description')} closeLabel={t('shell.close')}>
+        <DialogContent title={t('marketing.audiences.new')} closeLabel={t('shell.close')}>
           <form
             className="flex flex-col gap-3"
             onSubmit={(e) => {

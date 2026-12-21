@@ -27,7 +27,7 @@ export function ReviewsAi() {
   const settings = useToolQuery('reputation.settings.get', {});
   return (
     <div className="flex flex-col gap-6" data-testid="reputation-reviews-ai">
-      <SectionTitle title={t('reputation.settings.section.reviews-ai')} description={t('reputation.ai.description')} />
+      <SectionTitle title={t('reputation.settings.section.reviews-ai')} />
       <ReadOnlyNotice />
       {settings.data ? <AiForm key={JSON.stringify([settings.data.aiMode, settings.data.aiWait, settings.data.aiInstructions])} settings={settings.data} /> : <Skeleton className="h-40 w-full rounded-lg" />}
       {settings.data ? <AgentsCard agents={settings.data.aiAgents} off={settings.data.aiMode === 'off'} /> : null}
@@ -52,7 +52,7 @@ function AiForm({ settings }: { settings: Settings }) {
     <div className="flex flex-col gap-6">
       <div role="radiogroup" aria-label={t('reputation.settings.section.reviews-ai')} className="flex flex-wrap gap-3">
         {MODES.map((m) => (
-          <RadioCard key={m.id} checked={mode === m.id} onSelect={() => setMode(m.id)} icon={m.icon} title={t(`reputation.ai.mode.${m.id}` as MessageKey)} description={t(`reputation.ai.mode.${m.id}.line` as MessageKey)} testId={`ai-mode-${m.id}`} />
+          <RadioCard key={m.id} checked={mode === m.id} onSelect={() => setMode(m.id)} icon={m.icon} title={t(`reputation.ai.mode.${m.id}` as MessageKey)} {...(m.id === 'off' ? {} : { description: t(`reputation.ai.mode.${m.id}.line` as MessageKey) })} testId={`ai-mode-${m.id}`} />
         ))}
       </div>
       <fieldset disabled={mode === 'off'} className="flex flex-col gap-4 disabled:opacity-60">
@@ -81,14 +81,12 @@ function AiForm({ settings }: { settings: Settings }) {
               </SelectContent>
             </Select>
           </div>
-          <p className="text-caption text-text-muted">{t('reputation.ai.waitHint')}</p>
         </div>
         <div className="flex flex-col gap-1.5">
           <Label htmlFor="ai-instructions">{t('reputation.ai.instructions')}</Label>
           <Textarea id="ai-instructions" rows={3} maxLength={2000} value={instructions} placeholder={t('reputation.ai.instructionsHint')} onChange={(e) => setInstructions(e.target.value)} data-testid="ai-instructions" />
         </div>
       </fieldset>
-      <p className="text-small text-text-muted">{t('reputation.ai.onlySites')}</p>
       <div className="flex justify-end gap-2">
         <Button variant="ghost" disabled={!changed} onClick={reset}>
           {t('records.cancel')}
@@ -126,7 +124,7 @@ function AgentsCard({ agents, off }: { agents: readonly Agent[]; off: boolean })
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div className="flex flex-col gap-1">
           <p className="text-body-medium text-text">{t('reputation.ai.agents.title')}</p>
-          <p className="text-small text-text-muted">{t(off ? 'reputation.ai.agents.off' : 'reputation.ai.agents.description')}</p>
+          {off ? <p className="text-small text-text-muted">{t('reputation.ai.agents.off')}</p> : null}
         </div>
         <Button disabled={agents.length >= MAX_AGENTS} onClick={() => setEditing({ index: null, agent: BLANK })} data-testid="ai-agent-add">
           <Icon icon={Plus} size="sm" />
@@ -200,7 +198,7 @@ function AgentDialog({ editing, sites, onClose, onSave }: { editing: { index: nu
   const ready = agent.name.trim() !== '' && agent.ratings.length > 0;
   return (
     <Dialog open={editing !== null} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t(editing?.index === null ? 'reputation.ai.agents.add' : 'reputation.ai.agents.editTitle')} description={t('reputation.ai.agents.dialog')} closeLabel={t('shell.close')} data-testid="ai-agent-dialog">
+      <DialogContent title={t(editing?.index === null ? 'reputation.ai.agents.add' : 'reputation.ai.agents.editTitle')} closeLabel={t('shell.close')} data-testid="ai-agent-dialog">
         <form
           className="flex flex-col gap-4"
           onSubmit={(e) => {

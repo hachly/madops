@@ -14,8 +14,8 @@ import type { RecordRow } from '../records/types.ts';
 import { RecordPicker } from '../shared/record-picker.tsx';
 import { channelText, CONVERSATION_READS } from './types.ts';
 import { numberLabel } from '../messaging/phone/types.ts';
-import { SenderSelect } from '../shared/sender-select.tsx';
-import { addresses, EmailEditor, EmailToolbar, type EmailEditorHandle } from './email-editor.tsx';
+import { EmailFromSelect, useEmailFrom } from './email-from.tsx';
+import { addresses, EmailEditor, type EmailEditorHandle } from './email-editor.tsx';
 import { displayPhone } from '@mados/shared/phone';
 
 const EMAIL = 'email';
@@ -34,7 +34,10 @@ export function NewMessageDialog({ open, contactId, subAccountId, stay = false, 
   const [accountId, setAccountId] = useState<string | null>(null);
   const [subject, setSubject] = useState('');
   const [body, setBody] = useState('');
-  const [from, setFrom] = useState('');
+  const [pickedFrom, setFrom] = useState<string | null>(null);
+  const emailFrom = useEmailFrom(null, open);
+  const from = pickedFrom ?? emailFrom.fallback ?? '';
+  const fromSends = emailFrom.choices.find((c) => c.address === from)?.sends === true;
   const [cc, setCc] = useState('');
   const [bcc, setBcc] = useState('');
   const [html, setHtml] = useState('');
@@ -44,20 +47,23 @@ export function NewMessageDialog({ open, contactId, subAccountId, stay = false, 
   useEffect(() => setTo(contactId), [contactId]);
 
   const contact = useNamedToolQuery<RecordRow>(contactKind.tools.get, open && to ? { id: to } : null);
-  const reaches = (c: string) => {
-    const holds = (key: string) => {
-      const value = contact.data?.[key];
-      return typeof value === 'string' && value !== '';
-    };
-    return c === EMAIL ? holds('email') : c === 'sms' || c === 'whatsapp' ? holds('phone') : false;
+  const thread = useToolQuery('conversations.list', open && to ? { filter: { contactId: to }, limit: 1 } : null).data?.conversations[0] ?? null;
+  const heard = useToolQuery('conversations.messages.list', thread ? { conversationId: thread.id, limit: 200 } : null).data?.messages ?? [];
+  const heardOn = new Set(heard.filter((m) => m.direction === 'inbound').map((m) => (m.channel === 'mms' ? 'sms' : m.channel)));
+  const holds = (key: string) => {
+    const value = contact.data?.[key];
+    return typeof value === 'string' && value !== '';
   };
-  const chosen = channel ?? channels.find(reaches) ?? channels[0] ?? EMAIL;
+  const reaches = (c: string) => (c === EMAIL ? holds('email') : c === 'sms' || c === 'whatsapp' ? holds('phone') : heardOn.has(c));
+  const reachable = to && contact.data ? channels.filter(reaches) : channels.filter((c) => c === EMAIL || c === 'sms' || c === 'whatsapp');
+  const unreachable = !!to && contact.data !== undefined && reachable.length === 0;
+  const chosen = (channel !== null && reachable.includes(channel) ? channel : null) ?? reachable[0] ?? EMAIL;
   const noTexting = accounts.data !== undefined && !channels.includes('sms');
   const onChannel = live.filter((a) => a.channel === chosen || (chosen === 'sms' && a.channel === 'mms'));
   const account = chosen === EMAIL ? null : (onChannel.find((a) => a.id === accountId) ?? null);
 
   const waitingForChannel = accounts.loading || (channel === null && contact.loading);
-  const canSend = !busy && !!to && !!body.trim() && !waitingForChannel;
+  const canSend = !busy && !!to && !unreachable && !!body.trim() && !waitingForChannel && (chosen !== EMAIL || editor !== null);
   const send = async () => {
     if (!canSend || !to) return;
     setBusy(true);
@@ -70,7 +76,7 @@ export function NewMessageDialog({ open, contactId, subAccountId, stay = false, 
         ...(account ? { channelAccountId: account.id } : {}),
         ...(chosen === EMAIL && subject.trim() ? { subject: subject.trim() } : {}),
         ...(chosen === EMAIL && html ? { html } : {}),
-        ...(chosen === EMAIL && from ? { from } : {}),
+        ...(chosen === EMAIL && fromSends ? { from } : {}),
         ...(chosen === EMAIL && addresses(cc).length ? { cc: addresses(cc) } : {}),
         ...(chosen === EMAIL && addresses(bcc).length ? { bcc: addresses(bcc) } : {}),
       });
@@ -109,7 +115,7 @@ export function NewMessageDialog({ open, contactId, subAccountId, stay = false, 
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  {channels.map((value) => (
+                  {reachable.map((value) => (
                     <SelectItem key={value} value={value}>
                       {t(channelText(value))}
                     </SelectItem>
@@ -147,7 +153,7 @@ export function NewMessageDialog({ open, contactId, subAccountId, stay = false, 
           {chosen === EMAIL ? (
             <>
               <FieldRow label={t('conversations.composer.emailFrom')} htmlFor="new-message-sender">
-                <SenderSelect id="new-message-sender" value={from} onChange={setFrom} defaultLabel={t('conversations.composer.defaultSender')} className="w-full" />
+                <EmailFromSelect id="new-message-sender" value={from || null} choices={emailFrom.choices} loading={emailFrom.loading} onChange={setFrom} label={t('conversations.composer.emailFrom')} className="w-full disabled:opacity-100" />
               </FieldRow>
               <div className="grid grid-cols-2 gap-3">
                 <FieldRow label={t('conversations.composer.cc')} htmlFor="new-message-cc">
@@ -165,8 +171,8 @@ export function NewMessageDialog({ open, contactId, subAccountId, stay = false, 
           <FieldRow label={t('conversations.new.message')} htmlFor="new-message-body">
             {chosen === EMAIL ? (
               <div className="flex flex-col rounded-md border border-border-control bg-surface">
-                {editor ? <EmailToolbar editor={editor} className="border-b border-border px-2 py-1" /> : null}
                 <EmailEditor
+                  toolbar={{ position: 'top', className: 'border-b border-border px-2 py-1' }}
                   testId="new-message-body"
                   initialText={body}
                   label={t('conversations.new.message')}
@@ -183,6 +189,7 @@ export function NewMessageDialog({ open, contactId, subAccountId, stay = false, 
               <Textarea id="new-message-body" rows={5} value={body} onChange={(e) => setBody(e.target.value)} data-testid="new-message-body" />
             )}
           </FieldRow>
+          {unreachable ? <Notice tone="warning" title={t('conversations.new.noWayTitle')} data-testid="new-message-no-way" /> : null}
           {refusal ? <Notice tone="danger" title={t('conversations.send.refused')} description={refusal} data-testid="new-message-refused" /> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>

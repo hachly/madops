@@ -87,7 +87,7 @@ export function AppProvider({ initial, brand: start, children }: { initial: Pref
         window.localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
       } catch {
       }
-      return next;
+      return JSON.stringify(current) === JSON.stringify(next) ? current : next;
     });
   }, []);
 
@@ -108,6 +108,10 @@ export function AppProvider({ initial, brand: start, children }: { initial: Pref
     applyBrandIcon(document, brand.faviconUrl);
   }, [brand.faviconUrl]);
 
+  const format = useMemo(
+    () => createFormatters({ locale: prefs.locale, dateLocale: prefs.dateLocale, timeZone: prefs.timeZone, hourCycle: prefs.hourCycle }),
+    [prefs.locale, prefs.dateLocale, prefs.timeZone, prefs.hourCycle],
+  );
   const value = useMemo<AppContextValue>(
     () => ({
       prefs,
@@ -118,9 +122,9 @@ export function AppProvider({ initial, brand: start, children }: { initial: Pref
       setPathname,
       dir: textDirection(prefs.locale),
       t: createTranslator({ locale: prefs.locale, brandLocale: brand.defaultLocale, overrides: brand.overrides, variant }),
-      format: createFormatters({ locale: prefs.locale, timeZone: prefs.timeZone, hourCycle: prefs.hourCycle }),
+      format,
     }),
-    [prefs, setPrefs, brand, adoptBrand, variant, setPathname],
+    [prefs, setPrefs, brand, adoptBrand, variant, setPathname, format],
   );
 
   return (

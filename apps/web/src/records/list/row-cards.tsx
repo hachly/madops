@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Checkbox, Skeleton } from '@mados/ui';
+import { RowCheckbox, Skeleton } from '@mados/ui';
 import { Link } from '@tanstack/react-router';
 import type { ReactNode } from 'react';
 import { useApp } from '../../app-context.tsx';
@@ -51,7 +51,7 @@ export function RowCards({ kind, subAccountId, label, rows, loading, shown, isSe
             data-testid="record-card"
           >
             <span className="relative z-10 flex h-control items-center">
-              <Checkbox checked={selected} onCheckedChange={() => onToggle(row)} aria-label={t('records.bulk.selectOne', { name })} />
+              <RowCheckbox checked={selected} onCheckedChange={() => onToggle(row)} aria-label={t('records.bulk.selectOne', { name })} />
             </span>
             <div className="flex min-w-0 flex-1 flex-col gap-0.5 py-1.5">
               <span className="flex min-w-0 items-center gap-2">

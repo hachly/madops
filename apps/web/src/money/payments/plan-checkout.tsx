@@ -94,9 +94,6 @@ function PlanCheckout({ planId }: { planId: string | undefined }) {
   if (link === 'unknown') {
     return (
       <SignInFrame title={t('money.plan.unchecked')} testId="plan-checkout">
-        <p className="text-body text-text-secondary" data-testid="plan-link-unknown">
-          {t('money.plan.uncheckedDescription')}
-        </p>
         <Button variant="primary" className="self-start" onClick={() => setAttempt((n) => n + 1)} data-testid="plan-link-retry">
           {t('money.plan.tryAgain')}
         </Button>
@@ -107,7 +104,6 @@ function PlanCheckout({ planId }: { planId: string | undefined }) {
     <SignInFrame title={t('money.plan.title')} testId="plan-checkout">
       {link === 'checking' ? null : started ? (
         <div className="flex flex-col gap-3">
-          <Notice tone="success" title={t('money.plan.ready')} description={t('money.plan.readyDescription')} />
           {started.renewal ? <CheckoutRenewal renewal={started.renewal} /> : null}
           <p className="flex items-center justify-between text-body">
             <span className="text-text-muted">{t('money.plan.dueNow')}</span>
@@ -128,7 +124,6 @@ function PlanCheckout({ planId }: { planId: string | undefined }) {
             void start();
           }}
         >
-          <p className="text-body text-text-muted">{t('money.plan.description')}</p>
           {error && !error.body.fields?.length ? <Notice tone="danger" title={t('money.plan.refused')} description={error.code === 'not_found' ? t('money.plan.notFound') : error.message} /> : null}
           <FieldRow label={t('money.plan.businessName')} htmlFor="plan-business" error={error?.fieldMessage('businessName') ?? null}>
             <Input id="plan-business" autoComplete="organization" value={businessName} onChange={(e) => setBusinessName(e.target.value)} />

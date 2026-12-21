@@ -284,9 +284,9 @@ describe('a booking cancelled while it was held for payment: its checkout is clo
     ).toEqual({ before: 'open', cancelled: 'ok', after: 'closed', page: { status: 'closed', fields: null }, paid: 'invalid_input', saysClosed: true, provider: { charges: 0, refunds: 0 }, payments: 0, booking: ['cancelled'] });
   }, LONG);
 
-  it('the pay page of a held booking staff cancelled, opened in the browser by the patient, shows the closed notice saying it can no longer be paid, and offers no Pay button', async () => {
+  it('the pay page of a held booking staff cancelled, opened in the browser by the patient, shows the closed notice telling them to contact the business, and offers no Pay button', async () => {
     const page = await closedPage();
-    expect({ shown: page.shown, says: /can no longer be paid/i.test(page.description), payButtons: page.payButtons }, page.words).toEqual({ shown: true, says: true, payButtons: 0 });
+    expect({ shown: page.shown, says: /^Contact .+ if you still want it$/.test(page.description), payButtons: page.payButtons }, page.words).toEqual({ shown: true, says: true, payButtons: 0 });
   }, LONG);
 
   it('regression: the closed notice on the pay page of a held booking staff cancelled is titled "This checkout is closed", not the card refusal’s words', async () => {

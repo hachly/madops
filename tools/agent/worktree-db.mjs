@@ -11,7 +11,6 @@ import { claimSlot, databaseName, findSlot, portsFor, releaseSlot, templateName 
 
 const USER = 'mados';
 const PG_PORT = process.env['MADOS_PG_PORT'] ?? '55432';
-const MEILI_URL = process.env['MEILI_URL'] ?? `http://127.0.0.1:${process.env['MADOS_MEILI_PORT'] ?? '57700'}`;
 const USAGE = 'Usage: pnpm db:worktree <create|drop|info|list>';
 
 /**
@@ -34,10 +33,8 @@ try {
 const slotsDir = path.join(commonDir, 'mados-slots');
 const envFile = path.join(root, '.env.worktree');
 const override = process.env['MADOS_COMPOSE_OVERRIDE'];
-const sized = override ? path.join(path.dirname(override), 'search.env') : null;
 const compose = [
   'compose',
-  ...(sized && existsSync(sized) ? ['--env-file', sized] : []),
   '--file',
   path.join(root, 'compose.yaml'),
   ...(override ? ['--file', override] : []),
@@ -61,29 +58,12 @@ function serverIsUp() {
   }
 }
 
-async function meiliIsUp() {
+function ensureServer() {
+  if (serverIsUp()) return;
   try {
-    return (await fetch(`${MEILI_URL}/health`)).ok;
-  } catch {
-    return false;
-  }
-}
-
-async function ensureServer() {
-  if (serverIsUp() && (await meiliIsUp())) return;
-  try {
-    execFileSync('docker', [...compose, 'up', '--detach', '--wait', '--no-recreate', 'postgres', 'meilisearch'], { stdio: ['ignore', 'ignore', 'pipe'] });
+    execFileSync('docker', [...compose, 'up', '--detach', '--wait', '--no-recreate', 'postgres'], { stdio: ['ignore', 'ignore', 'pipe'] });
   } catch (err) {
-    envError(`cannot start Postgres and Meilisearch with docker compose. Is Docker running? ${String(/** @type {Error} */ (err).message).split('\n')[0]}`);
-  }
-}
-
-/** @param {string} database */
-async function dropIndexes(database) {
-  if (!(await meiliIsUp())) return;
-  const listed = /** @type {{ results: { uid: string }[] }} */ (await (await fetch(`${MEILI_URL}/indexes?limit=10000`)).json());
-  for (const { uid } of listed.results) {
-    if (uid.startsWith(`${database}_`)) await fetch(`${MEILI_URL}/indexes/${uid}`, { method: 'DELETE' });
+    envError(`cannot start Postgres with docker compose. Is Docker running? ${String(/** @type {Error} */ (err).message).split('\n')[0]}`);
   }
 }
 
@@ -140,7 +120,7 @@ function describe(n) {
 
 const command = process.argv[2];
 if (command === 'create') {
-  await ensureServer();
+  ensureServer();
   let n;
   try {
     n = claimSlot(slotsDir, root);
@@ -177,7 +157,6 @@ if (command === 'create') {
   if (!serverIsUp()) envError('Postgres is not running. Start it with pnpm db:up, then drop again');
   const { database } = describe(n);
   psql(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
-  await dropIndexes(database);
   releaseSlot(slotsDir, root);
   rmSync(envFile, { force: true });
   console.log(JSON.stringify({ dropped: true, slot: n, database, worktree: root }));

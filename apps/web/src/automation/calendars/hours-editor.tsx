@@ -54,24 +54,27 @@ function Windows({ windows, onChange, label, idPrefix }: { windows: readonly Ope
   );
 }
 
-export function WeeklyWindows({ hours, onChange, idPrefix = 'day' }: { hours: BusinessHours; onChange: (next: BusinessHours) => void; idPrefix?: string }) {
+type HoursProps = { hours: BusinessHours; onChange: (next: BusinessHours) => void; idPrefix: string; schedule: string };
+
+export function WeeklyWindows({ hours, onChange, idPrefix, schedule }: HoursProps) {
   const { t } = useApp();
   const windowsOf = (d: Weekday) => hours.weekly.find((w) => w.day === d)?.windows ?? [];
   const setDay = (d: Weekday, windows: OpenWindow[]) =>
     onChange({ ...hours, weekly: WEEKDAYS.flatMap((x) => (x === d ? (windows.length > 0 ? [{ day: d, windows }] : []) : hours.weekly.filter((w) => w.day === x))) });
   return (
-    <div className="flex flex-col divide-y divide-border" role="group" aria-label={t('calendars.settings.weeklyHours')}>
+    <div className="flex flex-col divide-y divide-border" role="group" aria-label={t('calendars.hours.forSchedule', { label: t('calendars.settings.weeklyHours'), schedule })}>
       {WEEKDAYS.map((d) => {
         const windows = windowsOf(d);
         const name = t(`calendars.day.${d}` as MessageKey);
+        const label = t('calendars.hours.forSchedule', { label: name, schedule });
         return (
           <div key={d} className="flex min-h-row flex-wrap items-start gap-x-4 gap-y-1 py-2" data-testid={`hours-${d}`}>
             <div className="flex h-control w-36 items-center gap-2">
-              <Checkbox id={`${idPrefix}-${d}`} checked={windows.length > 0} onCheckedChange={(on) => setDay(d, on === true ? [NINE_TO_FIVE] : [])} />
+              <Checkbox id={`${idPrefix}-${d}`} aria-label={label} checked={windows.length > 0} onCheckedChange={(on) => setDay(d, on === true ? [NINE_TO_FIVE] : [])} />
               <Label htmlFor={`${idPrefix}-${d}`}>{name}</Label>
             </div>
             {windows.length > 0 ? (
-              <Windows windows={windows} onChange={(next) => setDay(d, next)} label={name} idPrefix={`${idPrefix}-${d}`} />
+              <Windows windows={windows} onChange={(next) => setDay(d, next)} label={label} idPrefix={`${idPrefix}-${d}`} />
             ) : (
               <span className="flex h-control items-center text-body text-text-muted">{t('calendars.settings.closed')}</span>
             )}
@@ -82,8 +85,9 @@ export function WeeklyWindows({ hours, onChange, idPrefix = 'day' }: { hours: Bu
   );
 }
 
-export function DateOverrides({ hours, onChange, idPrefix = 'date' }: { hours: BusinessHours; onChange: (next: BusinessHours) => void; idPrefix?: string }) {
+export function DateOverrides({ hours, onChange, idPrefix, schedule }: HoursProps) {
   const { t, format } = useApp();
+  const forSchedule = (label: string) => t('calendars.hours.forSchedule', { label, schedule });
   const set = (i: number, next: BusinessHours['exceptions'][number]) => onChange({ ...hours, exceptions: hours.exceptions.map((x, j) => (j === i ? next : x)) });
   const remove = (i: number) => onChange({ ...hours, exceptions: hours.exceptions.filter((_, j) => j !== i) });
   const add = () => {
@@ -94,26 +98,25 @@ export function DateOverrides({ hours, onChange, idPrefix = 'date' }: { hours: B
   };
   return (
     <div className="flex flex-col gap-2" data-testid={`${idPrefix}-overrides`}>
-      {hours.exceptions.length === 0 ? <p className="text-body text-text-muted">{t('calendars.hours.noOverrides')}</p> : null}
       <div className="flex flex-col divide-y divide-border">
         {hours.exceptions.map((x, i) => {
           const label = x.date ? format.date(new Date(`${x.date}T12:00:00Z`)) : t('calendars.hours.date');
           return (
             <div key={i} className="flex flex-wrap items-start gap-x-4 gap-y-1 py-2" data-testid={`${idPrefix}-override-${i}`}>
-              <Input type="date" className="w-44" aria-label={t('calendars.hours.overrideDate', { n: i + 1 })} value={x.date} onChange={(e) => set(i, { ...x, date: e.target.value })} />
+              <Input type="date" className="w-44" aria-label={forSchedule(t('calendars.hours.overrideDate', { n: i + 1 }))} value={x.date} onChange={(e) => set(i, { ...x, date: e.target.value })} />
               <div className="flex h-control items-center gap-2">
-                <Checkbox id={`${idPrefix}-${i}-open`} checked={x.windows.length > 0} onCheckedChange={(on) => set(i, { ...x, windows: on === true ? [NINE_TO_FIVE] : [] })} />
+                <Checkbox id={`${idPrefix}-${i}-open`} aria-label={forSchedule(t('calendars.hours.openDate', { date: label }))} checked={x.windows.length > 0} onCheckedChange={(on) => set(i, { ...x, windows: on === true ? [NINE_TO_FIVE] : [] })} />
                 <Label htmlFor={`${idPrefix}-${i}-open`}>{t('calendars.hours.openThatDay')}</Label>
               </div>
-              {x.windows.length > 0 ? <Windows windows={x.windows} onChange={(windows) => set(i, { ...x, windows })} label={label} idPrefix={`${idPrefix}-${i}`} /> : <span className="flex h-control items-center text-body text-text-muted">{t('calendars.hours.closedAllDay')}</span>}
-              <Button size="icon-sm" variant="ghost" className="ms-auto" aria-label={t('calendars.hours.removeOverride', { date: label })} onClick={() => remove(i)}>
+              {x.windows.length > 0 ? <Windows windows={x.windows} onChange={(windows) => set(i, { ...x, windows })} label={forSchedule(label)} idPrefix={`${idPrefix}-${i}`} /> : <span className="flex h-control items-center text-body text-text-muted">{t('calendars.hours.closedAllDay')}</span>}
+              <Button size="icon-sm" variant="ghost" className="ms-auto" aria-label={forSchedule(t('calendars.hours.removeOverride', { date: label }))} onClick={() => remove(i)}>
                 <Icon icon={Trash2} size="sm" />
               </Button>
             </div>
           );
         })}
       </div>
-      <Button size="sm" variant="ghost" className="self-start" onClick={add} data-testid={`${idPrefix}-add-override`}>
+      <Button size="sm" variant="ghost" className="self-start" onClick={add} aria-label={forSchedule(t('calendars.hours.addOverride'))} data-testid={`${idPrefix}-add-override`}>
         <Icon icon={Plus} size="sm" />
         {t('calendars.hours.addOverride')}
       </Button>

@@ -37,7 +37,7 @@ async function juniperBilling(): Promise<{ status: string; plan: string | null; 
 
 describe('Plans and credit, built only by the billing definers (billing 0008)', () => {
   it(
-    "regression: a change to a dearer Plan takes a proration invoice issued from a cheaper move: pay studio to agency (80 USD), drop to free (19 USD credit), and go up to agency on that invoice instead of the 299 USD it costs",
+    "regression: a change to a dearer Plan takes a proration invoice issued from a cheaper move: pay studio to agency (80 USD), drop to free (19 USD credit), and go up to agency on that invoice instead of the 199 USD it costs",
     async () => {
       const juniper = h.world.account('Juniper').id;
       const owner = h.as('Owner of Juniper', { subAccount: null }).driver('rest');
@@ -68,8 +68,8 @@ describe('a Plan not on offer, only with its code (billing 0014)', () => {
     try {
       const owner = h.as('Owner of Juniper', { subAccount: null }).driver('rest');
       ok(await owner.call('billing.subscription.start', { planId: 'studio', paymentMethodToken: 'fake_pm_visa_4242' }), 'Juniper on the studio Plan');
-      const viaTool = await owner.call('billing.plan.change', { planId: 'early-agency' });
-      const sql = await inTenant(await h.tenant('Owner of Juniper', null), "SELECT billing.change_plan($1, 'early-agency', NULL)", [juniper]);
+      const viaTool = await owner.call('billing.plan.change', { planId: 'invited' });
+      const sql = await inTenant(await h.tenant('Owner of Juniper', null), "SELECT billing.change_plan($1, 'invited', NULL)", [juniper]);
       expect({ viaTool: say(viaTool), sqlRefused: typeof sql === 'string', plan: (await juniperBilling()).plan }).toEqual({ viaTool: 'invalid_input', sqlRefused: true, plan: 'studio' });
     } finally {
       await reset();

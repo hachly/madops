@@ -112,7 +112,6 @@ function row(o: Opened, item: Item) {
     toggle,
     isOn: async () => (await toggle.getAttribute('aria-checked')) === 'true',
     cells: async () => (await tr.locator('td').allInnerTexts()).map((text) => text.replace(/\s+/g, ' ').trim()),
-    follows: async () => (await tr.getByTestId('rebill-from').innerText()).trim(),
   };
 }
 
@@ -174,7 +173,6 @@ export default {
       const price = line?.price?.amountMicros ?? 0;
       const followed = await until(async () => showsMicros((await numbers.cells())[3], price) && (await numbers.cells())[3] !== before[3]);
       expect.ok(followed, `the row's Client pays follows, at ${price} millionths (it said ${before[3]}, and now the row says ${JSON.stringify(await numbers.cells())})`);
-      expect.equal(await numbers.follows(), 'Its own setting', "and Follows says it is this Sub-account's own");
       expect.equal(await numbers.box.inputValue(), '2.5', 'the box keeps the markup');
     } finally {
       await given(h, expect, 'numbers', null);

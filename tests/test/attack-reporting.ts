@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomUUID } from 'node:crypto';
-import { createIntegrations, type SlackApi } from '@mados/integrations';
+import type { SlackApi } from '@mados/integrations';
 import { defineTool, type AnyTool, type PrincipalKind } from '@mados/tools';
 import * as z from 'zod';
 import { boot, defaultTools, type BootOptions, type Driver, type Harness, type Outcome, type ToolDeps } from '../src/index.ts';
@@ -110,8 +110,8 @@ export async function bootReporting(options: { breaks?: Record<string, Break> } 
     ...rest_,
     now: () => clock.at ?? Date.now(),
     records: { fileSecret: FILE_SECRET, ...rest_.records },
-    tools: (deps) =>
-      [...defaultTools(deps).filter((t) => !t.name.startsWith('slack.')), ...createIntegrations({ slack: slack.api }).tools, raiseTool()].map((tool) => breaks[tool.name]?.(tool, deps) ?? tool),
+    providers: { ...rest_.providers, slack: slack.api },
+    tools: (deps) => [...defaultTools(deps), raiseTool()].map((tool) => breaks[tool.name]?.(tool, deps) ?? tool),
   });
   return { h, clock, slack };
 }

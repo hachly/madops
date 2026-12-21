@@ -10,14 +10,16 @@ import { useApi, useOptionalApi, useToolQuery } from '../../api/api-context.tsx'
 import type { ToolInput } from '../../api/tools.generated.ts';
 import type { ToolCallError } from '../../api/tools.ts';
 import { useApp } from '../../app-context.tsx';
+import { AddRecordDialog } from '../../crm/add-record.tsx';
 import { addMicros } from '../../i18n/format.ts';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ModulePage } from '../../pages/module-page.tsx';
 import { contactKind } from '../../records/kinds.ts';
+import { useMay, mayShow } from '../../shared/may.tsx';
 import { MoneyInput } from '../../shared/money-input.tsx';
 import { RecordPicker } from '../../shared/record-picker.tsx';
 import { useToast } from '../../shell/toasts.tsx';
-import { base64ToBlob, ContactName, errorOf, saveBlob, todayIn, useAct, useLocalDate, useMoney } from '../common.tsx';
+import { base64ToBlob, ContactName, errorOf, saveBlob, todayIn, useAct, useMoney } from '../common.tsx';
 import { PdfView } from '../pdf-view.tsx';
 import { InvoiceHistory, InvoicePayments, REFUND_READS } from './invoice-activity.tsx';
 import { ConfirmDialog } from './list-parts.tsx';
@@ -51,6 +53,7 @@ import { draftOf, draftOfGiven, LinesEditor, linesInput, newLine, useLinePricing
 import { SaveAsTemplateDialog } from '../../shared/templates/save-as-template.tsx';
 import { TemplatePickerButton } from '../../shared/templates/template-picker.tsx';
 import { PAYMENT_READS, TONE, type Invoice, type SendResult } from './types.ts';
+import { SendTo, type Address, type SendChannel } from './send-to.tsx';
 
 const SHOWN_AT_FIELD = ['dueOn', 'lines', 'name', 'numberPrefix', 'issuedOn', 'discount', 'paymentSchedule', 'lateFee', 'tips'] as const;
 
@@ -78,18 +81,58 @@ function Field({ label, htmlFor, error, children }: { label: string; htmlFor: st
   );
 }
 
-function FormSection({ title, description, aside, children }: { title: string; description: string; aside?: ReactNode; children: ReactNode }) {
+function FormSection({ title, aside, children }: { title: string; aside?: ReactNode; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-4">
       <div className="flex flex-wrap items-start justify-between gap-2">
-        <div className="flex min-w-0 flex-col">
-          <h2 className="text-title-sm text-text">{title}</h2>
-          <p className="text-body text-text-muted">{description}</p>
-        </div>
+        <h2 className="min-w-0 text-title-sm text-text">{title}</h2>
         {aside}
       </div>
       {children}
     </section>
+  );
+}
+
+function InvoiceContact({ subAccountId, value, onChange, onUndo }: { subAccountId: string; value: string | null; onChange: (id: string | null) => void; onUndo: (id: string) => void }) {
+  const { t } = useApp();
+  const { may, probe } = useMay(['contacts.create'], { failedIsNone: true });
+  const [adding, setAdding] = useState(false);
+  const [picked, setPicked] = useState<{ id: string; label: string }>();
+  const canCreate = mayShow(may, 'contacts.create');
+  return (
+    <>
+      {probe}
+      <RecordPicker
+        id="invoice-contact"
+        kind={contactKind}
+        value={value}
+        {...(picked?.id === value ? { valueLabel: picked.label } : {})}
+        onChange={(id) => {
+          setPicked(undefined);
+          onChange(id);
+        }}
+        label={t('money.invoice.contact')}
+        footer={canCreate ? (
+          <Button type="button" variant="ghost" className="justify-start border-t border-border" onClick={() => setAdding(true)} data-testid="invoice-new-contact">
+            <Icon icon={Plus} size="sm" />
+            {t('crm.add.button', { record: t(contactKind.words.one) })}
+          </Button>
+        ) : null}
+      />
+      {canCreate && adding ? (
+        <AddRecordDialog
+          kind={contactKind}
+          subAccountId={subAccountId}
+          open
+          onClose={() => setAdding(false)}
+          onPick={(row) => {
+            setPicked({ id: row.id, label: contactKind.name(row) || t('records.unnamed') });
+            onChange(row.id);
+          }}
+          onUndo={onUndo}
+        />
+      ) : null}
+    </>
   );
 }
 
@@ -104,7 +147,6 @@ function InvoiceEditor({ subAccountId, invoiceId, forContact }: { subAccountId: 
   const manualMethods = useToolQuery('payments.manual-methods.get', {});
   const noPaymentAccount =
     paymentAccounts.data !== undefined && !paymentAccounts.data.accounts.some((a) => a.status === 'ready') && manualMethods.data !== undefined && !manualMethods.data.methods.some((m) => m.on);
-  const localDate = useLocalDate();
   const read = useToolQuery('payments.invoices.pdf', invoiceId ? { id: invoiceId } : null);
   const invoice = read.data?.invoice ?? null;
   const business = useBusiness(subAccountId);
@@ -424,7 +466,6 @@ function InvoiceEditor({ subAccountId, invoiceId, forContact }: { subAccountId: 
             <Notice
               tone="info"
               title={t('money.invoice.noAccountTitle')}
-              description={t('money.invoice.noAccount')}
               data-testid="invoice-no-account"
               action={
                 <span className="flex flex-wrap gap-2">
@@ -442,7 +483,7 @@ function InvoiceEditor({ subAccountId, invoiceId, forContact }: { subAccountId: 
               }
             />
           ) : null}
-          <FormSection title={t('money.invoice.whoTitle')} description={t('money.invoice.whoAbout')}>
+          <FormSection title={t('money.invoice.whoTitle')}>
             <div className="grid gap-6 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
                 <span className="text-body-medium text-text">{t('money.invoice.business')}</span>
@@ -459,15 +500,14 @@ function InvoiceEditor({ subAccountId, invoiceId, forContact }: { subAccountId: 
               </div>
               <Field label={t('money.invoice.contact')} htmlFor="invoice-contact">
                 {editable ? (
-                  <RecordPicker
-                    id="invoice-contact"
-                    kind={contactKind}
+                  <InvoiceContact
+                    subAccountId={subAccountId}
                     value={contactId}
                     onChange={(id) => {
                       edit(setContactId)(id);
                       setOpportunityId(null);
                     }}
-                    label={t('money.invoice.contact')}
+                    onUndo={(id) => setContactId((current) => current === id ? null : current)}
                   />
                 ) : (
                   <div id="invoice-contact" className="flex h-control items-center text-body text-text">
@@ -478,12 +518,9 @@ function InvoiceEditor({ subAccountId, invoiceId, forContact }: { subAccountId: 
             </div>
             <OpportunityLink key={loadedVersion ?? 'new'} contactId={contactId} value={opportunityId} onChange={edit(setOpportunityId)} saved={!editable} subAccountId={subAccountId} />
           </FormSection>
-          <FormSection title={t('money.invoice.detailsTitle')} description={t('money.invoice.detailsAbout')}>
+          <FormSection title={t('money.invoice.detailsTitle')}>
             <Field label={t('money.invoice.name')} htmlFor="invoice-name" error={error?.fieldMessage('name') ?? null}>
-              <div className="relative">
-                <Input id="invoice-name" maxLength={100} value={name} disabled={!editable} placeholder={t('money.invoice.namePlaceholder')} onChange={(e) => edit(setName)(e.target.value)} className="pe-16" data-testid="invoice-name" />
-                <span className="pointer-events-none absolute inset-y-0 end-3 flex items-center text-caption text-text-muted">{t('money.invoice.nameCount', { count: name.length })}</span>
-              </div>
+              <Input id="invoice-name" maxLength={100} value={name} disabled={!editable} onChange={(e) => edit(setName)(e.target.value)} data-testid="invoice-name" />
             </Field>
             <div className="grid gap-4 sm:grid-cols-3">
               <Field label={t('money.invoice.number')} htmlFor="invoice-prefix" error={error?.fieldMessage('numberPrefix') ?? null}>
@@ -506,7 +543,6 @@ function InvoiceEditor({ subAccountId, invoiceId, forContact }: { subAccountId: 
           </FormSection>
           <FormSection
             title={t('money.invoice.itemsTitle')}
-            description={t('money.invoice.itemsAbout')}
             aside={
               <div className="flex items-center gap-2">
                 <Switch id="invoice-auto-tax" checked={automaticTax === true} disabled={!editable} onCheckedChange={(v) => edit(setAutomaticTax)(v ? true : null)} data-testid="invoice-auto-tax" />
@@ -593,13 +629,12 @@ function InvoiceEditor({ subAccountId, invoiceId, forContact }: { subAccountId: 
                 </Button>
               </div>
             ) : null}
-            {invoice ? <p className="text-end text-small text-text-muted">{invoice.sentAt ? t('money.invoice.sentOn', { date: localDate(invoice.sentAt.slice(0, 10)) }) : t('money.invoice.notSent')}</p> : null}
           </FormSection>
-          <FormSection title={t('money.invoice.optionsTitle')} description={t('money.invoice.optionsAbout')}>
+          <FormSection title={t('money.invoice.optionsTitle')}>
             <div className="flex flex-col gap-4">
               <Option id="invoice-terms" label={t('money.invoice.terms')} checked={terms !== null} disabled={!editable} onChange={(on) => edit(setTerms)(on ? '' : null)}>
                 {terms !== null ? (
-                  <Textarea id="invoice-terms-text" aria-label={t('money.invoice.terms')} rows={4} value={terms} disabled={!editable} placeholder={t('money.invoice.termsPlaceholder')} onChange={(e) => edit(setTerms)(e.target.value)} className="ms-7 w-auto" data-testid="invoice-terms-text" />
+                  <Textarea id="invoice-terms-text" aria-label={t('money.invoice.terms')} rows={4} value={terms} disabled={!editable} onChange={(e) => edit(setTerms)(e.target.value)} className="ms-7 w-auto" data-testid="invoice-terms-text" />
                 ) : null}
               </Option>
               <Option id="invoice-late-fees" label={t('money.invoice.lateFees')} hint={lateFee ? null : t('money.invoice.lateFeesHint')} checked={lateFee !== null} disabled={!editable} onChange={(on) => edit(setLateFee)(on ? newLateFee() : null)}>
@@ -626,7 +661,6 @@ function InvoiceEditor({ subAccountId, invoiceId, forContact }: { subAccountId: 
         <SaveAsTemplateDialog
           open
           onClose={() => setSavingTemplate(false)}
-          type="invoice"
           defaultName={invoice.name ?? invoice.number}
           tool="payments.invoice-templates.save"
           input={(templateName) => ({ name: templateName, invoiceId: invoice.id })}
@@ -746,8 +780,19 @@ const SENDABLE: ReadonlySet<Invoice['status']> = new Set(['draft', 'sent', 'over
 function SendDialog({ invoice, onClose }: { invoice: Invoice; onClose: () => void }) {
   const { t } = useApp();
   const act = useAct();
+  const contact = useToolQuery('contacts.get', { id: invoice.contactId });
+  const known = contact.data !== undefined;
+  const addressesOf = (channel: SendChannel): readonly Address[] | undefined => (channel === 'email' ? contact.data?.emails : contact.data?.phones);
+  const byEmail = addressesOf('email')?.length !== 0;
+  const byText = addressesOf('sms')?.length !== 0;
   const [email, setEmail] = useState(true);
   const [sms, setSms] = useState(false);
+  useEffect(() => {
+    if (!known) return;
+    setEmail(byEmail);
+    setSms(!byEmail && byText);
+  }, [known, byEmail, byText]);
+  const [picked, setPicked] = useState<Readonly<Partial<Record<SendChannel, string>>>>({});
   const [results, setResults] = useState<SendResult[] | null>(null);
   const [busy, setBusy] = useState(false);
   const send = async () => {
@@ -755,9 +800,12 @@ function SendDialog({ invoice, onClose }: { invoice: Invoice; onClose: () => voi
     const channels: ToolInput<'payments.invoices.send'>['channels'] = [];
     if (email) channels.push('email');
     if (sms) channels.push('sms');
+    const toEmail = email ? picked.email : undefined;
+    const toPhone = sms ? picked.sms : undefined;
+    const to = toEmail || toPhone ? [{ contactId: invoice.contactId, ...(toEmail ? { email: toEmail } : {}), ...(toPhone ? { phone: toPhone } : {}) }] : [];
     const out = await act({
       tool: 'payments.invoices.send',
-      input: { ids: [invoice.id], channels },
+      input: { ids: [invoice.id], channels, ...(to.length > 0 ? { to } : {}) },
       done: (data) => (data.invoices[0]?.results.some((r) => r.sent) ? t('money.invoice.sent', { number: invoice.number }) : t('money.invoice.notSentToast', { number: invoice.number })),
       refresh: PAYMENT_READS,
       undoable: false,
@@ -769,16 +817,32 @@ function SendDialog({ invoice, onClose }: { invoice: Invoice; onClose: () => voi
   };
   return (
     <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('money.invoice.sendTitle', { number: invoice.number })} description={t('money.invoice.sendDescription')} closeLabel={t('shell.close')} data-testid="send-dialog">
+      <DialogContent title={t('money.invoice.sendTitle', { number: invoice.number })} closeLabel={t('shell.close')} data-testid="send-dialog">
         <div className="flex flex-col gap-3">
-          <div className="flex items-center gap-2">
-            <Checkbox id="send-email" checked={email} onCheckedChange={(v) => setEmail(v === true)} />
-            <Label htmlFor="send-email">{t('money.channel.email')}</Label>
-          </div>
-          <div className="flex items-center gap-2">
-            <Checkbox id="send-sms" checked={sms} onCheckedChange={(v) => setSms(v === true)} />
-            <Label htmlFor="send-sms">{t('money.channel.sms')}</Label>
-          </div>
+          {(['email', 'sms'] as const).map((channel) => (
+            <div key={channel} className="flex items-start gap-2">
+              <Checkbox
+                id={`send-${channel}`}
+                className="mt-0.5"
+                checked={channel === 'email' ? email : sms}
+                disabled={known && !(channel === 'email' ? byEmail : byText)}
+                onCheckedChange={(v) => (channel === 'email' ? setEmail(v === true) : setSms(v === true))}
+              />
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <Label htmlFor={`send-${channel}`}>{t(channel === 'email' ? 'money.invoice.sendByEmail' : 'money.invoice.sendByText')}</Label>
+                {known ? (
+                  <SendTo
+                    contactId={invoice.contactId}
+                    channel={channel}
+                    name={null}
+                    addresses={addressesOf(channel)}
+                    value={picked[channel] ?? null}
+                    onPick={(value) => setPicked((now) => ({ ...now, [channel]: value }))}
+                  />
+                ) : null}
+              </div>
+            </div>
+          ))}
           {results
             ? results
                 .filter((r) => !r.sent)
@@ -829,7 +893,7 @@ function PaymentDialog({ invoice, onClose }: { invoice: Invoice; onClose: () => 
   };
   return (
     <Dialog open onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('money.invoice.recordPayment')} description={t('money.invoice.recordPaymentAbout', { amount: money(invoice.amountDue) })} closeLabel={t('shell.close')} data-testid="payment-dialog">
+      <DialogContent title={t('money.invoice.recordPayment')} closeLabel={t('shell.close')} data-testid="payment-dialog">
         <div className="flex flex-col gap-3">
           {error ? <Notice tone="danger" title={t('money.invoice.refused')} description={error.message} /> : null}
           <FieldRow label={t('money.invoice.amount')} htmlFor="payment-amount" error={tooMuch ? t('money.invoice.paymentTooMuch', { amount: money(invoice.amountDue) }) : (error?.fieldMessage('amount') ?? null)}>

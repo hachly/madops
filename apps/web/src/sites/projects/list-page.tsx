@@ -43,7 +43,9 @@ import { PROJECT_READS, StatusBadge, TYPE_ICONS, typeKey, typesKey } from '../co
 import { isListType, isProjectType, LIST_TYPES, opensInEditor, PROJECT_TYPES, type ListItem, type ProjectType } from '../types.ts';
 import { QrCodes } from '../widgets/qr-codes.tsx';
 import { ChatWidgets } from '../widgets/widgets.tsx';
+import { Studio } from '../studio/studio-page.tsx';
 import { CreateProjectDialog } from './create-dialog.tsx';
+import { UploadSite } from './upload.tsx';
 import { RenameDialog } from './rename.tsx';
 import { canSaveTemplate, SaveTemplateDialog, useMaySaveTemplate, type TemplateSource } from '../project/save-template.tsx';
 import { isStudioType, type SitesSearch } from '../search.ts';
@@ -70,7 +72,7 @@ function ProjectsList({ subAccountId }: { subAccountId: string }) {
   const navigate = useNavigate();
   const search: SitesSearch = useSearch({ strict: false });
   const [q, setQ] = useState(search.q ?? '');
-  const [creating, setCreating] = useState<'choose' | 'webinar-ai' | null>(null);
+  const [creating, setCreating] = useState<'choose' | 'webinar-ai' | 'brief' | null>(null);
   const [creatingWidget, setCreatingWidget] = useState(false);
   const [creatingQr, setCreatingQr] = useState(false);
   const [emptying, setEmptying] = useState(false);
@@ -80,16 +82,16 @@ function ProjectsList({ subAccountId }: { subAccountId: string }) {
   const aiDoor = search.type !== 'chat-widget' && search.type !== 'qr-code';
   const buildWithAi = () => {
     if (search.type === 'webinar') setCreating('webinar-ai');
-    else void navigate({ to: '/s/$subAccountId/sites/studio', params: { subAccountId }, search: isStudioType(search.type) ? { type: search.type } : {} });
+    else setCreating('brief');
   };
 
   return (
     <div className="flex min-h-full flex-col" data-testid="sites-list">
       <PageHeader
         title={t('sites.list.title')}
-        description={t('sites.list.description')}
         actions={
           <>
+            {aiDoor ? <UploadSite subAccountId={subAccountId} /> : null}
             {aiDoor ? (
               <Button variant="secondary" onClick={buildWithAi} data-testid="build-with-ai">
                 <Icon icon={Sparkles} size="sm" />
@@ -103,7 +105,7 @@ function ProjectsList({ subAccountId }: { subAccountId: string }) {
           </>
         }
       />
-      <GenerationsStrip onOpen={(projectId, type) => void navigate({ to: opensInEditor(type) ? '/s/$subAccountId/sites/$projectId/editor' : '/s/$subAccountId/sites/$projectId', params: { subAccountId, projectId } })} />
+      <GenerationsStrip run={search.run} onOpen={(projectId, type) => void navigate({ to: opensInEditor(type) ? '/s/$subAccountId/sites/$projectId/editor' : '/s/$subAccountId/sites/$projectId', params: { subAccountId, projectId } })} />
       <div className="flex flex-wrap items-center gap-2 px-4 py-3 md:px-6" role="toolbar" aria-label={t('sites.list.toolbar')}>
         <form
           className="relative w-full sm:w-64"
@@ -174,7 +176,12 @@ function ProjectsList({ subAccountId }: { subAccountId: string }) {
           <Projects subAccountId={subAccountId} search={search} onCreate={() => setCreating('choose')} onBuildWithAi={buildWithAi} />
         )}
       </div>
-      <CreateProjectDialog open={creating !== null} startWithWebinarAi={creating === 'webinar-ai'} initialType={createType} subAccountId={subAccountId} onClose={() => setCreating(null)} />
+      <Dialog open={creating === 'brief'} onOpenChange={(open) => { if (!open) setCreating(null); }}>
+        <DialogContent title={t('sites.studio.buildWithAi')} closeLabel={t('shell.close')} className="sm:max-w-3xl">
+          {creating === 'brief' ? <Studio embedded subAccountId={subAccountId} /> : null}
+        </DialogContent>
+      </Dialog>
+      <CreateProjectDialog onBrief={buildWithAi} open={creating === 'choose' || creating === 'webinar-ai'} startWithWebinarAi={creating === 'webinar-ai'} initialType={createType} subAccountId={subAccountId} onClose={() => setCreating(null)} />
       <EmptyTrashDialog open={emptying} onClose={() => setEmptying(false)} />
     </div>
   );
@@ -215,7 +222,7 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
   };
 
   const open = (row: ListItem) =>
-    void navigate(opensInEditor(row.type) ? { to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId: row.id } } : { to: '/s/$subAccountId/sites/$projectId', params: { subAccountId, projectId: row.id } });
+    void navigate(row.source !== 'static' && opensInEditor(row.type) ? { to: '/s/$subAccountId/sites/$projectId/editor', params: { subAccountId, projectId: row.id } } : { to: '/s/$subAccountId/sites/$projectId', params: { subAccountId, projectId: row.id } });
   const settings = (row: ListItem) => void navigate({ to: '/s/$subAccountId/sites/$projectId', params: { subAccountId, projectId: row.id } });
   const preview = async (row: ListItem) => {
     const tab = window.open('', '_blank');
@@ -253,7 +260,7 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
     );
   if (rows.length === 0)
     return search.trash ? (
-      <EmptyState icon={Trash2} title={t('sites.trash.nothing')} description={t('sites.trash.nothingDescription')} />
+      <EmptyState icon={Trash2} title={t('sites.trash.nothing')} />
     ) : filtered ? (
       <EmptyState
         icon={search.type ? TYPE_ICONS[search.type] : Search}
@@ -271,7 +278,6 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
       <EmptyState
         icon={Globe}
         title={t('sites.list.empty')}
-        description={t('sites.list.emptyDescription')}
         action={
           <div className="flex flex-wrap justify-center gap-2">
             <Button variant="secondary" onClick={onBuildWithAi} data-testid="empty-build-with-ai">
@@ -312,7 +318,7 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
                       <span className="truncate text-text">{row.name}</span>
                     ) : (
                       <Link
-                        to={opensInEditor(row.type) ? '/s/$subAccountId/sites/$projectId/editor' : '/s/$subAccountId/sites/$projectId'}
+                        to={row.source !== 'static' && opensInEditor(row.type) ? '/s/$subAccountId/sites/$projectId/editor' : '/s/$subAccountId/sites/$projectId'}
                         params={{ subAccountId, projectId: row.id }}
                         className="truncate text-body-medium text-text hover:underline"
                         data-testid="project-name"
@@ -353,8 +359,8 @@ function Projects({ subAccountId, search, onCreate, onBuildWithAi }: { subAccoun
                         </MenuItem>
                       ) : (
                         <>
-                          <MenuItem onSelect={() => open(row)}>{t(opensInEditor(row.type) ? 'sites.list.edit' : 'sites.list.open')}</MenuItem>
-                          {opensInEditor(row.type) ? (
+                          <MenuItem onSelect={() => open(row)}>{t(row.source !== 'static' && opensInEditor(row.type) ? 'sites.list.edit' : 'sites.list.open')}</MenuItem>
+                          {row.source !== 'static' && opensInEditor(row.type) ? (
                             <MenuItem onSelect={() => settings(row)} data-testid="project-settings">
                               {t('sites.list.settings')}
                             </MenuItem>

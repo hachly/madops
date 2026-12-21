@@ -4,7 +4,7 @@
 
 import { ChoiceCards, Dialog, DialogContent, type ChoiceCardOption } from '@mados/ui';
 import { Link, useNavigate, useParams } from '@tanstack/react-router';
-import { Camera, Layers, Mail, MessagesSquare, Mic, Phone, type LucideIcon } from 'lucide-react';
+import { Camera, Layers, Mail, MessagesSquare, Phone, type LucideIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
@@ -14,7 +14,7 @@ import { CreateFooter } from '../../shared/create-dialog.tsx';
 import { CHAT_READS, typeKey, type ChatType } from './chat-parts.tsx';
 
 interface Card {
-  type: ChatType | 'voice';
+  type: ChatType;
   needs: 'whatsapp' | 'facebook' | 'instagram' | null;
   icon: LucideIcon;
 }
@@ -26,7 +26,6 @@ const CARDS: readonly Card[] = [
   { type: 'facebook', needs: 'facebook', icon: MessagesSquare },
   { type: 'instagram', needs: 'instagram', icon: Camera },
   { type: 'whatsapp', needs: 'whatsapp', icon: Phone },
-  { type: 'voice', needs: null, icon: Mic },
 ];
 
 export function TypeChooser({ open, onClose }: { open: boolean; onClose: () => void }) {
@@ -56,13 +55,12 @@ export function TypeChooser({ open, onClose }: { open: boolean; onClose: () => v
 
   const options: ChoiceCardOption[] = CARDS.map((card) => {
     const missing = card.needs !== null && accounts.data !== undefined && !connected(card.needs);
-    const off = card.type === 'voice' || missing || (card.needs !== null && accounts.data === undefined);
+    const off = missing || (card.needs !== null && accounts.data === undefined);
     return {
       value: card.type,
       icon: card.icon,
       title: t(typeKey(card.type)),
-      description: t(`sites.chat.chooser.${card.type}` as MessageKey),
-      ...(card.type === 'voice' ? { example: t('sites.chat.chooser.soon') } : {}),
+      ...(card.type === 'all-in-one' ? { description: t('sites.chat.chooser.all-in-one') } : card.type === 'sms-email' ? { description: t('sites.chat.chooser.sms-email') } : {}),
       disabled: off,
       ...(missing && card.needs !== null
         ? {
@@ -78,7 +76,7 @@ export function TypeChooser({ open, onClose }: { open: boolean; onClose: () => v
 
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : close())}>
-      <DialogContent title={t('sites.chat.chooser.title')} description={t('sites.chat.chooser.description')} closeLabel={t('shell.close')} className="sm:max-w-200" data-testid="chat-type-chooser">
+      <DialogContent title={t('sites.chat.chooser.title')} closeLabel={t('shell.close')} className="sm:max-w-200" data-testid="chat-type-chooser">
         <div className="flex flex-col gap-4">
           <ChoiceCards label={t('sites.chat.chooser.title')} options={options} value={type} onValueChange={(v) => setType(v as ChatType)} itemTestId={(v) => `chat-type-${v}`} className="lg:grid-cols-2" />
           <CreateFooter onCancel={close} action={t('sites.create.submit')} disabled={type === null} busy={making} onAction={() => void make()} testId="chat-type-create" />

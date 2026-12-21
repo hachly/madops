@@ -81,12 +81,11 @@ export function WordPressDialog({ widget, open, onClose }: { widget: Widget; ope
   const code = codeOf(widget, 'code');
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('sites.chat.wordpress.title')} description={t('sites.chat.wordpress.description')} closeLabel={t('shell.close')} className="sm:max-w-153" data-testid="chat-wordpress">
+      <DialogContent title={t('sites.chat.wordpress.title')} closeLabel={t('shell.close')} className="sm:max-w-153" data-testid="chat-wordpress">
         <ol className="flex list-decimal flex-col gap-1.5 ps-5 text-body text-text">
           <li>{t('sites.chat.wordpress.step1')}</li>
           <li>{t('sites.chat.wordpress.step2')}</li>
           <li>{t('sites.chat.wordpress.step3')}</li>
-          <li>{t('sites.chat.wordpress.step4')}</li>
         </ol>
         <Textarea readOnly rows={4} className="font-mono text-mono-small" value={code} aria-label={t('sites.chat.getCode')} data-testid="chat-wordpress-code" />
         <div className="flex justify-end">

@@ -41,7 +41,3 @@ export function fillMergeFields(text: string, value: MergeValue, spot: MergeSpot
     return present(found) ? found : (fallback ?? '').trim();
   });
 }
-
-export const CUSTOM_VALUE_FIELD = 'custom_values.';
-
-export const BUSINESS_HOURS_FIELDS: readonly string[] = ['business.hours', 'hours'];

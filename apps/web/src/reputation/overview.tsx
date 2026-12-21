@@ -3,10 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Card, Checkbox, Icon, Input, Notice, Popover, PopoverContent, PopoverTrigger, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Stat, cn } from '@mados/ui';
-import { ArrowRight, BarChart3, Check, ChevronDown, ChevronUp, Circle, CircleCheck, Hand, LayoutList, MessageSquareReply, PanelsTopLeft, QrCode, Send, Star, Store, Users, Video } from 'lucide-react';
+import { ArrowRight, BarChart3, Check, ChevronDown, ChevronUp, Circle, CircleCheck, LayoutList, MessageSquareReply, PanelsTopLeft, QrCode, Send, Star, Store, Users, Video } from 'lucide-react';
 import { useState, type CSSProperties, type ReactNode } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
-import { useBootSession } from '../api/boot.ts';
 import type { ToolInput, ToolOutput } from '../api/tools.generated.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useAct } from '../money/common.tsx';
@@ -21,6 +20,7 @@ import type { ReputationSearch, ReputationTab } from './search.ts';
 
 type Section = ToolOutput<'reputation.layout.get'>['sections'][number];
 const SECTIONS: readonly Section[] = ['reviews', 'responses', 'requests', 'video-testimonials', 'review-widgets', 'qr-scans', 'listings'];
+const SECTION_LABEL = { 'reviews': 'reputation.overview.section.reviews', 'responses': 'reputation.overview.section.responses', 'requests': 'reputation.overview.section.requests', 'video-testimonials': 'reputation.overview.section.video-testimonials', 'review-widgets': 'reputation.overview.section.review-widgets', 'qr-scans': 'reputation.overview.section.qr-scans', 'listings': 'reputation.overview.section.listings' } as const satisfies Record<Section, MessageKey>;
 
 type View = 'stats' | 'competitors';
 
@@ -157,12 +157,12 @@ function SectionsChooser({ layout }: { layout: ReturnType<typeof useLayout> }) {
             <li key={s} className="flex items-center gap-2">
               <label className="flex min-w-0 flex-1 items-center gap-2 text-body text-text">
                 <Checkbox checked={!hidden.includes(s)} onCheckedChange={(on) => setHidden(on === true ? hidden.filter((x) => x !== s) : [...hidden, s])} data-testid={`overview-section-toggle-${s}`} />
-                <span className="truncate">{t(`reputation.overview.section.${s}` as MessageKey)}</span>
+                <span className="truncate">{t(SECTION_LABEL[s])}</span>
               </label>
-              <Button size="icon-sm" variant="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('reputation.overview.moveUp', { section: t(`reputation.overview.section.${s}` as MessageKey) })}>
+              <Button size="icon-sm" variant="ghost" disabled={i === 0} onClick={() => move(i, -1)} aria-label={t('reputation.overview.moveUp', { section: t(SECTION_LABEL[s]) })}>
                 <Icon icon={ChevronUp} size="sm" />
               </Button>
-              <Button size="icon-sm" variant="ghost" disabled={i === order.length - 1} onClick={() => move(i, 1)} aria-label={t('reputation.overview.moveDown', { section: t(`reputation.overview.section.${s}` as MessageKey) })}>
+              <Button size="icon-sm" variant="ghost" disabled={i === order.length - 1} onClick={() => move(i, 1)} aria-label={t('reputation.overview.moveDown', { section: t(SECTION_LABEL[s]) })}>
                 <Icon icon={ChevronDown} size="sm" />
               </Button>
             </li>
@@ -199,34 +199,22 @@ const STEP_ORDER: readonly StepId[] = ['businessProfile', 'reviewLink', 'reviews
 
 function GetStarted({ onAsk, onSkip, overview }: { onAsk: () => void; onSkip: () => void; overview: Overview | undefined }) {
   const { t } = useApp();
-  const session = useBootSession();
   if (!overview || overview.done >= overview.total) return null;
   const steps = STEP_ORDER.map((id) => ({ id, done: overview.steps[id] }));
-  const first = session.data?.user?.name.trim().split(/\s+/)[0] ?? '';
   return (
-    <section className="flex flex-col gap-6 border-b border-border pb-6 lg:flex-row" data-testid="overview-get-started">
-      <div className="flex flex-col items-start gap-2 lg:w-1/3">
-        <span className="inline-flex size-10 items-center justify-center rounded-lg border border-border bg-surface-subtle text-text-secondary">
-          <Icon icon={Hand} size="md" />
-        </span>
-        <h2 className="text-title-sm text-text">{first ? t('reputation.start.hello', { name: first }) : t('reputation.start.helloNoName')}</h2>
-        <p className="text-body text-text-secondary">{t('reputation.start.line')}</p>
-        <button type="button" className="text-body-medium text-text-accent hover:underline" onClick={onSkip} data-testid="overview-skip">
-          {t('reputation.start.skip')}
-        </button>
-      </div>
+    <section className="flex flex-col gap-6 border-b border-border pb-6" data-testid="overview-get-started">
       <div className="flex min-w-0 flex-1 flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
-          <span className="text-body-medium text-text">{t('reputation.start.title')}</span>
+          <h2 className="text-body-medium text-text">{t('reputation.start.title')}</h2>
           <span className="flex items-center gap-3">
             <span className="flex items-center gap-3" role="img" aria-label={t('reputation.start.progress', { done: overview.done, total: overview.total })}>
               {steps.map((s) => (
                 <span key={s.id} className={cn('h-2 w-8 rounded-full', s.done ? 'bg-accent' : 'bg-chip')} />
               ))}
             </span>
-            <span className="text-small text-text-secondary tabular-nums" data-testid="overview-progress">
-              {t('reputation.start.count', { done: overview.done, total: overview.total })}
-            </span>
+            <button type="button" className="text-body-medium text-text-accent hover:underline" onClick={onSkip} data-testid="overview-skip">
+              {t('reputation.start.skip')}
+            </button>
           </span>
         </div>
         <ul className="grid gap-2 md:grid-cols-2">
@@ -265,12 +253,13 @@ const TREND = ['reputation.reviews', 'reputation.average-rating'] as const;
 const RESPONSE = ['reputation.reply-rate', 'reputation.reply-time', 'reputation.replied'] as const;
 const REQUESTS = ['reputation.requests-sent', 'reputation.requests-clicked', 'reputation.request-review-rate'] as const;
 const BY_DAY = ['reputation.reviews'] as const;
+type ShownMetric = (typeof TREND)[number] | (typeof RESPONSE)[number] | (typeof REQUESTS)[number];
+const METRIC_LABEL = { 'reputation.reviews': 'reputation.overview.reputation.reviews', 'reputation.average-rating': 'reputation.overview.reputation.average-rating', 'reputation.reply-rate': 'reputation.overview.reputation.reply-rate', 'reputation.reply-time': 'reputation.overview.reputation.reply-time', 'reputation.replied': 'reputation.overview.reputation.replied', 'reputation.requests-sent': 'reputation.overview.reputation.requests-sent', 'reputation.requests-clicked': 'reputation.overview.reputation.requests-clicked', 'reputation.request-review-rate': 'reputation.overview.reputation.request-review-rate' } as const satisfies Record<ShownMetric, MessageKey>;
 const FALL_IS_GOOD: readonly string[] = ['reputation.reply-time'];
 
 function OverviewSection({ section, filters, overview, onAsk }: { section: Section; filters: Filters; overview: Overview | undefined; onAsk: () => void }) {
   const { t } = useApp();
-  const title = t(`reputation.overview.section.${section}` as MessageKey);
-  const description = t(`reputation.overview.section.${section}.description` as MessageKey);
+  const title = t(SECTION_LABEL[section]);
   const body: Record<Section, () => ReactNode> = {
     reviews: () => <TrendBody filters={filters} onAsk={onAsk} />,
     responses: () => <ResponseBody filters={filters} />,
@@ -281,7 +270,7 @@ function OverviewSection({ section, filters, overview, onAsk }: { section: Secti
     listings: () => <ListingsBody />,
   };
   return (
-    <SectionCard title={title} description={description} testId={`overview-section-${section}`}>
+    <SectionCard title={title} testId={`overview-section-${section}`}>
       {body[section]()}
     </SectionCard>
   );
@@ -294,7 +283,7 @@ function useMetricInput(filters: Filters): { period: NonNullable<ReturnType<type
   return { period, ...(filters.sourceId ? { filter: { field: 'sourceId', op: 'is' as const, value: filters.sourceId } } : {}) };
 }
 
-function Figures({ metrics, results }: { metrics: readonly string[]; results: { data?: MetricResult | undefined; error: ToolCallError | null }[] }) {
+function Figures({ metrics, results }: { metrics: readonly ShownMetric[]; results: { data?: MetricResult | undefined; error: ToolCallError | null }[] }) {
   const { t } = useApp();
   const text = useFigureText();
   return (
@@ -307,7 +296,7 @@ function Figures({ metrics, results }: { metrics: readonly string[]; results: { 
           return (
             <Stat
               key={metric}
-              label={t(`reputation.overview.${metric}` as MessageKey)}
+              label={t(METRIC_LABEL[metric])}
               value={q?.data ? text(q.data.total, q.data.unit) : '—'}
               loading={q?.data === undefined && !q?.error}
               {...(change ? { change } : {})}
@@ -334,7 +323,6 @@ function TrendBody({ filters, onAsk }: { filters: Filters; onAsk: () => void }) 
       <Teaching
         icon={BarChart3}
         title={t('reputation.overview.empty.trend')}
-        description={t('reputation.overview.empty.trend.line')}
         action={
           <Button variant="primary" onClick={onAsk}>
             {t('reputation.ask')}
@@ -421,7 +409,6 @@ function ResponseBody({ filters }: { filters: Filters }) {
       <Teaching
         icon={MessageSquareReply}
         title={t('reputation.overview.empty.response')}
-        description={t('reputation.overview.empty.response.line')}
         action={
           <TabButton variant="primary" tab="settings" search={{ section: 'integrations' }}>
             {t('reputation.startCollecting')}
@@ -442,7 +429,6 @@ function RequestsBody({ filters, onAsk }: { filters: Filters; onAsk: () => void 
       <Teaching
         icon={Send}
         title={t('reputation.overview.empty.requests')}
-        description={t('reputation.overview.empty.requests.line')}
         action={
           <Button variant="primary" onClick={onAsk}>
             {t('reputation.ask')}
@@ -475,7 +461,6 @@ function VideoBody({ overview }: { overview: Overview | undefined }) {
       <Teaching
         icon={Video}
         title={t('reputation.overview.empty.video')}
-        description={t('reputation.overview.empty.video.line')}
         action={
           <TabButton variant="primary" tab="video-testimonials">
             {t('reputation.overview.empty.video.action')}
@@ -504,7 +489,6 @@ function WidgetsBody({ overview }: { overview: Overview | undefined }) {
       <Teaching
         icon={LayoutList}
         title={t('reputation.overview.empty.widgets')}
-        description={t('reputation.overview.empty.widgets.line')}
         action={
           <TabButton variant="primary" tab="widgets">
             {t('reputation.overview.empty.widgets.action')}
@@ -531,7 +515,6 @@ function QrBody({ overview }: { overview: Overview | undefined }) {
       <Teaching
         icon={QrCode}
         title={t('reputation.overview.empty.qr')}
-        description={t('reputation.overview.empty.qr.line')}
         action={
           <TabButton variant="primary" tab="settings" search={{ section: 'qr' }}>
             {t('reputation.overview.empty.qr.action')}
@@ -559,7 +542,6 @@ function ListingsBody() {
       <Teaching
         icon={Store}
         title={t('reputation.overview.empty.listings')}
-        description={t('reputation.overview.empty.listings.line')}
         action={
           <TabButton variant="primary" tab="google-profile">
             {t('reputation.overview.empty.listings.action')}
@@ -598,14 +580,6 @@ function CompetitorAnalysis() {
           </span>
           <div className="flex flex-col items-start gap-3">
             <h2 className="text-title-sm text-text">{t('reputation.competitors.bandTitle')}</h2>
-            <ul className="flex flex-col gap-1">
-              {(['reputation.competitors.bandOne', 'reputation.competitors.bandTwo'] as const).map((key) => (
-                <li key={key} className="flex items-start gap-2 text-body text-text-secondary">
-                  <Icon icon={Check} size="sm" className="mt-0.5 shrink-0 text-success" />
-                  {t(key)}
-                </li>
-              ))}
-            </ul>
             <Button onClick={() => document.getElementById('comp-name')?.focus()} data-testid="competitors-add-focus">
               <Icon icon={Users} size="sm" />
               {t('reputation.competitors.addOne')}
@@ -636,7 +610,6 @@ function Insights() {
   ];
   return (
     <div className="flex flex-col gap-3" data-testid="competitor-insights">
-      <span className="self-start rounded-full bg-accent-soft px-2.5 py-0.5 text-caption-medium text-text-accent">{t('reputation.insight.label')}</span>
       <ul className="grid gap-4 md:grid-cols-3">
         {cards.map((c) => (
           <li key={c.id} className="flex flex-col gap-2 rounded-lg border border-border p-4">

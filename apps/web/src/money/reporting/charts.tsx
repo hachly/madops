@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { cn } from '@mados/ui';
-import { useId, useMemo, type CSSProperties, type ReactNode } from 'react';
+import { useId, useMemo, type CSSProperties } from 'react';
 import { Area, Bar, BarChart, CartesianGrid, Cell, ComposedChart, Line, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
@@ -140,9 +140,9 @@ function useDateLabel(byMonth: boolean): { short: (date: string) => string; long
   const { prefs, format } = useApp();
   return useMemo(() => {
     const at = (date: string) => new Date(`${date}T12:00:00`);
-    const short = new Intl.DateTimeFormat(prefs.locale, byMonth ? { month: 'short', year: '2-digit' } : { day: 'numeric', month: 'short' });
+    const short = new Intl.DateTimeFormat(prefs.dateLocale, byMonth ? { month: 'short', year: '2-digit' } : { day: 'numeric', month: 'short' });
     return { short: (d) => short.format(at(d)), long: (d) => format.date(at(d)) };
-  }, [prefs.locale, byMonth, format]);
+  }, [prefs.dateLocale, byMonth, format]);
 }
 
 function HiddenTable({ caption, rows }: { caption: string; rows: { label: string; value: string }[] }) {
@@ -251,7 +251,7 @@ export function Sparkline({ result }: { result: MetricResult }) {
 
 export const vsKey = (previous: NonNullable<MetricResult['previous']>) => (previous.compare === 'previous-year' ? 'money.report.chart.vsLastYear' : 'money.report.chart.vsBefore');
 
-export function KpiTile({ label, note, result, riseIsGood, hint, testId, loading = false }: { label: string; note?: string; result: MetricResult | null; riseIsGood: boolean; hint?: string; testId?: string; loading?: boolean }) {
+export function KpiTile({ label, note, result, riseIsGood, testId, loading = false }: { label: string; note?: string; result: MetricResult | null; riseIsGood: boolean; testId?: string; loading?: boolean }) {
   const { t } = useApp();
   const figure = useFigureText();
   const previous = shownComparison(result);
@@ -281,8 +281,6 @@ export function KpiTile({ label, note, result, riseIsGood, hint, testId, loading
             {t(vsKey(previous), { value: figure(previous.total, result?.unit ?? 'count') })}
           </span>
         </span>
-      ) : hint ? (
-        <span className="truncate text-small text-text-muted">{hint}</span>
       ) : null}
       {result && result.series.length > 1 && !result.series.every(isNothing) ? (
         <div className="flex min-h-0 flex-1 flex-col justify-end overflow-hidden">
@@ -753,15 +751,6 @@ export function Heatmap({ result, caption }: { result: MetricResult; caption: st
           ))}
         </tbody>
       </table>
-      <div className="flex items-center gap-1.5 text-caption text-text-muted" aria-hidden="true">
-        {t('money.report.chart.scaleLess')}
-        {[0.06, 0.3, 0.55, 0.8, 1].map((s) => (
-          <span key={s} className="relative size-3 overflow-hidden rounded-xs">
-            <span className="absolute inset-0 bg-chart-1 opacity-[var(--heat)]" style={{ '--heat': String(s) } as CSSProperties} />
-          </span>
-        ))}
-        {t('money.report.chart.scaleMore')}
-      </div>
     </figure>
   );
 }
@@ -773,15 +762,11 @@ export function BreakdownChart({ result, caption, kind }: { result: MetricResult
   return <Leaderboard result={result} caption={caption} ranked={false} testId="breakdown-bars" />;
 }
 
-export function EmptyFigure({ metric, children }: { metric: string | null; children?: ReactNode }) {
+export function EmptyFigure() {
   const { t } = useApp();
-  const module = metric?.split('.')[0] ?? '';
-  const said = t(`money.report.emptyFor.${module}` as MessageKey);
   return (
-    <div className="flex min-h-32 flex-col items-center justify-center gap-1 px-4 text-center" data-testid="chart-empty">
+    <div className="flex min-h-32 items-center justify-center px-4 text-center" data-testid="chart-empty">
       <span className="text-body-medium text-text">{t('money.report.noData')}</span>
-      <span className="max-w-80 text-small text-text-muted">{said || t('money.report.emptyFor.other')}</span>
-      {children}
     </div>
   );
 }

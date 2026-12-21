@@ -14,7 +14,7 @@ import { RecordPicker } from '../../shared/record-picker.tsx';
 import { ContactName, OutcomeBadge } from './history.tsx';
 import { kindWords } from './steps.ts';
 import type { Definition, TestRun, Workflow } from './types.ts';
-import { TOOL_TITLES } from '../../api/reads.generated.ts';
+import { TOOL_TITLES } from '../../api/tools.generated.ts';
 import { plainKey } from '../../shared/plain-key.ts';
 
 const errorOf = (caught: unknown) => (caught instanceof ToolCallError ? caught : new ToolCallError({ code: 'internal', message: String(caught) }));
@@ -78,7 +78,6 @@ export function TestPanel({ workflow, definition, onClose }: { workflow: Workflo
         </Button>
       </div>
       <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
-        <p className="text-small text-text-secondary">{t('automation.test.description')}</p>
         <RecordPicker
           kind={contactKind}
           value={null}

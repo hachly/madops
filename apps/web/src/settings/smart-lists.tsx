@@ -62,7 +62,7 @@ function RenameDialog({ list, onClose }: { list: SmartList | null; onClose: () =
 
   return (
     <Dialog open={list !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('settings.smartLists.rename')} description={t('settings.smartLists.renameDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={t('settings.smartLists.rename')} closeLabel={t('shell.close')}>
         <form
           className="flex flex-col gap-1"
           onSubmit={(e) => {
@@ -124,7 +124,7 @@ function ShareDialog({ list, onClose }: { list: SmartList | null; onClose: () =>
 
   return (
     <Dialog open={list !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('settings.smartLists.share', { list: list?.name ?? '' })} description={t('settings.smartLists.shareDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={t('settings.smartLists.share', { list: list?.name ?? '' })} closeLabel={t('shell.close')}>
         <form
           className="flex flex-col gap-3"
           data-testid="share-dialog"
@@ -191,7 +191,7 @@ export function SmartListsSection({ kind, kinds }: { kind: string; kinds?: React
 
   return (
     <SettingsSection data-testid="settings-smart-lists">
-      <SectionHeader title={t('settings.section.smart-lists')} description={t('settings.section.smart-lists.description')} />
+      <SectionHeader title={t('settings.section.smart-lists')} />
       {kinds}
       {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       <SettingsList>
@@ -241,7 +241,7 @@ export function SmartListsSection({ kind, kinds }: { kind: string; kinds?: React
             )}
           </TableBody>
         </Table>
-        {query.data && lists.length === 0 ? <EmptyState icon={ListChecks} title={t('settings.smartLists.none')} description={t('settings.smartLists.noneDescription')} /> : null}
+        {query.data && lists.length === 0 ? <EmptyState icon={ListChecks} title={t('settings.smartLists.none')} /> : null}
       </SettingsList>
       <RenameDialog list={renaming} onClose={() => setRenaming(null)} />
       <ShareDialog list={sharing} onClose={() => setSharing(null)} />

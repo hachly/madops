@@ -31,7 +31,7 @@ export interface QuestionsEditorProps {
   labelLines?: number;
   words: {
     add: string;
-    empty: string;
+    empty?: string;
     type?: (type: FieldType) => string;
     untitled?: (index: number) => string;
   };
@@ -160,7 +160,7 @@ export function QuestionsEditor(props: QuestionsEditorProps) {
         )}
       </div>
       {notices}
-      {fields.length === 0 ? <p className="rounded-md border border-dashed border-border-strong p-6 text-center text-body text-text-muted">{words.empty}</p> : null}
+      {fields.length === 0 && words.empty ? <p className="rounded-md border border-dashed border-border-strong p-6 text-center text-body text-text-muted">{words.empty}</p> : null}
       <ol className="flex flex-col gap-2" data-testid={testIds.list ?? 'field-list'}>
         {fields.map((field, index) => {
           const said = problemAt(index);
@@ -267,10 +267,7 @@ function FieldSettings({
             <Textarea id={id('text')} rows={3} value={field.text ?? ''} onChange={(e) => onPatch({ text: e.target.value || undefined })} data-testid="field-text" />
           </FieldRow>
           <FieldRow label={t('shared.questions.html')} htmlFor={id('html')}>
-            <div className="flex flex-col gap-1">
-              <Textarea id={id('html')} rows={6} className="font-mono" value={field.html ?? ''} onChange={(e) => onPatch({ html: e.target.value || undefined })} data-testid="field-html" />
-              <span className="text-small text-text-muted">{t('shared.questions.htmlHint')}</span>
-            </div>
+            <Textarea id={id('html')} rows={6} className="font-mono" value={field.html ?? ''} onChange={(e) => onPatch({ html: e.target.value || undefined })} data-testid="field-html" />
           </FieldRow>
         </>
       ) : null}

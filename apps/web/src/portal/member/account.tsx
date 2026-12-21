@@ -87,7 +87,7 @@ export function MemberBillingScreen() {
                       <li key={s.id} className="flex flex-col gap-2 border-b border-border p-4 last:border-b-0" data-testid="member-subscription">
                         <div className="flex flex-wrap items-center gap-2">
                           <span className="min-w-0 flex-1 text-body-medium text-text">{s.name}</span>
-                          <Badge tone={s.cancelAtPeriodEnd ? 'warning' : 'success'}>{s.cancelAtPeriodEnd ? t('portal.m.ending') : s.status}</Badge>
+                          {s.cancelAtPeriodEnd ? <Badge tone="warning">{t('portal.m.ending')}</Badge> : s.status !== 'active' ? <Badge tone="warning">{s.status}</Badge> : null}
                         </div>
                         {s.currentPeriodEnd ? <span className="text-small text-text-muted">{t(s.cancelAtPeriodEnd ? 'portal.m.endsOn' : 'portal.m.renewsOn', { date: format.date(new Date(s.currentPeriodEnd)) })}</span> : null}
                         {s.switching ? <span className="text-small text-text-muted">{t('portal.m.switching', { name: s.switching.name, date: format.date(new Date(s.switching.at)) })}</span> : null}
@@ -194,7 +194,7 @@ export function MemberFilesScreen() {
       <MemberTitle title={t('portal.portalPart.files')} />
       {problem ? <Notice tone="danger" title={problem} /> : null}
       {sent ? <Notice tone="success" title={t('portal.m.uploaded', { name: sent })} /> : null}
-      <FileDrop multiple onFiles={(picked) => void upload(picked)} text={{ choose: t('portal.m.upload'), hint: t('portal.m.uploadHint') }} />
+      <FileDrop multiple onFiles={(picked) => void upload(picked)} text={{ choose: t('portal.m.upload') }} />
       <MemberRead query={list} empty={(d) => d.files.length === 0} icon={FileText} emptyTitle={t('portal.m.noFiles')}>
         {(d) => (
           <ul className="flex flex-col gap-2">

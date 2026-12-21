@@ -27,7 +27,7 @@ async function openInvitation(email: string) {
     await tab.locator('#invite-password').fill(password);
     await tab.locator('#invite-again').fill(password);
     await tab.locator('form button[type=submit]').click();
-    await tab.getByTestId('invitation-sign-in').waitFor();
+    await tab.waitForURL((u) => u.pathname.startsWith('/s/'));
   } finally { await tab.close(); }
   return async (path: string) => {
     const page = await browser.page({ host: url.hostname });

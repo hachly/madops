@@ -2,7 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { AiComposer, Button, cn, EmptyState, Icon, ModelPicker, Notice } from '@mados/ui';
+import { recordInPath, UUID } from '../shared/record-path.ts';
+import { AiComposer, Button, cn, Icon, ModelPicker, Notice } from '@mados/ui';
 import { Link, useRouterState } from '@tanstack/react-router';
 import { Check, ChevronRight, Copy, FileText, Paperclip, History, LoaderCircle, Mic, Plus, RotateCcw, Sparkles, Undo2, X } from 'lucide-react';
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
@@ -19,7 +20,6 @@ import { GoogleGroundedAnswer } from './google-answer.tsx';
 import type { AudioFile, PreviewCard, Step, ToolCallMade, Turn } from './types.ts';
 
 const POLL_MS = 2_000;
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const stepOf = (call: ToolCallMade): Step => ({ tool: call.tool, ok: call.ok, error: call.error?.message ?? null, entryId: call.entryId, objectId: call.ok ? idOf(call.result) : null });
 const idOf = (result: unknown): string | null => {
   const id = result !== null && typeof result === 'object' && !Array.isArray(result) ? (result as Record<string, unknown>)['id'] : undefined;
@@ -33,11 +33,6 @@ function recordPage(pathname: string, step: Step): string | null {
   return area && step.objectId && subAccount ? `/s/${subAccount}/${area}/${step.objectId}` : null;
 }
 
-
-export function recordInPath(pathname: string): string | undefined {
-  const parts = pathname.split('/').slice(3);
-  return [...parts].reverse().find((part) => UUID.test(part));
-}
 
 export function AssistantPanel({ screen, onClose, firstRun = false, prompt }: { screen: string; onClose: () => void; firstRun?: boolean; prompt?: { text: string; at: number; about?: readonly AboutChip[] } }) {
   const { t } = useApp();
@@ -82,9 +77,7 @@ export function AssistantPanel({ screen, onClose, firstRun = false, prompt }: { 
           <Conversation screen={screen} firstRun={firstRun} {...(prompt ? { prompt } : {})} />
         ) : (
           <>
-            <div className="flex min-h-0 flex-1 flex-col justify-center">
-              <EmptyState icon={Sparkles} title={t('shell.assistant.emptyTitle')} description={t('shell.assistant.emptyDescription')} />
-            </div>
+            <div className="min-h-0 flex-1" />
             <div className="shrink-0 p-3">
               <PanelComposer value="" onValueChange={() => undefined} onSubmit={() => undefined} disabled />
             </div>
@@ -144,9 +137,13 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
   const [showChats, setShowChats] = useState(false);
   const [model, setModel] = useState<ModelKey>(savedModel);
   const priced = useToolQuery('assistant.models.list', {});
-  const pricesOf = (key: ModelKey) => priced.data?.models.find((m) => m.key === key)?.prices ?? null;
-  const larger = pricesOf('larger');
-  const everyday = pricesOf('everyday');
+  const choice = (key: ModelKey) => priced.data?.models.find((m) => m.key === key);
+  const larger = choice('larger')?.prices ?? null;
+  const everyday = choice('everyday')?.prices ?? null;
+  const modelHint = (key: ModelKey, hint: string) => {
+    const id = choice(key)?.model;
+    return id ? t('assistant.model.details', { model: id, hint }) : hint;
+  };
   const largerOffered = larger !== null;
   const useLarger = model === 'larger' && (largerOffered || priced.data === undefined);
   const typical = (p: NonNullable<typeof larger>) => (p.input?.amountMicros ?? 0) * 100 + (p.output?.amountMicros ?? 0);
@@ -339,7 +336,7 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
                 }}
               >
                 <span className="min-w-0 flex-1 truncate">{chat.title || t('assistant.untitled')}</span>
-                <span className="shrink-0 ps-2 text-caption text-text-muted">{new Intl.DateTimeFormat(prefs.locale, { month: 'short', day: 'numeric' }).format(new Date(chat.updatedAt))}</span>
+                <span className="shrink-0 ps-2 text-caption text-text-muted">{new Intl.DateTimeFormat(prefs.dateLocale, { month: 'short', day: 'numeric' }).format(new Date(chat.updatedAt))}</span>
               </button>
             </li>
           ))}
@@ -351,8 +348,7 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
           firstRun ? (
             <SetUpStart onPick={(kind) => void send({ text: t('assistant.setUp.ask', { kind }), askFirst: true })} />
           ) : (
-            <div className="flex flex-1 flex-col justify-center gap-4">
-              <EmptyState icon={Sparkles} title={t('shell.assistant.emptyTitle')} description={t('shell.assistant.emptyDescription')} />
+            <div className="flex flex-1 flex-col justify-center">
               <Suggestions area={pathname.split('/')[3] ?? ''} onPick={(text) => setQuestion(text)} />
             </div>
           )
@@ -439,9 +435,9 @@ function Conversation({ screen, firstRun, prompt }: { screen: string; firstRun: 
               disabled={thinking || working !== undefined}
               testId="assistant-model"
               options={[
-                { key: 'everyday', name: t('assistant.model.everyday'), description: t('assistant.model.everydayHint') },
+                { key: 'everyday', name: t('assistant.model.everyday'), description: choice('everyday')?.model ?? undefined },
                 ...(largerOffered
-                  ? [{ key: 'larger', name: t('assistant.model.larger'), description: times && times > 1 ? t('assistant.model.largerHint', { times }) : t('assistant.model.largerHintPlain') }]
+                  ? [{ key: 'larger', name: t('assistant.model.larger'), description: modelHint('larger', times && times > 1 ? t('assistant.model.largerHint', { times }) : t('assistant.model.largerHintPlain')) }]
                   : []),
               ]}
             />
@@ -459,10 +455,7 @@ function SetUpStart({ onPick }: { onPick: (kind: string) => void }) {
   const { t } = useApp();
   return (
     <div className="flex flex-1 flex-col justify-center gap-3" data-testid="assistant-setup">
-      <div className="flex flex-col gap-1">
-        <span className="text-heading text-text">{t('assistant.setUp.title')}</span>
-        <span className="text-body text-text-secondary">{t('assistant.setUp.description')}</span>
-      </div>
+      <span className="text-heading text-text">{t('assistant.setUp.title')}</span>
       <div className="flex flex-wrap gap-1.5">
         {KINDS.map((k) => (
           <Button key={k} size="sm" variant="secondary" onClick={() => onPick(t(`assistant.setUp.kind.${k}` as Parameters<typeof t>[0]).toLowerCase())} data-testid={`setup-kind-${k}`}>

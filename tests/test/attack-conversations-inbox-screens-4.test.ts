@@ -20,7 +20,7 @@ const check = (name: string) => attackCheck('conversations-inbox-screens-4.ts', 
 const T = 300_000;
 
 describe('Conversations › Analytics with nothing set', () => {
-  it('with no SLA target and no wait it shows the notice linking to Settings › Ticket SLA and its empty state, and the tab row offers it', async () => {
+  it("with no SLA target and no wait it shows the notice linking to Settings › Ticket SLA and its empty state, and Reporting's tab row offers it", async () => {
     await check('Analytics with no target and no wait says so');
   }, T);
 });

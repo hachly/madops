@@ -194,6 +194,7 @@ export const TaskStep = z.looseObject({
   title: z.string().min(1),
   description: z.string().optional(),
   assignee: z.union([z.literal('owner'), z.object({ userId: Id }), z.object({ turns: z.array(Id).min(1) })]),
+  otherwise: Id.optional(),
   dueIn: z.object({ amount: z.number().int().nonnegative(), unit: z.enum(['minutes', 'hours', 'days']) }).optional(),
 });
 

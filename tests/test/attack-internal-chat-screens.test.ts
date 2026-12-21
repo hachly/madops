@@ -20,7 +20,7 @@ const check = (name: string) => attackCheck('internal-chat-screens.ts', name, { 
 const T = 300_000;
 
 describe('Internal chat', () => {
-  it("regression: with no chat yet the list says 'No chats yet. Start one with a teammate.'", async () => {
+  it("regression: with no chat yet the list says 'No chats yet'", async () => {
     await check('with no chat yet the list says No chats yet');
   }, T);
 

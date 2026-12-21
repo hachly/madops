@@ -7,7 +7,7 @@ import type { Harness } from '../../tests/src/boot.ts';
 import type { BindingFile, Bindings, Expect } from '../../tests/src/acceptance/types.ts';
 import { ACME_ADMIN, ACME_USER, BIRCH_ADMIN, OWNER, usd, withoutRight } from '../_support/money.ts';
 import {
-  P, SUBSCRIPTION_TOOLS, addCardOnPage, attentionAbout, bankOf, entriesBy, monthly, passDays, passPeriodEnd, product, readSubscription, savedCard, statusBecomes, subscription, subscriptionPayments, succeeded, twoReady,
+  P, SUBSCRIPTION_TOOLS, addCardOnPage, attentionAbout, bankOf, entriesBy, firstReceipt, monthly, passDays, passPeriodEnd, product, readSubscription, savedCard, statusBecomes, subscription, subscriptionPayments, succeeded, twoReady,
   withPaymentsRights,
 } from '../_support/payments.ts';
 import { R, ada, approvalOf, call, done, forbidden, ident, mentions, poll, refused, rest } from '../_support/steps.ts';
@@ -84,7 +84,9 @@ async function thirtyAMonth(h: Harness, expect: Expect) {
   const a = await ada(h, expect);
   const card = await savedCard(h, expect, a.id);
   const p = await product(h, expect, { name: `Monthly plan ${randomUUID().slice(0, 6)}`, oneTime: null, monthly: usd(30) });
+  const mails = h.fakes.email.sent.length;
   const made = await done(expect, rest(h, OWNER), P.SubscriptionCreate, { contactId: a.id, priceId: monthly(p).id, paymentMethodId: card.id }, "starting Ada's 30 USD monthly subscription");
+  await firstReceipt(h, made.payment, a.email, mails);
   return { sub: made.subscription, contactId: a.id };
 }
 

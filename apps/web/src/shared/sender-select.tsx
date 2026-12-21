@@ -27,8 +27,8 @@ export function SenderSelect({
   const domains = useToolQuery('email-domains.list', {});
   const senders = (domains.data?.domains ?? []).flatMap((d) => d.senders).filter((s) => s.ready);
   return (
-    <Select value={value || NONE} disabled={disabled} onValueChange={(v) => onChange(v === NONE ? '' : v)}>
-      <SelectTrigger id={id} aria-label={label} className={className} data-testid="sender-select">
+    <Select value={value || NONE} disabled={disabled || domains.loading} onValueChange={(v) => onChange(v === NONE ? '' : v)}>
+      <SelectTrigger id={id} aria-label={label} aria-busy={domains.loading} className={className} data-testid="sender-select">
         <SelectValue />
       </SelectTrigger>
       <SelectContent>

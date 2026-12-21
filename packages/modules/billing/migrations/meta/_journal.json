@@ -218,6 +218,118 @@
       "when": 1797900600000,
       "tag": "0031_operator_paid_accounts",
       "breakpoints": false
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1797900700000,
+      "tag": "0032_partner_program",
+      "breakpoints": false
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1797900800000,
+      "tag": "0033_partner_finance",
+      "breakpoints": false
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1797900900000,
+      "tag": "0034_partner_tracking",
+      "breakpoints": false
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1797901000000,
+      "tag": "0035_partner_portal",
+      "breakpoints": false
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1797901100000,
+      "tag": "0036_partner_cloud",
+      "breakpoints": false
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1797901200000,
+      "tag": "0037_partner_pricing",
+      "breakpoints": false
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1797901300000,
+      "tag": "0038_partner_attribution",
+      "breakpoints": false
+    },
+    {
+      "idx": 38,
+      "version": "7",
+      "when": 1797901400000,
+      "tag": "0039_partner_settlements",
+      "breakpoints": false
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1797901500000,
+      "tag": "0040_partner_columns",
+      "breakpoints": false
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1797901600000,
+      "tag": "0041_partner_cloud_actions",
+      "breakpoints": false
+    },
+    {
+      "idx": 41,
+      "version": "7",
+      "when": 1797901700000,
+      "tag": "0042_partner_agreement_mail",
+      "breakpoints": false
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797901800000,
+      "tag": "0043_partner_buyout_everywhere",
+      "breakpoints": false
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797901900000,
+      "tag": "0044_partner_signed_copies",
+      "breakpoints": false
+    },
+    {
+      "idx": 44,
+      "version": "7",
+      "when": 1797902000000,
+      "tag": "0045_partner_signed_copies_right",
+      "breakpoints": false
+    },
+    {
+      "idx": 45,
+      "version": "7",
+      "when": 1797902100000,
+      "tag": "0046_partner_invite_on_join",
+      "breakpoints": false
+    },
+    {
+      "idx": 46,
+      "version": "7",
+      "when": 1797902200000,
+      "tag": "0047_cloud_overview",
+      "breakpoints": false
     }
   ]
 }

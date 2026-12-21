@@ -21,13 +21,10 @@ type Transaction = ToolOutput<'payments.transactions.list'>['transactions'][numb
 
 export const REFUND_READS = [...PAYMENT_READS, 'activity-log.list'] as const;
 
-function Part({ title, description, testId, children }: { title: string; description: string; testId: string; children: ReactNode }) {
+function Part({ title, testId, children }: { title: string; testId: string; children: ReactNode }) {
   return (
     <section className="flex flex-col gap-4" data-testid={testId}>
-      <div className="flex min-w-0 flex-col">
-        <h2 className="text-title-sm text-text">{title}</h2>
-        <p className="text-body text-text-muted">{description}</p>
-      </div>
+      <h2 className="min-w-0 text-title-sm text-text">{title}</h2>
       {children}
     </section>
   );
@@ -38,11 +35,10 @@ export function InvoicePayments({ invoice }: { invoice: Invoice }) {
   const list = useToolQuery('payments.transactions.list', { invoiceId: invoice.id, limit: 200 });
   const [refunding, setRefunding] = useState<Transaction | null>(null);
   const rows = (list.data?.transactions ?? []).filter((x) => x.kind !== 'payout');
-  if (list.error && !list.data) return null;
+  if ((list.error && !list.data) || (list.data && rows.length === 0)) return null;
   return (
-    <Part title={t('money.invoice.paymentsTitle')} description={t('money.invoice.paymentsAbout')} testId="invoice-payments">
+    <Part title={t('money.invoice.paymentsTitle')} testId="invoice-payments">
       {list.loading && !list.data ? <Skeleton className="h-16 w-full" /> : null}
-      {list.data && rows.length === 0 ? <p className="text-body text-text-muted">{t('money.invoice.noPayments')}</p> : null}
       {rows.length > 0 ? (
         <div className="overflow-x-auto rounded-md border border-border">
           <Table>
@@ -190,7 +186,6 @@ const DID: Record<string, MessageKey> = {
   'payments.invoices.void': 'money.invoice.did.void',
   'payments.invoices.record-payment': 'money.invoice.did.recordPayment',
   'payments.invoices.pay': 'money.invoice.did.pay',
-  'payments.terminal.charge': 'money.invoice.did.pay',
   'payments.refunds.create': 'money.invoice.did.refund',
   'payments.invoices.reminders.run': 'money.invoice.did.reminder',
   'payments.invoices.schedules.issue': 'money.invoice.did.issued',
@@ -212,12 +207,11 @@ const BY: Record<string, MessageKey> = {
 export function InvoiceHistory({ invoiceId }: { invoiceId: string }) {
   const { t, format } = useApp();
   const log = useToolQuery('activity-log.list', { recordId: invoiceId, limit: 50 });
-  if (log.error) return null;
   const entries = log.data?.entries ?? [];
+  if (log.error || (log.data && entries.length === 0)) return null;
   return (
-    <Part title={t('money.invoice.historyTitle')} description={t('money.invoice.historyAbout')} testId="invoice-history">
+    <Part title={t('money.invoice.historyTitle')} testId="invoice-history">
       {log.loading && !log.data ? <Skeleton className="h-10 w-full" /> : null}
-      {log.data && entries.length === 0 ? <p className="text-body text-text-muted">{t('money.invoice.noHistory')}</p> : null}
       <ol className="flex flex-col gap-3 border-s border-border ps-4">
         {entries.map((e) => (
           <li key={e.id} className="flex flex-col" data-testid="invoice-history-entry">

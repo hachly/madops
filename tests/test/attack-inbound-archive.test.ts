@@ -2,9 +2,9 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { rustServerBinary } from '../src/rust-server.ts';
 import { spawn } from 'node:child_process';
 import { hkdfSync, randomBytes } from 'node:crypto';
-import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { inboundArchive } from '@mados/journal';
 import pg from 'pg';
@@ -83,7 +83,7 @@ function inboundReplay(): Promise<{ code: number | null; result: Record<string, 
   return new Promise((resolve, reject) => {
     let output = '';
     let stdout = '';
-    const child = spawn(process.execPath, [path.join(ROOT, 'apps/api/src/main.ts'), 'inbound-replay', '--since', since.toISOString()], {
+    const child = spawn(rustServerBinary(), ['inbound-replay', '--since', since.toISOString()], {
       cwd: ROOT,
       env: {
         ...process.env,

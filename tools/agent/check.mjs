@@ -8,23 +8,29 @@ import { createHash } from 'node:crypto';
 import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { checkManifests, loadRules } from './boundaries.mjs';
-import { contractProblems, deployedCommit } from './migration-contract.mjs';
-import { describePlan, planImpacted } from './impacted.mjs';
+import { contractProblems, deployedCommit, productionCommit } from './migration-contract.mjs';
+import { broadReason, describePlan, planImpacted } from './impacted.mjs';
 import { changedFiles, listPackages, newRunDir, packageOf, repoRoot, shortName, stripAnsi, toPosix, tryGit } from './lib.mjs';
 import { acquireLock } from './lock.mjs';
 import { machines, wantsRemote, withoutPlaceFlags } from './place.mjs';
 import { asTimingLine, caughtSaid, caughtUnhandled, isTimingMiss, parseLint, parseTsc, readVitestReport } from './report.mjs';
+import { buildRustServer, serverOption } from './rust-server.mjs';
 import { defaultSeed, featureIds, planTests, readDurations, shardTests } from './sample.mjs';
 import { readWorktreeEnv } from './verify/state.mjs';
 
-const USAGE = 'Usage: pnpm check [--fast] [--all [--no-e2e]] [--force] [--shard <k>/<n>] [--remote | --local], or pnpm check:impacted [--dry-run] [--force] [--remote | --local] (--shard <k>/<n> is for its own shards; --targeted <plan> for the full-suite runner\'s bisects)';
+const USAGE = 'Usage: pnpm check [--fast] [--all [--no-e2e]] [--force] [--shard <k>/<n>] [--server rust] [--remote | --local], or pnpm check:impacted [--dry-run] [--force] [--server rust] [--remote | --local] (--shard <k>/<n> is for its own shards; --targeted <plan> for the full-suite runner\'s bisects)';
 const args = process.argv.slice(2);
+const { server, rest: unserved, problem: serverProblem } = serverOption(args);
+if (serverProblem) {
+  console.log(`ERROR env ${serverProblem}. ${USAGE}`);
+  process.exit(3);
+}
 const shardAt = args.indexOf('--shard');
 const shardValue = shardAt === -1 ? undefined : args[shardAt + 1];
 const targetedAt = args.indexOf('--targeted');
 const targetedValue = targetedAt === -1 ? undefined : args[targetedAt + 1];
-const unknown = args.filter(
-  (a, i) => !['--fast', '--all', '--no-e2e', '--force', '--remote', '--local', '--shard', '--impacted', '--dry-run', '--targeted'].includes(a) && !(shardAt !== -1 && i === shardAt + 1) && !(targetedAt !== -1 && i === targetedAt + 1),
+const unknown = unserved.filter(
+  (a) => !['--fast', '--all', '--no-e2e', '--force', '--remote', '--local', '--shard', '--impacted', '--dry-run', '--targeted'].includes(a) && !(shardAt !== -1 && a === shardValue) && !(targetedAt !== -1 && a === targetedValue),
 );
 if (unknown.length) {
   console.log(`ERROR env unknown option ${unknown.join(' ')}. ${USAGE}`);
@@ -104,27 +110,55 @@ try {
   finish('FAIL environment problem', 3);
 }
 
-if (dryRun) {
-  const base = process.env['TURBO_SCM_BASE'] || 'main';
-  const changed = changedFiles(root, base);
-  if (changed === null) {
-    console.log(`ERROR env no ${base} branch to compare against. Fetch it or set TURBO_SCM_BASE`);
-    process.exit(3);
+/** @returns {Promise<{ base: string, line: string }>} */
+async function impactedBase() {
+  const asked = process.env['TURBO_SCM_BASE'];
+  if (asked) return { base: asked, line: `BASE ${asked} (TURBO_SCM_BASE)` };
+  try {
+    const sha = await productionCommit();
+    if (tryGit(root, ['cat-file', '-e', `${sha}^{commit}`]) !== null) return { base: sha, line: `BASE ${sha.slice(0, 9)}, the commit production runs` };
+    return { base: 'main', line: `BASE main: production runs ${sha.slice(0, 9)}, which this checkout does not have (git fetch brings it)` };
+  } catch (error) {
+    return { base: 'main', line: `BASE main: production's commit could not be read (${error instanceof Error ? error.message : String(error)})` };
   }
-  for (const line of describePlan(planImpacted({ root, base, changed, packages: listPackages(root) }))) console.log(line);
-  process.exit(0);
 }
 
 const remote = wantsRemote(args, process.env, readWorktreeEnv(root), root);
+console.log(`SERVER ${server} (${remote ? 'remote' : 'local'}, ${targeted ? 'targeted' : impacted ? 'impacted' : all ? 'all' : fast ? 'fast' : 'affected'}${shard ? `, shard ${shard.k}/${shard.n}` : ''})`);
+if (impacted && !shard && !targeted) {
+  const { base: from, line } = await impactedBase();
+  process.env['TURBO_SCM_BASE'] = from;
+  console.log(line);
+  const changedNow = changedFiles(root, from);
+  if (changedNow === null) {
+    console.log(`ERROR env no ${from} commit to compare against. Fetch it or set TURBO_SCM_BASE`);
+    process.exit(3);
+  }
+  const plan = planImpacted({ root, base: from, changed: changedNow, packages: listPackages(root) });
+  const shards = existsSync(path.join(root, 'tests/test/invariants')) ? readdirSync(path.join(root, 'tests/test/invariants')).filter((f) => /^shard-\d+\.test\.ts$/.test(f)).length : 0;
+  const broad = broadReason(plan, { features: featureIds(root).length, shards });
+  if (dryRun) {
+    for (const l of describePlan(plan)) console.log(l);
+    if (broad) console.log(`BROAD ${broad}: check:impacted runs the full suite instead`);
+    process.exit(0);
+  }
+  if (broad) {
+    console.log(`BROAD ${broad}: the full suite runs instead of the impacted plan`);
+    if (remote) await (await machines('sharded')).fullSuite({ root, server, why: broad });
+    const whole = spawnSync(process.execPath, [path.join(root, 'tools/agent/check.mjs'), '--all', '--local', '--server', server], { cwd: root, stdio: 'inherit' });
+    process.exit(whole.status ?? 3);
+  }
+  if (remote) await (await machines('sharded')).maybeShardedImpacted({ root, server, plan });
+}
+
 if (remote && !impacted && !fast && process.env['MADOS_REMOTE_REQUIRED'] !== '1' && /(^|\/)\.claude\/worktrees\//.test(toPosix(root))) {
   console.log("ERROR env a whole check from an agent's worktree is refused on the test machines: run corepack pnpm -s check:impacted --remote for what your change affects, or corepack pnpm -s check:one <file> --remote for one test (--local still runs a whole check here on purpose); the full suite runs after each merge");
   process.exit(3);
 }
 
 if (remote) {
-  if (impacted && !shard && !targeted) await (await machines('sharded')).maybeShardedImpacted({ root });
   const { maybeRemote } = await machines('client');
-  await maybeRemote({ root, kind: 'check', args: withoutPlaceFlags(args) });
+  await maybeRemote({ root, kind: 'check', args: [...withoutPlaceFlags(unserved), '--server', server], ...(impacted && !shard && !targeted ? { capMin: Number(process.env['MADOS_IMPACTED_CAP_MIN'] ?? 40) } : {}) });
 }
 
 mkdirSync(path.join(root, '.check'), { recursive: true });
@@ -215,10 +249,6 @@ if (whole) {
   const guide = path.join(root, 'CLAUDE.md');
   const guideLines = existsSync(guide) ? readFileSync(guide, 'utf8').split('\n').length : 0;
   if (guideLines > 40) fail('markdown', 'allowlist', `CLAUDE.md has ${guideLines} lines; keep it at 40 or fewer`);
-
-  const described = run('tools/descriptions.log', process.execPath, ['tools/agent/descriptions.mjs']);
-  const toRewrite = described.output.split('\n').filter((line) => line.startsWith('WARN ')).length;
-  if (toRewrite > 0) console.log(`WARN tools descriptions ${toRewrite} long-tail tools' first sentence is over 200 characters or does not read "Use this to…". See ${described.log}`);
 
   for (const problem of await contractProblems(root, { deployed: deployedCommit })) fail('migrations', 'contract', `${problem.file}: ${problem.detail}`);
 }
@@ -369,7 +399,26 @@ if (impacted) for (const name of impactedPackages) turboArgs.push(`--filter=${na
 else if (!all && acceptanceChanged && packages.some((p) => p.name === E2E)) turboArgs.push(`--filter=...[${base}]`, `--filter=${E2E}`);
 else if (!all) turboArgs.push('--affected');
 if (noE2e) turboArgs.push(`--filter=!${E2E}`);
-if (args.includes('--force')) turboArgs.push('--force');
+const built = buildRustServer(root, path.join(runDir, 'rust', 'build.log'), turboEnv);
+if (built?.env) {
+  envProblem(built.detail);
+  finish(`FAIL environment problem. Details: ${runDirRel}`, 3);
+}
+if (built) {
+  fail('rust', 'build', built.detail);
+  finish(`FAIL 1 error (the Rust server did not build). Details: ${runDirRel}`);
+}
+turboArgs.push('--env-mode=loose', '--cache=local:');
+if (whole) {
+  const described = run('tools/descriptions.log', process.execPath, ['tools/agent/descriptions.mjs'], turboEnv);
+  const toRewrite = described.output.split('\n').filter((line) => line.startsWith('WARN ')).length;
+  if (toRewrite > 0) console.log(`WARN tools descriptions ${toRewrite} long-tail tools' first sentence is over 200 characters or does not read "Use this to…". See ${described.log}`);
+
+  if (e2ePackage) {
+    const catalogue = run('tools/catalogue.log', process.execPath, ['tests/src/cli/web-reads.ts', '--check'], turboEnv);
+    if (catalogue.status !== 0) fail('web', 'catalogue', `check failed. Run pnpm web:reads. See ${catalogue.log}`);
+  }
+}
 const turboRun = impacted && impactedPackages.length === 0 ? { status: 0, output: '', log: '' } : run('turbo.log', turbo, turboArgs, turboEnv);
 
 /** @type {any} */
@@ -490,5 +539,5 @@ const result = envErrors.length
   : errors.length
     ? `FAIL ${errors.length} error${errors.length === 1 ? '' : 's'} in ${failedPackages.size} package${failedPackages.size === 1 ? '' : 's'} ${what}${notes}. Details: ${runDirRel}`
     : `PASS 0 errors ${what}${notes}. Details: ${runDirRel}`;
-writeFileSync(path.join(runDir, 'summary.txt'), `${[`commit ${head}, base ${base}`, ...envErrors, ...errors, ...timingMisses, result].join('\n')}\n`);
+writeFileSync(path.join(runDir, 'summary.txt'), `${[`commit ${head}, base ${base}, server ${server}`, ...envErrors, ...errors, ...timingMisses, result].join('\n')}\n`);
 finish(result);

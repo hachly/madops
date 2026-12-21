@@ -409,20 +409,20 @@ describe('2. platform_grant_spend_raise_settle, called directly', () => {
 
   it('an approved AI draft that goes on after its call ended leaves no room past the cap: the next payment asks a person', async () => {
     const seen = await shared(DRAFT);
-    expect(seen, JSON.stringify(seen)).toMatchObject({ showed: 310_000, wentOnInBackground: true, ended: ['done', null] });
+    expect(seen, JSON.stringify(seen)).toMatchObject({ showed: 306_250, wentOnInBackground: true, ended: ['done', null] });
     expect((seen['next'] as unknown[])[0], JSON.stringify(seen)).toBe('approval_required');
     expect(Number((seen['counted'] as Seen)['roomPastCap']), JSON.stringify(seen)).toBeLessThan(1_000);
   }, T);
 
   it("regression: a separately approved background AI draft preserves the Grant's own budget for its next ordinary payment", async () => {
     const seen = await shared(DRAFT, { cap: '2000', pay: '1000' });
-    expect(seen, JSON.stringify(seen)).toMatchObject({ showed: 310_000, wentOnInBackground: true, ended: ['done', null] });
+    expect(seen, JSON.stringify(seen)).toMatchObject({ showed: 306_250, wentOnInBackground: true, ended: ['done', null] });
     expect((seen['next'] as unknown[])[0], JSON.stringify(seen)).toBe('ok');
   }, T);
 
   it('on a Grant with 0.002 USD left the approved draft is done in the background, counting more once it is charged than when its call answered, and nothing is left as room past the cap', async () => {
     const seen = await shared(DRAFT, { cap: '2000', pay: '1000' });
-    expect(seen, JSON.stringify(seen)).toMatchObject({ asked: 'approval_required', showed: 310_000, wentOnInBackground: true, ended: ['done', null], counted: { raises: 1, roomPastCap: 0 } });
+    expect(seen, JSON.stringify(seen)).toMatchObject({ asked: 'approval_required', showed: 306_250, wentOnInBackground: true, ended: ['done', null], counted: { raises: 1, roomPastCap: 0 } });
     expect(Number((seen['counted'] as Seen)['spends']), JSON.stringify(seen)).toBeGreaterThan(Number((seen['atCallEnd'] as Seen)['spends']));
   }, T);
 

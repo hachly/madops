@@ -77,6 +77,7 @@ export async function eitherScope(ctx: CheckContext): Promise<void> {
     const references = [...referenceFields(tool), ...referenceListFields(tool)];
     if (references.length === 0) return;
     if (references.every((field) => shared.has(field))) return;
+    if (plan.producer?.scope === 'sub-account') return;
     if (!plan.producer && !plan.filer && !Object.values(plan.makers).some(madeAtAccount)) return;
     let object: Input | null;
     try {

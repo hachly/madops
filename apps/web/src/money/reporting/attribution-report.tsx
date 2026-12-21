@@ -4,7 +4,8 @@
 
 import { Button, Card, Notice, PageHeader, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
 import type { ReactNode } from 'react';
-import { useToolQuery, type Query } from '../../api/api-context.tsx';
+import type { Query } from '../../api/api-context.tsx';
+import { useMetric } from '../../api/metric-reads.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { AdPeriodPicker, useAdPeriod } from '../../marketing/ads/campaigns-parts.tsx';
@@ -36,9 +37,9 @@ export function AttributionReport({ search, go }: { search: ReportingSearch; go:
   const base = span ? { period: span, timeZone: period.zone } : null;
   const compare = search.compare ?? 'previous-period';
   const interval = span && 'from' in span ? intervalOf(span) : 'day';
-  const tiles = TILES.map((tile) => useToolQuery('metrics.query', base ? { ...base, metric: tile.metric, compare, interval } : null));
-  const bySource = BY_SOURCE.map((part) => useToolQuery('metrics.query', base ? { ...base, metric: part.metric, breakdowns: ['source'], model } : null));
-  const byCampaign = useToolQuery('metrics.query', base ? { ...base, metric: 'contacts.new', breakdowns: ['utmSource', 'utmCampaign'] } : null);
+  const tiles = TILES.map((tile) => useMetric(base ? { ...base, metric: tile.metric, compare, interval } : null, { immediate: tile === TILES[0] }));
+  const bySource = BY_SOURCE.map((part) => useMetric(base ? { ...base, metric: part.metric, breakdowns: ['source'], model } : null));
+  const byCampaign = useMetric(base ? { ...base, metric: 'contacts.new', breakdowns: ['utmSource', 'utmCampaign'] } : null);
   const reads: Query<unknown>[] = [...tiles, ...bySource, byCampaign];
   const failed = reads.find((q) => q.error && q.data === undefined);
 
@@ -90,7 +91,7 @@ export function AttributionReport({ search, go }: { search: ReportingSearch; go:
         </section>
         <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {BY_SOURCE.map((part, i) => (
-            <ChartCard key={part.id} title={t(`money.attribution.chart.${part.id}` as MessageKey)} metric={part.metric} query={bySource[i]} kind={part.kind} testId={`attribution-report-chart-${part.id}`} />
+            <ChartCard key={part.id} title={t(`money.attribution.chart.${part.id}` as MessageKey)} query={bySource[i]} kind={part.kind} testId={`attribution-report-chart-${part.id}`} />
           ))}
         </div>
         <SourceTable contacts={bySource[0]} revenue={bySource[1]} />
@@ -100,11 +101,11 @@ export function AttributionReport({ search, go }: { search: ReportingSearch; go:
   );
 }
 
-function ChartCard({ title, metric, query, kind, testId }: { title: string; metric: string; query: Query<unknown> | undefined; kind: 'bar' | 'pie'; testId: string }) {
+function ChartCard({ title, query, kind, testId }: { title: string; query: Query<unknown> | undefined; kind: 'bar' | 'pie'; testId: string }) {
   const result = query?.data as MetricResult | undefined;
   let body: ReactNode;
   if (result === undefined) body = query?.error ? null : <Skeleton className="h-40 w-full" />;
-  else if (result.rows.every((r) => !r.value && r.byCurrency.every((m) => !m.amountMicros))) body = <EmptyFigure metric={metric} />;
+  else if (result.rows.every((r) => !r.value && r.byCurrency.every((m) => !m.amountMicros))) body = <EmptyFigure />;
   else body = <BreakdownChart result={result} caption={title} kind={kind} />;
   return (
     <Card title={title} className="min-h-64" data-testid={testId}>
@@ -137,7 +138,7 @@ function SourceTable({ contacts, revenue }: { contacts: Query<unknown> | undefin
         contacts?.error && revenue?.error ? null : <Skeleton className="m-4 h-24" />
       ) : sources.length === 0 ? (
         <div className="p-4">
-          <EmptyFigure metric="contacts.new" />
+          <EmptyFigure />
         </div>
       ) : (
         <div className="overflow-x-auto">
@@ -175,9 +176,9 @@ function CampaignTable({ query }: { query: Query<unknown> }) {
       {result === undefined ? (
         query.error ? null : <Skeleton className="m-4 h-24" />
       ) : rows.length === 0 ? (
-        <p className="p-4 text-small text-text-muted" data-testid="attribution-report-no-campaign">
-          {t('money.attribution.noCampaign')}
-        </p>
+        <div className="p-4" data-testid="attribution-report-no-campaign">
+          <EmptyFigure />
+        </div>
       ) : (
         <div className="overflow-x-auto">
           <Table>

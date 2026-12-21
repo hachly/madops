@@ -53,7 +53,6 @@ function CommunityPage({ subAccountId, communityId }: { subAccountId: string; co
       </div>
       <PageHeader
         title={c?.name ?? t('portal.part.communities')}
-        description={c ? `${t(`portal.community.join.${c.joinPolicy}` as MessageKey)} · ${t(c.listed ? 'portal.community.listed' : 'portal.community.private')}` : undefined}
         actions={c ? <LiveButton subAccountId={subAccountId} community={c} /> : null}
       />
       <ReadState query={community} empty={() => false} icon={UsersRound} emptyTitle="" testId="community">
@@ -135,7 +134,6 @@ function LiveButton({ subAccountId, community }: { subAccountId: string; communi
             <Checkbox id="live-record" checked={record} onCheckedChange={(v) => setRecord(v === true)} />
             <Label htmlFor="live-record">{t('portal.live.record')}</Label>
           </div>
-          {record ? <p className="text-small text-text-muted">{t('portal.live.recordHint')}</p> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={() => setStarting(false)}>
               {t('records.cancel')}
@@ -244,13 +242,8 @@ function GroupSettings({ community }: { community: Community }) {
             problems={questionProblems(error)}
             max={MAX_JOIN_QUESTIONS}
             newField={(type, all) => ({ key: freshKey(type, all), label: '', type, required: true, ...(type === 'text' ? { multiline: true } : { options: [] }) })}
-            lead={
-              <span className="flex flex-col gap-0.5">
-                <span className="text-body-medium text-text">{t('portal.community.questions')}</span>
-                <span className="text-small text-text-muted">{t('portal.community.questionsHint', { max: MAX_JOIN_QUESTIONS })}</span>
-              </span>
-            }
-            words={{ add: t('portal.community.addQuestion'), empty: t('portal.community.noQuestions'), untitled: (i) => t('portal.community.untitledQuestion', { n: i + 1 }) }}
+            lead={<span className="text-body-medium text-text">{t('portal.community.questions')}</span>}
+            words={{ add: t('portal.community.addQuestion'), untitled: (i) => t('portal.community.untitledQuestion', { n: i + 1 }) }}
             testIds={{ list: 'group-questions', add: 'group-question-add', addType: (type) => `group-question-add-${type}`, row: (i) => `group-question-${i}`, label: (i) => `group-question-label-${i}` }}
             idPrefix="group-question"
           />

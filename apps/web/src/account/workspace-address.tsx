@@ -44,7 +44,7 @@ export function useWorkspaceAddress(client: AddressClient, name: string, enabled
       }, (error: unknown) => {
         if (!active) return;
         const problem = error instanceof ToolCallError ? error.fieldMessage('workspaceAddress') : null;
-        setChecked({ label, message: problem ?? t('workspaceAddress.checkFailed'), taken: problem !== null });
+        setChecked({ label, message: problem ?? '', taken: problem !== null });
       });
     }, label ? 250 : 0);
     return () => { active = false; clearTimeout(timer); };

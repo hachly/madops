@@ -3,6 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { randomUUID } from 'node:crypto';
+import { operationToken } from '@mados/tools';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Driver, Outcome } from '../src/drivers.ts';
 import type { Harness } from '../src/index.ts';
@@ -120,6 +121,8 @@ describe('top-ups whose answer was lost', () => {
     const client = await rebilledClient();
     ok(await harbor().call('wallet.billing-card.set', { subAccountId: client, token: CARD }), "the client's card at P1");
     const operationId = randomUUID();
+    const tenant = await h.tenant(OWNER, null);
+    const key = `client-topup:${tenant.accountId}:${client}:${operationToken(tenant, operationId)}`;
     try {
       h.fakes.payments.behaveNext('timeout-until-settled');
       const first = await harbor().call('wallet.client-topups.create', { subAccountId: client, amount: usd(50) }, { operationId });
@@ -127,7 +130,7 @@ describe('top-ups whose answer was lost', () => {
       await sellThrough('fake-b');
       ok(await harbor().call('wallet.billing-card.set', { subAccountId: client, token: CARD }), "the client's card at P2");
       const again = await harbor().call('wallet.client-topups.create', { subAccountId: client, amount: usd(50) }, { operationId });
-      const charged = h.fakes.payments.sent.filter((c) => c.idempotencyKey?.includes(operationId)).map((c) => `${c.idempotencyKey?.split(':')[0]} ${c.amountMicros}`);
+      const charged = h.fakes.payments.sent.filter((c) => c.idempotencyKey?.includes(key)).map((c) => `${c.idempotencyKey?.split(':')[0]} ${c.amountMicros}`);
       expect({ charged }, `the retry: ${said(again)}`).toEqual({ charged: ['fake 50000000'] });
     } finally {
       h.fakes.payments.settleUnknown();
@@ -138,7 +141,8 @@ describe('top-ups whose answer was lost', () => {
     const payments = h.fakes.payments;
     const real = payments.charge.bind(payments);
     const operationId = randomUUID();
-    const key = `topup:${h.world.account('Harbor').id}:${operationId}`;
+    const tenant = await h.tenant(OWNER, null);
+    const key = `topup:${tenant.accountId}:${operationToken(tenant, operationId)}`;
     let first: Outcome;
     const realTaken = payments.taken.bind(payments);
     payments.charge = async (c) => {

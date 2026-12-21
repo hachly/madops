@@ -182,7 +182,6 @@ function Drafts({ prospect }: { prospect: Prospect & { drafts: Draft[] } }) {
           </Select>
           {form.channel === 'email' ? <Input aria-label={t('marketing.email.subject')} placeholder={t('marketing.email.subject')} value={form.subject} onChange={(e) => setForm({ ...form, subject: e.target.value })} data-testid="draft-subject" /> : null}
           <Textarea aria-label={t('marketing.prospects.draftBody')} placeholder={t('marketing.prospects.draftBody')} rows={4} value={form.body} onChange={(e) => setForm({ ...form, body: e.target.value })} data-testid="draft-body" />
-          <p className="text-small text-text-muted">{t('marketing.prospects.draftHint')}</p>
           {error ? <Notice tone="danger" title={error} /> : null}
           <Button type="submit" className="self-end" disabled={!form.body.trim()} data-testid="draft-save">
             <Icon icon={Save} size="sm" />

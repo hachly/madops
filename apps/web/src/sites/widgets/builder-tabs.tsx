@@ -12,7 +12,7 @@ import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useBusinessZone } from '../../shared/business-zone.ts';
 import { ZonePicker } from '../../shared/zone-picker.tsx';
-import { Colour, Count, Intro, Optional, Picture, RadioCards, Section, SwitchRow, Tiles, Words, lines, modeOf, type Ask, type Design, type OfficeHours, type Ui, type Widget } from './chat-parts.tsx';
+import { Colour, Count, Optional, Picture, RadioCards, Section, SwitchRow, Tiles, Words, lines, modeOf, type Ask, type Design, type OfficeHours, type Ui, type Widget } from './chat-parts.tsx';
 
 const ASKS: readonly Ask[] = ['name', 'phone', 'email'];
 const DAYS = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'] as const;
@@ -42,12 +42,11 @@ function Choice({ ui, name, values }: { ui: Ui; name: 'theme' | 'font' | 'launch
   );
 }
 
-function Group({ label, children, hint }: { label: string; children: ReactNode; hint?: string }) {
+function Group({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-2">
       <span className="text-small-medium text-text-secondary">{label}</span>
       {children}
-      {hint ? <span className="text-small text-text-muted">{hint}</span> : null}
     </div>
   );
 }
@@ -122,7 +121,6 @@ export function StyleTab({ ui, widget }: { ui: Ui; widget: Widget }) {
   const iconValue = (icons as readonly { value: string }[]).some((i) => i.value === d.launcherIcon) ? (d.launcherIcon as (typeof icons)[number]['value']) : 'chat';
   return (
     <>
-      <Intro>{t('sites.chat.style.intro')}</Intro>
       <div className="border-b border-border py-4">
         <Group label={t('sites.chat.style.placement')}>
           <RadioCards
@@ -130,8 +128,8 @@ export function StyleTab({ ui, widget }: { ui: Ui; widget: Widget }) {
             value={d.placement}
             onChange={(placement) => ui.setDesign({ placement })}
             options={[
-              { value: 'sticky', title: t('sites.chat.style.sticky'), line: t('sites.chat.style.stickyLine') },
-              { value: 'inline', title: t('sites.chat.style.inline'), line: t('sites.chat.style.inlineLine') },
+              { value: 'sticky', title: t('sites.chat.style.sticky') },
+              { value: 'inline', title: t('sites.chat.style.inline') },
             ]}
             testId="widget-placement"
           />
@@ -187,14 +185,14 @@ export function StyleTab({ ui, widget }: { ui: Ui; widget: Widget }) {
         {d.returningPrompt !== null ? <Optional ui={ui} name="returningPrompt" label={t('sites.chat.style.returningWords')} hint={t('sites.chat.style.returningHint')} long /> : null}
       </Section>
       <Section title={t('sites.chat.style.customization')} testId="section-customization">
-        <SwitchRow checked={d.avatarOn} onChange={(avatarOn) => ui.setDesign({ avatarOn })} label={t('sites.chat.style.avatar')} hint={t('sites.chat.style.avatarHint')} testId="widget-avatarOn" />
+        <SwitchRow checked={d.avatarOn} onChange={(avatarOn) => ui.setDesign({ avatarOn })} label={t('sites.chat.style.avatar')} testId="widget-avatarOn" />
         {d.avatarOn ? (
           <>
             <Picture ui={ui} name="avatarUrl" label={t('sites.widgets.design.avatarUrl')} />
             <Words ui={ui} name="avatarAlt" label={t('sites.chat.style.avatarAlt')} />
           </>
         ) : null}
-        <Group label={t('sites.chat.style.position')} hint={t('sites.chat.style.positionHint')}>
+        <Group label={t('sites.chat.style.position')}>
           <Tiles
             label={t('sites.chat.style.position')}
             size="lg"
@@ -210,7 +208,7 @@ export function StyleTab({ ui, widget }: { ui: Ui; widget: Widget }) {
         <Group label={t('sites.chat.style.dimension')}>
           <div role="radiogroup" aria-label={t('sites.chat.style.dimension')} className="flex gap-4">
             {(['auto', 'custom'] as const).map((value) => (
-              <label key={value} className="flex items-center gap-1.5 text-body text-text" title={t(`sites.chat.style.dimension.${value}Hint`)}>
+              <label key={value} className="flex items-center gap-1.5 text-body text-text">
                 <input type="radio" name="widget-dimension" checked={d.dimension === value} onChange={() => ui.setDesign({ dimension: value })} className="accent-accent" data-testid={`widget-dimension-${value}`} />
                 {t(`sites.chat.style.dimension.${value}`)}
               </label>
@@ -233,13 +231,13 @@ export function StyleTab({ ui, widget }: { ui: Ui; widget: Widget }) {
         <Optional ui={ui} name="launcherText" label={t('sites.widgets.design.launcherText')} hint={t('sites.widgets.launcherTextHint')} />
         {d.dimension === 'auto' ? <Choice ui={ui} name="panelSize" values={['compact', 'standard', 'large']} /> : null}
         <Choice ui={ui} name="corners" values={['square', 'soft', 'round']} />
-        <Picture ui={ui} name="logoUrl" label={t('sites.widgets.design.logoUrl')} hint={t('sites.chat.style.logoHint')} />
+        <Picture ui={ui} name="logoUrl" label={t('sites.widgets.design.logoUrl')} />
         <Optional ui={ui} name="subtitle" label={t('sites.widgets.design.subtitle')} />
         <div className="flex gap-3">
           <Count ui={ui} name="offsetX" label={t('sites.widgets.design.offsetX')} min={0} max={200} />
           <Count ui={ui} name="offsetY" label={t('sites.widgets.design.offsetY')} min={0} max={200} />
         </div>
-        <Optional ui={ui} name="customCss" label={t('sites.widgets.design.customCss')} hint={t('sites.widgets.customCssHint')} long mono />
+        <Optional ui={ui} name="customCss" label={t('sites.widgets.design.customCss')} long mono />
       </Section>
       <WhereAndWhen ui={ui} />
     </>
@@ -340,7 +338,7 @@ function WhereAndWhen({ ui }: { ui: Ui }) {
       <Field label={t('sites.widgets.websites')} htmlFor="widget-hosts" hint={t('sites.widgets.websitesHint')} error={ui.problem('allowedHosts')}>
         <Input id="widget-hosts" className="font-mono" value={ui.draft.allowedHosts} onChange={(e) => ui.set({ allowedHosts: e.target.value })} data-testid="widget-hosts" />
       </Field>
-      <Group label={t('sites.widgets.projects')} hint={t('sites.widgets.projectsHint')}>
+      <Group label={t('sites.widgets.projects')}>
         <div className="flex max-h-40 flex-col gap-1 overflow-y-auto">
           {pages.length === 0 ? <span className="text-small text-text-muted">{t('sites.widgets.noProjects')}</span> : null}
           {pages.map((p) => (
@@ -417,13 +415,11 @@ export function WindowTab({ ui }: { ui: Ui }) {
   const { t } = useApp();
   const d = ui.draft.design;
   const [replies, setReplies] = useState(d.quickReplies.join('\n'));
-  const answering = modeOf(ui.draft) !== 'off';
   const toggleAsk = (field: Ask, on: boolean) => ui.set({ preChat: on ? ASKS.filter((f) => f === field || ui.draft.preChat.includes(f)) : ui.draft.preChat.filter((f) => f !== field) });
   const toggleRequired = (field: Ask, required: boolean) => ui.setDesign({ optionalFields: required ? d.optionalFields.filter((f) => f !== field) : [...d.optionalFields.filter((f) => f !== field), field] });
   const compliance = d.legalText !== null || d.consent !== null;
   return (
     <>
-      <Intro>{t('sites.chat.window.intro')}</Intro>
       <Section title={t('sites.chat.window.titleIntro')} open testId="section-title">
         <Words ui={ui} name="title" label={t('sites.chat.window.windowTitle')} />
         <Field label={t('sites.chat.window.introMessage')} htmlFor="widget-greeting" error={ui.problem('greeting')}>
@@ -452,10 +448,9 @@ export function WindowTab({ ui }: { ui: Ui }) {
           </Group>
         ) : null}
         <Words ui={ui} name="startLabel" label={t('sites.chat.window.buttonText')} />
-        <SwitchRow checked={d.redirectOn} onChange={(redirectOn) => ui.setDesign({ redirectOn })} label={t('sites.chat.window.redirect')} hint={t('sites.chat.window.redirectHint')} testId="widget-redirectOn" />
+        <SwitchRow checked={d.redirectOn} onChange={(redirectOn) => ui.setDesign({ redirectOn })} label={t('sites.chat.window.redirect')} testId="widget-redirectOn" />
         {d.redirectOn ? (
           <>
-            {answering ? <Notice tone="warning" title={t('sites.chat.window.redirectAgent')} /> : null}
             <Words ui={ui} name="redirectText" label={t('sites.chat.window.redirectText')} />
             <Words ui={ui} name="redirectLabel" label={t('sites.chat.window.redirectLabel')} />
             <UrlField ui={ui} name="redirectUrl" label={t('sites.chat.window.redirectUrl')} />
@@ -463,7 +458,6 @@ export function WindowTab({ ui }: { ui: Ui }) {
         ) : null}
       </Section>
       <Section title={t('sites.chat.window.buttons')} testId="section-buttons">
-        <p className="text-small text-text-secondary">{t('sites.chat.window.buttonsExplainer')}</p>
         <Field label={t('sites.widgets.design.quickReplies')} htmlFor="widget-quickReplies" hint={t('sites.widgets.quickRepliesHint')} error={ui.problem('design.quickReplies')}>
           <Textarea
             id="widget-quickReplies"
@@ -495,7 +489,7 @@ export function WindowTab({ ui }: { ui: Ui }) {
         <Hours ui={ui} />
         {ui.draft.officeHours !== null ? (
           <>
-            <Field label={t('sites.widgets.away')} htmlFor="widget-away" hint={t('sites.widgets.awayHint')}>
+            <Field label={t('sites.widgets.away')} htmlFor="widget-away">
               <Textarea id="widget-away" rows={2} value={ui.draft.awayMessage} onChange={(e) => ui.set({ awayMessage: e.target.value })} data-testid="widget-away" />
             </Field>
             <Words ui={ui} name="awayStatus" label={t('sites.widgets.design.awayStatus')} />
@@ -505,11 +499,12 @@ export function WindowTab({ ui }: { ui: Ui }) {
       </Section>
       <Section title={t('sites.chat.window.additional')} testId="section-additional">
         <SwitchRow checked={d.sound} onChange={(sound) => ui.setDesign({ sound })} label={t('sites.chat.window.sound')} testId="widget-sound" />
-        <SwitchRow checked={d.voiceNotes} onChange={(voiceNotes) => ui.setDesign({ voiceNotes })} label={t('sites.chat.window.voiceNotes')} badge={t('sites.chat.new.badge')} testId="widget-voiceNotes" />
-        <SwitchRow checked={d.attachments} onChange={(attachments) => ui.setDesign({ attachments })} label={t('sites.chat.window.attachments')} badge={t('sites.chat.new.badge')} testId="widget-attachments" />
-        <SwitchRow checked={d.loadOnInteraction} onChange={(loadOnInteraction) => ui.setDesign({ loadOnInteraction })} label={t('sites.chat.window.loadOnInteraction')} hint={t('sites.chat.window.loadOnInteractionHint')} badge={t('sites.chat.new.badge')} testId="widget-loadOnInteraction" />
-        <SwitchRow checked={d.brandingOn} onChange={(brandingOn) => ui.setDesign({ brandingOn })} label={t('sites.chat.window.branding')} hint={t('sites.chat.window.brandingHint')} testId="widget-brandingOn" />
-        {d.brandingOn ? (
+        <SwitchRow checked={d.voiceNotes} onChange={(voiceNotes) => ui.setDesign({ voiceNotes })} label={t('sites.chat.window.voiceNotes')} testId="widget-voiceNotes" />
+        <SwitchRow checked={d.attachments} onChange={(attachments) => ui.setDesign({ attachments })} label={t('sites.chat.window.attachments')} testId="widget-attachments" />
+        <SwitchRow checked={d.loadOnInteraction} onChange={(loadOnInteraction) => ui.setDesign({ loadOnInteraction })} label={t('sites.chat.window.loadOnInteraction')} testId="widget-loadOnInteraction" />
+        <SwitchRow checked={d.poweredBy} onChange={(poweredBy) => ui.setDesign(poweredBy || d.brandingUrl !== null ? { poweredBy } : { poweredBy, brandingOn: false })} label={t('sites.chat.window.poweredBy')} testId="widget-poweredBy" />
+        {d.poweredBy ? <SwitchRow checked={d.brandingOn} onChange={(brandingOn) => ui.setDesign({ brandingOn })} label={t('sites.chat.window.branding')} testId="widget-brandingOn" /> : null}
+        {d.poweredBy && d.brandingOn ? (
           <>
             <Words ui={ui} name="brandingTitle" label={t('sites.chat.window.brandingTitle')} />
             <Optional ui={ui} name="brandingName" label={t('sites.chat.window.brandingName')} />
@@ -520,7 +515,6 @@ export function WindowTab({ ui }: { ui: Ui }) {
           checked={compliance}
           onChange={(on) => ui.setDesign(on ? { legalText: t('sites.chat.window.noticeDefault') } : { legalText: null, consent: null })}
           label={t('sites.chat.window.compliance')}
-          hint={t('sites.chat.window.complianceHint')}
           testId="widget-compliance"
         />
         {compliance ? <Compliance ui={ui} /> : null}
@@ -528,7 +522,7 @@ export function WindowTab({ ui }: { ui: Ui }) {
       <Section title={t('sites.chat.window.spam')} testId="section-spam">
         <SwitchRow checked={ui.draft.spam} onChange={(spam) => ui.set({ spam })} label={t('sites.chat.window.spamOn')} hint={t('sites.chat.window.spamHint')} testId="widget-spam" />
         {ui.draft.spam ? (
-          <Group label={t('sites.chat.window.spamWhen')} hint={t('sites.chat.window.spamDndNote')}>
+          <Group label={t('sites.chat.window.spamWhen')}>
             <div role="radiogroup" aria-label={t('sites.chat.window.spamWhen')} className="flex flex-col gap-2">
               {(['tag', 'tag-dnd-sms', 'tag-dnd-email', 'tag-dnd-both'] as const).map((action) => (
                 <label key={action} className="flex items-center gap-2 text-body text-text">
@@ -578,7 +572,7 @@ function Compliance({ ui }: { ui: Ui }) {
   const setBox = (patch: Partial<NonNullable<Design['consent']>>) => (box ? ui.setDesign({ consent: { ...box, ...patch } }) : undefined);
   return (
     <div className="flex flex-col gap-3 ps-6">
-      <SwitchRow checked={d.legalText !== null} onChange={(on) => ui.setDesign({ legalText: on ? t('sites.chat.window.noticeDefault') : null })} label={t('sites.chat.window.notice')} hint={t('sites.chat.window.noticeHint')} testId="widget-legalOn" />
+      <SwitchRow checked={d.legalText !== null} onChange={(on) => ui.setDesign({ legalText: on ? t('sites.chat.window.noticeDefault') : null })} label={t('sites.chat.window.notice')} testId="widget-legalOn" />
       {d.legalText !== null ? <Optional ui={ui} name="legalText" label={t('sites.chat.window.noticeText')} hint={t('sites.widgets.legalHint')} long /> : null}
       <SwitchRow
         checked={box !== null}
@@ -669,7 +663,6 @@ export function MessagingTab({ ui }: { ui: Ui }) {
   const d = ui.draft.design;
   return (
     <>
-      <Intro>{t('sites.chat.messaging.intro')}</Intro>
       <Section title={t('sites.chat.messaging.acknowledgement')} open testId="section-acknowledgement">
         <Words ui={ui} name="endedText" label={t('sites.chat.messaging.ended')} long />
         <SwitchRow checked={d.rating} onChange={(rating) => ui.setDesign({ rating })} label={t('sites.widgets.design.rating')} testId="widget-rating" />
@@ -727,15 +720,13 @@ export function MessagingTab({ ui }: { ui: Ui }) {
 }
 
 export function AgentTab({ ui }: { ui: Ui }) {
-  const { t, format } = useApp();
+  const { t } = useApp();
   const agents = useToolQuery('live-ai-agents.list', {});
   const mode = modeOf(ui.draft);
   const connected = (agents.data?.agents ?? []).find((a) => a.id === ui.draft.agentId) ?? null;
   return (
     <>
-      <Intro>{t('sites.chat.agent.intro')}</Intro>
       <div className="flex flex-col gap-4 py-4">
-        <span className="text-small-medium text-text-secondary">{t('sites.chat.agent.connected', { count: format.number(ui.draft.agentId ? 1 : 0) })}</span>
         {connected ? (
           <div className="flex items-center gap-3 rounded-lg border border-border p-3" data-testid="widget-agent-row">
             <span className="flex size-8 shrink-0 items-center justify-center rounded-full bg-accent-soft text-accent">
@@ -743,10 +734,7 @@ export function AgentTab({ ui }: { ui: Ui }) {
             </span>
             <span className="flex min-w-0 flex-1 flex-col">
               <span className="truncate text-body-medium text-text">{connected.name}</span>
-              <span className="flex items-center gap-1.5 text-small text-text-secondary">
-                <span className="rounded-full bg-accent-soft px-1.5 text-caption-medium text-accent">{t('sites.chat.agent.thisWidget')}</span>
-                {t(mode === 'outside-hours' ? 'sites.widgets.outsideHours' : 'sites.widgets.always')}
-              </span>
+              <span className="text-small text-text-secondary">{t(mode === 'outside-hours' ? 'sites.widgets.outsideHours' : 'sites.widgets.always')}</span>
             </span>
             <Button size="sm" variant="ghost" onClick={() => ui.set({ agentId: null })} data-testid="widget-agent-remove">
               {t('sites.chat.agent.remove')}
@@ -785,10 +773,7 @@ export function AgentTab({ ui }: { ui: Ui }) {
               <Textarea id="widget-ai-notice" rows={2} value={ui.draft.aiNotice} onChange={(e) => ui.set({ aiNotice: e.target.value })} placeholder={t('sites.widgets.aiNoticeHint')} data-testid="widget-ai-notice" />
             </Field>
           </>
-        ) : (
-          <p className="text-small text-text-muted">{t('sites.widgets.peopleAnswer')}</p>
-        )}
-        <p className="text-small text-text-muted">{t('sites.chat.agent.oneAtATime')}</p>
+        ) : null}
       </div>
     </>
   );

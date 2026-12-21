@@ -343,7 +343,8 @@ export default {
     const count = await websites(h, expect);
     await withEmptyWallet(h, async () => {
       const message = refused(expect, await call(rest(h, USER), S.ProjectGenerate, { type: 'website', prompt: PROMPT, pages: 5, confirm: true }), 'quota_exceeded', 'generating with an empty Wallet');
-      mentions(expect, message, ['wallet', 'fund'], 'the message says the Wallet is too low, with a way to fund it');
+      mentions(expect, message, ['wallet'], 'the message says the Wallet is too low');
+      expect.ok(/top up|fund/i.test(message), `with a way to fund it: ${message}`);
     });
     expect.equal(await websites(h, expect), count, 'nothing is generated');
   },

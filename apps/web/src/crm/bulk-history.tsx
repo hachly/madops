@@ -9,6 +9,7 @@ import { useEffect } from 'react';
 import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolOutput } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
+import { mayShow, useMay } from '../shared/may.tsx';
 import type { Translate } from '../i18n/translator.ts';
 import { ModulePage } from '../pages/module-page.tsx';
 import { PersonName } from '../shared/people.tsx';
@@ -71,6 +72,7 @@ function tone(status: Job['status']): 'neutral' | 'accent' | 'success' | 'warnin
 function BulkHistory({ kind }: { kind: 'contact' | 'opportunity' }) {
   const { t, format } = useApp();
   const api = useApi();
+  const { may, probe } = useMay(['records.bulk.cancel'], { failedIsNone: true });
   const list = useToolQuery('records.bulk.list', {});
   const jobs = (list.data?.jobs ?? []).filter((j) => kind === 'contact' || j.kind === kind);
   const going = jobs.some((j) => GOING.has(j.status));
@@ -86,7 +88,8 @@ function BulkHistory({ kind }: { kind: 'contact' | 'opportunity' }) {
 
   return (
     <div className="flex min-h-full flex-col" data-testid="bulk-history">
-      <PageHeader title={t('crm.bulkHistory.title')} description={t('crm.bulkHistory.description')} />
+      {probe}
+      <PageHeader title={t('crm.bulkHistory.title')} />
       <div className="px-4 pb-6 md:px-6">
         {list.error ? <Notice tone="danger" title={list.error.message} /> : null}
         {list.loading ? (
@@ -96,7 +99,7 @@ function BulkHistory({ kind }: { kind: 'contact' | 'opportunity' }) {
             ))}
           </div>
         ) : jobs.length === 0 && !list.error ? (
-          <EmptyState icon={ListChecks} title={t('crm.bulkHistory.empty')} description={t('crm.bulkHistory.emptyDescription')} />
+          <EmptyState icon={ListChecks} title={t('crm.bulkHistory.empty')} />
         ) : jobs.length ? (
           <div className="overflow-x-auto">
             <Table data-testid="bulk-history-table">
@@ -134,7 +137,7 @@ function BulkHistory({ kind }: { kind: 'contact' | 'opportunity' }) {
                       </Mono>
                     </TableCell>
                     <TableCell className="text-end">
-                      {GOING.has(job.status) ? (
+                      {GOING.has(job.status) && mayShow(may, 'records.bulk.cancel') ? (
                         <Button variant="ghost" size="sm" onClick={() => stop(job)} data-testid="bulk-history-stop">
                           {t('records.bulk.cancelJob')}
                         </Button>

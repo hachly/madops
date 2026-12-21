@@ -61,7 +61,11 @@ const VARIANTS: Variant[] = [
 describe('the watch link checks catch their broken variants', () => {
   for (const variant of VARIANTS) {
     it(`${variant.check} catches ${variant.broken}`, async () => {
-      open = await boot({ template: await acceptanceTemplate(), engine: true, tools: (deps) => defaultTools(deps).map((tool) => variant.breaks[tool.name]?.(tool) ?? tool) });
+      open = await boot({
+        template: await acceptanceTemplate(), engine: true,
+        ...(variant.breaks['sites.webinars.register'] === neverCounted ? { runtimeFault: 'first-attempt' } : {}),
+        tools: (deps) => defaultTools(deps).map((tool) => variant.breaks[tool.name]?.(tool) ?? tool),
+      });
       const failure = await variant.run(open).then(
         () => null,
         (error: unknown) => error,

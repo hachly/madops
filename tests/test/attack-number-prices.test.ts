@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { readPriceBook } from '../src/modules/wallet.ts';
 import { existsSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
@@ -18,15 +19,9 @@ const TYPES = ['local', 'mobile', 'toll-free'] as const;
 
 const GB_MOBILE_CARRIER_COST_MICROS = 2_400_000n;
 
-type PriceListModule = { PROVIDER_COSTS: { book: { items: Record<string, PriceLine> } }; CLOUD_PRICE_LIST: string; readPriceList(file: string): { book: { items: Record<string, PriceLine> } } };
-
-let books: [string, Record<string, PriceLine>][] = [];
-
-beforeAll(async () => {
-  const list = (await import(join(ROOT, 'apps/api/src/price-book.ts'))) as PriceListModule;
-  books = [['PROVIDER_COSTS', list.PROVIDER_COSTS.book.items]];
-  if (existsSync(list.CLOUD_PRICE_LIST)) books.push(["our cloud's price list", list.readPriceList(list.CLOUD_PRICE_LIST).book.items]);
-});
+const books: [string, Record<string, PriceLine>][] = [['PROVIDER_COSTS', readPriceBook()]];
+const prices = join(ROOT, 'infra/pricing/price-list.json');
+if (existsSync(prices)) books.push(["our cloud's price list", readPriceBook(prices)]);
 
 describe('number prices', () => {
   it("holds: neither price book writes a country's number line by hand, and every type's own line is at or above its own cost", async () => {

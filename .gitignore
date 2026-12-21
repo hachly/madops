@@ -26,3 +26,4 @@ specs/tla/.tools/
 specs/tla/.out/
 .voice-bench/
 *.tsbuildinfo
+/target/

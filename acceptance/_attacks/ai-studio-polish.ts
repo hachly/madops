@@ -14,12 +14,11 @@ import { funded } from '../_support/email.ts';
 import { OWNER, accountScope } from '../_support/money.ts';
 import { reservation } from '../_support/wallet-tools.ts';
 import { ADMIN, BIRCH_ADMIN, PL, S, USER, call, done, files, getProject, pageFile, poll, refused, rest, type Project } from '../sites/helpers.ts';
-import { appPage, askAi, panelText, shows, statusOf, until, words } from '../sites/editor-browser.spec.ts';
+import { appPage, shows, until, words } from '../sites/editor-browser.spec.ts';
 
 type Generation = Out<typeof S.GenerationGet>;
 type Planned = { path: string; title: string; kind: string };
 type Section = { block: string } & Record<string, unknown>;
-type Frame = ReturnType<BrowserPage['frameLocator']>;
 
 const WAIT = 30_000;
 const IMAGE = 'ai.image';
@@ -156,17 +155,14 @@ async function bookedFunnel(h: Harness, expect: Expect, prompt: string, hero: { 
   }
 }
 
-async function editorOn(expect: Expect, page: BrowserPage): Promise<Frame> {
-  expect.ok(await shows(page.locator('[data-testid="editor-frame"]'), 60_000, 'attached'), `the editor opens (the page shows: ${await words(page)})`);
-  const status = statusOf(page).filter({ hasText: /\S/ }).filter({ hasNotText: /^Loading/ });
-  expect.ok(await shows(status, 120_000), `the editor reads its page (it shows: ${await words(page.frameLocator('[data-testid="editor-frame"]'))})`);
-  const editor = page.frameLocator('[data-testid="editor-frame"]');
-  expect.ok(await shows(askAi(editor), 30_000), `the 'Ask AI' panel shows (the editor shows: ${await words(editor)})`);
-  return editor;
+async function editorOn(expect: Expect, page: BrowserPage): Promise<BrowserPage> {
+  expect.ok(await shows(page.getByTestId('site-canvas'), 60_000), `the editor opens (the page shows: ${await words(page)})`);
+  return page;
 }
 
-const draftCard = (editor: Frame) => askAi(editor).locator('.ed-draft').first();
-const cardStatus = async (editor: Frame) => (await draftCard(editor).getAttribute('data-status', { timeout: 2_000 }).catch(() => null)) ?? '';
+const draftCard = (page: BrowserPage) => page.getByTestId('draft-progress');
+const cardStatus = async (page: BrowserPage) => (await draftCard(page).getAttribute('data-status', { timeout: 2_000 }).catch(() => null)) ?? '';
+const cardText = async (page: BrowserPage) => draftCard(page).innerText({ timeout: 2_000 }).catch(() => '(no draft card)');
 
 async function litTab(page: BrowserPage): Promise<string> {
   const direct = page.locator('[data-testid^="module-tab-"]:has(> a[aria-current="page"])');
@@ -392,17 +388,17 @@ const checks: AttackChecks = {
       expect.ok(await shows(page.getByTestId('ai-studio'), WAIT), `the Studio opens (the page shows: ${await words(page)})`);
       await page.getByTestId('studio-prompt').fill('Roundhay Dental, a family dentist in Leeds: check-ups and hygiene, with a contact form.');
       const cost = page.getByTestId('studio-cost');
-      expect.ok(await until(async () => /Costs at most/.test(await cost.innerText()), 20_000), `the cost shows (${await cost.innerText()})`);
+      expect.ok(await until(async () => /Up to/.test(await cost.innerText()), 20_000), `the cost shows (${await cost.innerText()})`);
       const answered = page.waitForResponse((r) => new URL(r.url()).pathname.endsWith('/api/sites/projects/generate') && /"confirm"\s*:\s*true/.test(r.request().postData() ?? ''), { timeout: 120_000 });
       await page.getByTestId('studio-start').click();
       const reply = await answered;
       expect.ok(/"background"\s*:\s*true/.test(reply.request().postData() ?? ''), `the Studio asks the draft in the background (${reply.request().postData() ?? ''})`);
       expect.ok(await until(async () => /\/sites\/[0-9a-f-]+\/editor$/.test(new URL(page.url()).pathname), 60_000), `the editor opens once the outline has made the project (at ${page.url()}; the page shows: ${await words(page)})`);
       const editor = await editorOn(expect, page);
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'running', 30_000), `Ask AI shows the draft being written (the panel shows: ${await panelText(editor)})`);
-      expect.ok(/Building your website/.test(await draftCard(editor).innerText()), `the card names it a website (${await draftCard(editor).innerText()})`);
+      expect.ok(await until(async () => (await cardStatus(editor)) === 'running', 30_000), `the draft card shows the draft being written (it shows: ${await cardText(editor)})`);
+      expect.ok(/Writing Home/.test(await cardText(editor)), `the card names the page it is writing (${await cardText(editor)})`);
       writing.open();
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 120_000), `the draft stops on Contact (the panel shows: ${await panelText(editor)})`);
+      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 120_000), `the draft stops on Contact (the card shows: ${await cardText(editor)})`);
       const projectId = /\/sites\/([0-9a-f-]+)\/editor/.exec(new URL(page.url()).pathname)?.[1] ?? '';
       const list = await done(expect, rest(h, ADMIN), S.GenerationList, {}, 'listing the drafts');
       const g = list.generations.find((x) => x.projectId === projectId);
@@ -412,11 +408,11 @@ const checks: AttackChecks = {
       await draftCard(editor).getByRole('button', { name: 'Retry', exact: true }).click();
       expect.ok(await until(async () => h.fakes.ai.pending() === 0, 60_000), `Retry goes on with the draft, asking the model again (${h.fakes.ai.pending()} answers left)`);
       expect.ok(await until(async () => (await read(h, expect, g.id, ADMIN)).status === 'failed', 120_000), 'until it stops again');
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 30_000), `the card says so (the panel shows: ${await panelText(editor)})`);
+      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 30_000), `the card says so (it shows: ${await cardText(editor)})`);
       const afterRetry = await read(h, expect, g.id, ADMIN);
       expect.equal(afterRetry.pages.map((p) => p.state), ['done', 'failed'], `Retry went on from Contact, Home kept (${JSON.stringify(afterRetry.pages)})`);
       await draftCard(editor).getByRole('button', { name: 'Discard', exact: true }).click();
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'discarded', 30_000), `Discard lets the draft go (the panel shows: ${await panelText(editor)})`);
+      expect.ok(await until(async () => (await cardStatus(editor)) === '', 30_000), `Discard lets the draft go and its card closes (it shows: ${await cardText(editor)})`);
       expect.equal((await read(h, expect, g.id, ADMIN)).status, 'discarded', 'the draft is discarded');
       const kept = await getProject(h, expect, projectId, ADMIN);
       expect.equal([kept.name, kept.pages.length], ['Roundhay family dental website', 2], 'the website stays, named and with its pages');
@@ -560,7 +556,7 @@ const checks: AttackChecks = {
         await page.getByTestId('studio-template-tab').click();
       };
       for (const { type, template } of [
-        { type: 'website', template: 'Local business' },
+        { type: 'website', template: 'Local service' },
         { type: 'funnel', template: 'Lead magnet funnel' },
       ] as const) {
         await studioOn(type);

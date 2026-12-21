@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { DEFAULT_FILE_ORIGIN, createRecords } from '@mados/records';
+import { DEFAULT_FILE_ORIGIN } from '@mados/records';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Harness } from '../src/index.ts';
 import {
@@ -382,22 +382,6 @@ describe('bulk jobs', () => {
     const name = ok<{ name: string }>(await rest(h).call('tags.update', { id: tag.id, color: 'red' }), 'colouring it').name;
     for (const r of await records(h, 21)) ok(await rest(h).call('records.tags.add', { recordId: r, tags: [name] }), 'tagging');
     expect(code(await h.assistant(OWNER, { subAccount: 'Acme' }).driver('mcp').call('tags.delete', { id: tag.id }))).toBe('approval_required');
-  });
-});
-
-describe('two runners, as two API instances on one database', () => {
-  it("regression: two runners on one database run a batched job's batches back to back: a batch's transaction does not check the batch is still due", async () => {
-    const second = createRecords({ pools: { app: h.pools.app, migrator: h.pools.migrator }, db: h.db, bulkPollMs: 5 });
-    try {
-      for (let i = 0; i < 12; i++) {
-        const ids = await records(h, 3);
-        await batched(OWNER, ids, `twice-${i}`);
-        await new Promise((resolve) => setTimeout(resolve, 200));
-        expect(await tagged(ids, `twice-${i}`), `job ${i + 1}: one batch, then an hour's wait`).toBe(1);
-      }
-    } finally {
-      second.bulk.stop();
-    }
   });
 });
 

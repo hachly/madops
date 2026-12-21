@@ -27,6 +27,7 @@ export const REPEAT_REFUSED: Readonly<Record<string, string | ((input: Input, se
   'reviews.report': "A review is reported to its site once: reporting it again is refused naming when it was (reputation.review.report.ac3), so the site never files a second report.",
   'snapshots.update-applied': 'Bringing Sub-accounts up to a version they already run is refused as there being nothing to update, naming subAccountIds, and changes nothing (snapshots.update.ac7).',
   'sites.studio.ask': 'An ask sent again with the version its first send saved over is refused as a stale version, naming version, and changes nothing: a repeat never starts a second paid answer.',
+  'sites.canvas.edit': 'A batch sent again with the version its first send saved over is refused as a stale version, naming expectedVersion, and changes nothing: an append, move or duplicate is never applied twice.',
   'mailboxes.connect': "Gmail's consent code is used once: the same code sent again is refused by Google, as a sign-in link is followed once, so a second connect needs a new consent.",
   'email-senders.create': 'A sender address is unique in its place: the same address added again is refused naming it, so a place never holds two senders of one address.',
   'payments.orders.fulfil': 'Fulfilling marks that many more of a line shipped: sent again, it asks for items the line no longer has unfulfilled, and is refused naming how many were ordered and fulfilled, so a retried shipment is never counted twice.',

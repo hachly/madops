@@ -15,5 +15,3 @@ export type Bidding = z.output<typeof Bidding>;
 export type NetworkBidding = z.output<typeof NetworkBidding>;
 
 export const defaultBidding = { strategy: 'maximize_clicks' } as const;
-export const biddingOf = (row: Readonly<Record<string, unknown>>): NetworkBidding => (row['bidding'] as NetworkBidding | null | undefined) ?? defaultBidding;
-export const cpcBidOf = (row: Readonly<Record<string, unknown>>): number | null => row['cpc_bid_micros'] == null ? null : Number(row['cpc_bid_micros']);

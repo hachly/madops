@@ -5,20 +5,15 @@
 import { Badge, Input, Mono, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@mados/ui';
 import { addDays, instantAt, type LocalDate } from '@mados/shared/local-time';
 import { useMemo, useState } from 'react';
-import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolInput } from '../../api/tools.generated.ts';
-import { TOOL_TITLES } from '../../api/reads.generated.ts';
+import { TOOL_TITLES } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { useMoney, type Money } from '../../money/common.tsx';
 import { MoneyInput } from '../../shared/money-input.tsx';
+import { useWalletPassChoices } from '../../shared/wallet-passes.ts';
 import { CheckList, Field } from '../common.tsx';
 import type { GrantStatus, SendLimit } from '../types.ts';
-
-export function useCurrency(): string {
-  const wallet = useToolQuery('wallet.get', {});
-  return wallet.data?.subAccountWallet?.available.currency ?? wallet.data?.account?.balance.currency ?? 'USD';
-}
 
 export interface GrantDraft {
   tools: string[];
@@ -44,15 +39,16 @@ const ALL_TOOLS = Object.entries(TOOL_TITLES).map(([name, title]) => ({ name, ti
 
 export function ToolPicker({ value, onChange, error }: { value: readonly string[]; onChange: (next: string[]) => void; error: string | null }) {
   const { t } = useApp();
+  const tools = useWalletPassChoices(ALL_TOOLS);
   const [q, setQ] = useState('');
   const found = useMemo(() => {
     const needle = q.trim().toLocaleLowerCase();
     if (!needle) return [];
-    return ALL_TOOLS.filter((x) => !value.includes(x.name) && (x.title.toLocaleLowerCase().includes(needle) || x.name.includes(needle))).slice(0, 30);
-  }, [q, value]);
+    return tools.filter((x) => !value.includes(x.name) && (x.title.toLocaleLowerCase().includes(needle) || x.name.includes(needle))).slice(0, 30);
+  }, [q, value, tools]);
   const picked = value.map((name) => ({ id: name, label: TOOL_TITLES[name] ?? name, hint: <Mono className="text-mono-small">{name}</Mono> }));
   return (
-    <Field label={t('ai.grant.tools')} hint={t('ai.grant.toolsHint')} error={error}>
+    <Field label={t('ai.grant.tools')} error={error}>
       <CheckList idPrefix="grant-tool" value={value} onChange={onChange} options={picked} empty={t('ai.grant.noTools')} />
       <Input aria-label={t('ai.grant.findTools')} placeholder={t('ai.grant.findTools')} value={q} onChange={(e) => setQ(e.target.value)} data-testid="grant-tool-search" />
       {found.length ? (
@@ -79,7 +75,7 @@ export function GrantFields({ draft, onChange, currency, problem }: { draft: Gra
       <Field label={t('ai.grant.expires')} htmlFor="grant-expires" hint={t('ai.grant.expiresHint')} error={problem('grant.expiresAt')}>
         <Input id="grant-expires" type="date" className="font-mono text-mono" value={draft.expiresOn} onChange={(e) => onChange({ ...draft, expiresOn: e.target.value })} />
       </Field>
-      <Field label={t('ai.grant.sendLimit')} htmlFor="grant-send-limit" hint={t(`ai.grant.sendLimit.${draft.sendLimit}.hint` as MessageKey)}>
+      <Field label={t('ai.grant.sendLimit')} htmlFor="grant-send-limit" hint={draft.sendLimit === 'inherit' ? null : t(`ai.grant.sendLimit.${draft.sendLimit}.hint` as MessageKey)}>
         <Select value={draft.sendLimit} onValueChange={(sendLimit) => onChange({ ...draft, sendLimit: sendLimit as SendLimit })}>
           <SelectTrigger id="grant-send-limit">
             <SelectValue />

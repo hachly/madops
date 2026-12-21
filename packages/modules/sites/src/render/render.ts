@@ -215,20 +215,21 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
   const className = (base: string) => [base, ...classes].filter(Boolean).join(' ') || undefined;
   const id = typeof propId === 'string' ? propId : undefined;
   const previewNote = (words: string) => h('div', { key, id, className: className('ps-preview-note') }, words);
+  const field = (name: string) => ctx.inputs.annotate ? { 'data-ps-field': name } : {};
   const text = (prop: string): ReactNode => {
     const wide = str(p[prop]);
     const tablet = responsive.tablet?.[prop];
     const phone = responsive.phone?.[prop];
     if (typeof tablet !== 'string' && typeof phone !== 'string') return wide;
     return [
-      h('span', { key: 'd', className: 'ps-only-desktop' }, wide),
-      h('span', { key: 't', className: 'ps-only-tablet' }, typeof tablet === 'string' ? tablet : wide),
-      h('span', { key: 'p', className: 'ps-only-phone' }, typeof phone === 'string' ? phone : typeof tablet === 'string' ? tablet : wide),
+      h('span', { key: 'd', className: 'ps-only-desktop', ...field(prop) }, wide),
+      h('span', { key: 't', className: 'ps-only-tablet', ...field(typeof tablet === 'string' ? `breakpoints/tablet/${prop}` : prop) }, typeof tablet === 'string' ? tablet : wide),
+      h('span', { key: 'p', className: 'ps-only-phone', ...field(typeof phone === 'string' ? `breakpoints/phone/${prop}` : typeof tablet === 'string' ? `breakpoints/tablet/${prop}` : prop) }, typeof phone === 'string' ? phone : typeof tablet === 'string' ? tablet : wide),
     ];
   };
   let out: ReactNode;
   if (node.type === 'hero' && image(p['image']) !== undefined) ctx.pictured.yes = true;
-  if (isSection(node.type)) out = renderSection(node.type, p, kids(), { href: (value) => hrefFor(ctx, value), image }, { key, id, className: classes.join(' ') || undefined });
+  if (isSection(node.type)) out = renderSection(node.type, p, kids(), { href: (value) => hrefFor(ctx, value), image, annotate: ctx.inputs.annotate }, { key, id, className: classes.join(' ') || undefined });
   else switch (node.type) {
     case 'section':
       out = h(p['role'] === 'header' || p['role'] === 'footer' || p['role'] === 'main' || p['role'] === 'aside' ? p['role'] : 'section', { key, id, className: className('ps-section'), style: { background: colour(p['background']), padding: num(p['padding']) === undefined ? undefined : `${num(p['padding'])}px 16px` } }, h('div', { className: 'ps-container' }, kids()));
@@ -244,11 +245,11 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
       break;
     case 'heading': {
       const level = Math.min(6, Math.max(1, Math.round(num(p['level']) ?? 1)));
-      out = h(`h${level}`, { key, id, className: className(''), style: { color: colour(p['colour']), textAlign: align(p['align']), fontFamily: font(p['font']) } }, text('text'));
+      out = h(`h${level}`, { key, id, className: className(''), ...field('text'), style: { color: colour(p['colour']), textAlign: align(p['align']), fontFamily: font(p['font']) } }, text('text'));
       break;
     }
     case 'text':
-      out = h('p', { key, id, className: className(''), style: { color: colour(p['colour']), textAlign: align(p['align']), fontFamily: font(p['font']), whiteSpace: 'pre-line' } }, text('text'));
+      out = h('p', { key, id, className: className(''), ...field('text'), style: { color: colour(p['colour']), textAlign: align(p['align']), fontFamily: font(p['font']), whiteSpace: 'pre-line' } }, text('text'));
       break;
     case 'button': {
       const href = hrefFor(ctx, p['href']);
@@ -257,7 +258,7 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
       out = h(
         'p',
         { key, id, className: className(''), style: { textAlign: align(p['align']) } },
-        h('a', { className: 'ps-button', href: popup !== null ? `#${popup}` : href, 'data-popup': popup ?? undefined, style: { background: colour(p['background']), color: colour(p['colour']) } }, text('text')),
+        h('a', { className: 'ps-button', ...field('text'), href: popup !== null ? `#${popup}` : href, 'data-popup': popup ?? undefined, style: { background: colour(p['background']), color: colour(p['colour']) } }, text('text')),
       );
       break;
     }
@@ -266,7 +267,7 @@ function renderPart(ctx: Context, node: RenderNode, key: number, path: string): 
       if (src === undefined) return null;
       const first = !ctx.pictured.yes;
       ctx.pictured.yes = true;
-      const img = h('img', { className: 'ps-image', src, alt: str(p['alt']), width: num(p['width']), loading: first ? undefined : 'lazy', fetchPriority: first ? 'high' : undefined, decoding: 'async' });
+      const img = h('img', { className: 'ps-image', ...field('src'), src, alt: str(p['alt']), width: num(p['width']), loading: first ? undefined : 'lazy', fetchPriority: first ? 'high' : undefined, decoding: 'async' });
       const href = hrefFor(ctx, p['href']);
       out = href === undefined ? h('div', { key, id, className: className('') }, img) : h('a', { key, id, className: className(''), href }, img);
       break;

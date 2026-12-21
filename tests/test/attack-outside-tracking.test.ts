@@ -244,7 +244,7 @@ describe('rotating the tracking key', () => {
     const brandHost = h.world.brands.find((b) => b.id === h.world.subAccount('Cedar').brandId)?.host ?? '';
     const api = async (key: string) => ({
       brand: (await h.fetch(`https://${brandHost}/_ps/api?key=${encodeURIComponent(key)}`, { method: 'GET', headers: {} })).status,
-      sites: (await h.fetch(`https://web.mados.localhost/_ps/api?key=${encodeURIComponent(key)}`, { method: 'GET', headers: {} })).status,
+      sites: (await h.fetch(`https://web.madops.localhost/_ps/api?key=${encodeURIComponent(key)}`, { method: 'GET', headers: {} })).status,
     });
     expect(await api(site.siteKey), 'the key answers before').toEqual({ brand: 200, sites: 200 });
     const rotated = ok<{ siteKey: string }>(await staff(h, 'Cedar').call('sites.tracking.rotate', {}), 'rotating the key');
@@ -435,13 +435,13 @@ describe('white label', () => {
     const named = (text: string) => (/mados|madops/i.exec(text) === null ? 'none' : text.slice(Math.max(0, (/mados|madops/i.exec(text)?.index ?? 0) - 60), (/mados|madops/i.exec(text)?.index ?? 0) + 60));
     expect({
       brandHost: brandHosts.includes(new URL(src).host),
-      sitesDomain: new URL(src).host.endsWith('web.mados.localhost'),
+      sitesDomain: new URL(src).host.endsWith('web.madops.localhost'),
       status: script.status,
       script: /javascript/.test(script.headers.get('content-type') ?? ''),
       inCode: named(read.code),
       inScript: named(body),
       inApi: named(api),
-    }, `the Brand's hosts ${brandHosts.join(', ')}, the sites domain web.mados.localhost, the install code ${read.code}`).toEqual({ brandHost: true, sitesDomain: false, status: 200, script: true, inCode: 'none', inScript: 'none', inApi: 'none' });
+    }, `the Brand's hosts ${brandHosts.join(', ')}, the sites domain web.madops.localhost, the install code ${read.code}`).toEqual({ brandHost: true, sitesDomain: false, status: 200, script: true, inCode: 'none', inScript: 'none', inApi: 'none' });
   });
 });
 

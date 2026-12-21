@@ -9,7 +9,7 @@ import { useApi } from '../api/api-context.tsx';
 import { useBusinessZone } from '../shared/business-zone.ts';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
-import { createFormatters, fromZonedInput, toZonedInput, type Formatters } from '../i18n/format.ts';
+import { createFormatters, type Formatters } from '../i18n/format.ts';
 import type { MessageKey } from '../i18n/translator.ts';
 import { useAct } from '../money/common.tsx';
 import { IfMay } from '../shared/may.tsx';
@@ -24,32 +24,10 @@ export function useZone(): string {
 
 export function useZonedFormat(zone: string): Formatters {
   const { prefs } = useApp();
-  return useMemo(() => createFormatters({ locale: prefs.locale, timeZone: zone, hourCycle: prefs.hourCycle }), [prefs.locale, prefs.hourCycle, zone]);
+  return useMemo(() => createFormatters({ locale: prefs.locale, dateLocale: prefs.dateLocale, timeZone: zone, hourCycle: prefs.hourCycle }), [prefs.locale, prefs.dateLocale, prefs.hourCycle, zone]);
 }
 
-export function localDay(iso: string, zone: string): string {
-  return toZonedInput(iso, zone).slice(0, 10);
-}
-
-export function localTime(iso: string, zone: string): string {
-  return toZonedInput(iso, zone).slice(11, 16);
-}
-
-export function addDays(day: string, days: number): string {
-  const [y, m, d] = day.split('-').map(Number);
-  return new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1, (d ?? 1) + days)).toISOString().slice(0, 10);
-}
-
-export function weekdayOf(day: string): number {
-  const [y, m, d] = day.split('-').map(Number);
-  return (new Date(Date.UTC(y ?? 1970, (m ?? 1) - 1, d ?? 1)).getUTCDay() + 6) % 7;
-}
-
-export function instantOf(day: string, time: string, zone: string): string {
-  return fromZonedInput(`${day}T${time}`, zone) ?? new Date(`${day}T${time}:00Z`).toISOString();
-}
-
-export const dayDate = (day: string) => new Date(`${day}T12:00:00Z`);
+export { addDays, dayDate, instantOf, localDay, localTime, weekdayOf } from './date-range.ts';
 
 export function StatusBadge({ status }: { status: string }) {
   const { t } = useApp();
@@ -60,10 +38,12 @@ export function StatusBadge({ status }: { status: string }) {
   );
 }
 
+const APPROVAL_LABEL = { requested: 'marketing.approval.requested', approved: 'marketing.approval.approved', rejected: 'marketing.approval.rejected' } as const;
+
 export function ApprovalBadge({ approval }: { approval: ApprovalState }) {
   const { t } = useApp();
   if (approval === 'none') return null;
-  return <Badge tone={STATUS_TONE[approval] ?? 'neutral'}>{t(`marketing.approval.${approval}` as MessageKey)}</Badge>;
+  return <Badge tone={STATUS_TONE[approval] ?? 'neutral'}>{t(APPROVAL_LABEL[approval])}</Badge>;
 }
 
 export function ApprovalRequired({ error }: { error: ToolCallError | null }) {
@@ -87,14 +67,13 @@ function useAsker(): (requestedBy: string) => string {
 
 export interface ApprovalCardProps {
   campaignId: string;
-  approval: ApprovalState;
   request: ApprovalRequest | null | undefined;
   contentVersion: number;
   open: boolean;
   beforeAsk?: () => Promise<boolean>;
 }
 
-export function ApprovalCard({ campaignId, approval, request, contentVersion, open, beforeAsk }: ApprovalCardProps) {
+export function ApprovalCard({ campaignId, request, contentVersion, open, beforeAsk }: ApprovalCardProps) {
   const { t, format } = useApp();
   const { session } = useApi();
   const act = useAct();
@@ -144,15 +123,7 @@ export function ApprovalCard({ campaignId, approval, request, contentVersion, op
           <Notice
             tone="warning"
             title={t('marketing.approval.waitingFor', { names: names(request.approverIds) || t('marketing.approval.reviewersOnly') })}
-            description={[
-              t('marketing.approval.askedBy', { name: asker(request.requestedBy), when: format.dateTime(new Date(request.requestedAt)) }),
-              request.message ? `“${request.message}”` : '',
-              request.reviewLinks.filter((l) => l.status === 'active' && !l.expired).length
-                ? t('marketing.approval.reviewersToo', { emails: request.reviewLinks.filter((l) => l.status === 'active' && !l.expired).map((l) => l.email).join(', ') })
-                : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
+            description={[t('marketing.approval.askedBy', { name: asker(request.requestedBy), when: format.dateTime(new Date(request.requestedAt)) }), request.message ? `“${request.message}”` : ''].filter(Boolean).join(': ')}
             data-testid="approval-waiting"
           />
         ) : null}
@@ -203,7 +174,6 @@ export function ApprovalCard({ campaignId, approval, request, contentVersion, op
         {request && request.status === 'rejected' ? (
           <Notice tone="danger" title={t('marketing.approval.rejectedBy', { name: request.decider ?? '' })} description={request.comment ?? undefined} data-testid="approval-rejected" />
         ) : null}
-        {!request && approval === 'none' ? <p className="text-body text-text-muted">{t('marketing.approval.none')}</p> : null}
         {mine ? (
           <div className="flex flex-wrap gap-2">
             <Button variant="primary" onClick={() => setDeciding('approve')} data-testid="approval-approve">
@@ -309,7 +279,7 @@ function AskDialog({ open, onClose, campaignId, beforeAsk }: { open: boolean; on
         }
       }}
     >
-      <DialogContent title={t('marketing.approval.ask')} description={t('marketing.approval.askDescription')} closeLabel={t('shell.close')} data-testid="approval-dialog">
+      <DialogContent title={t('marketing.approval.ask')} closeLabel={t('shell.close')} data-testid="approval-dialog">
         <div className="flex flex-col gap-4">
           <fieldset className="flex flex-col gap-2">
             <legend className="pb-1 text-small-medium text-text-muted">{t('marketing.approval.approvers')}</legend>

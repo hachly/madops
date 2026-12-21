@@ -29,17 +29,16 @@ import {
   Textarea,
 } from '@mados/ui';
 import { WHATSAPP_TEMPLATE_LANGUAGES } from '@mados/shared/whatsapp';
-import { ExternalLink, Link2, Plug, Plus, Unplug } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { useApi, useToolQuery } from '../../api/api-context.tsx';
-import { ToolCallError } from '../../api/tools.ts';
+import { ExternalLink, Link2, Plug, Plus, RefreshCw, Trash2, Unplug } from 'lucide-react';
+import { useSearch } from '@tanstack/react-router';
+import { useEffect, useMemo, useState } from 'react';
+import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
 import type { MessageKey } from '../../i18n/translator.ts';
 import { ReadError, ReadOnlyNotice, SectionHeader, useSettingsAccess, useSettingsChange } from '../../settings/access.tsx';
 import { SettingsCard, SettingsSection } from '../../settings/section.tsx';
-import { approvalOf, openSignInWindow, type SignInWindow } from '../../shared/sign-in-window.ts';
+import { CHANNEL_READS, ConnectionBadge, META_SIGN_IN, channelConnection, useMetaSignIn } from '../../shared/reconnect.tsx';
 import { channelText, type ChannelAccount } from '../../conversations/types.ts';
-import { useCountryName } from '../../shared/country-picker.tsx';
 import { TemplateSheet, templateTone, useLanguageName, useTemplateName, type Template } from './whatsapp-template.tsx';
 
 interface AccountRow extends ChannelAccount {
@@ -50,30 +49,26 @@ interface AccountRow extends ChannelAccount {
 }
 
 function WhatsAppStanding({ account }: { account: AccountRow }) {
-  const { t, format } = useApp();
-  const lines: { key: string; text: string; tone: 'muted' | 'warning' }[] = [];
+  const { t } = useApp();
+  const lines: { key: string; text: string }[] = [];
   const quality = account.quality;
-  if (quality) {
-    lines.push({ key: 'quality', text: t(`messaging.whatsapp.quality.${quality.rating}` as MessageKey), tone: quality.rating === 'high' ? 'muted' : 'warning' });
-    lines.push({ key: 'limit', text: quality.messagingLimit === null ? t('messaging.whatsapp.limitUnknown') : t('messaging.whatsapp.limit', { count: format.number(quality.messagingLimit) }), tone: 'muted' });
-  }
+  if (quality && quality.rating !== 'high') lines.push({ key: 'quality', text: t(`messaging.whatsapp.quality.${quality.rating}`) });
   const standing = account.standing;
-  if (standing?.nameStatus) {
+  if (standing?.nameStatus === 'declined' || standing?.nameStatus === 'expired' || standing?.nameStatus === 'none') {
     const name = account.displayName ?? account.name;
     lines.push({
       key: 'name',
-      text: `${t(`messaging.whatsapp.name.${standing.nameStatus}` as MessageKey, { name })}${standing.nameStatus === 'declined' && standing.nameRejection ? ` ${standing.nameRejection}` : ''}`,
-      tone: standing.nameStatus === 'declined' || standing.nameStatus === 'expired' || standing.nameStatus === 'none' ? 'warning' : 'muted',
+      text: `${t(`messaging.whatsapp.name.${standing.nameStatus}`, { name })}${standing.nameStatus === 'declined' && standing.nameRejection ? ` ${standing.nameRejection}` : ''}`,
     });
   }
-  if (standing?.businessVerification) {
-    lines.push({ key: 'verification', text: t(`messaging.whatsapp.verification.${standing.businessVerification}` as MessageKey), tone: standing.businessVerification === 'verified' || standing.businessVerification === 'pending' ? 'muted' : 'warning' });
+  if (standing?.businessVerification && standing.businessVerification !== 'verified' && standing.businessVerification !== 'pending') {
+    lines.push({ key: 'verification', text: t(`messaging.whatsapp.verification.${standing.businessVerification}` as MessageKey) });
   }
   if (lines.length === 0) return null;
   return (
     <ul className="mt-1 flex flex-col gap-0.5" aria-label={t('messaging.whatsapp.standing')} data-testid="whatsapp-standing">
       {lines.map((line) => (
-        <li key={line.key} className={line.tone === 'warning' ? 'text-caption text-warning' : 'text-caption text-text-muted'} data-testid={`whatsapp-standing-${line.key}`}>
+        <li key={line.key} className="text-caption text-warning" data-testid={`whatsapp-standing-${line.key}`}>
           {line.text}
         </li>
       ))}
@@ -84,79 +79,12 @@ function WhatsAppStanding({ account }: { account: AccountRow }) {
 const META_WHATSAPP_PRICING = 'https://developers.facebook.com/docs/whatsapp/pricing';
 
 const CONNECTABLE = ['whatsapp', 'facebook', 'instagram', 'telegram', 'tiktok'] as const;
-const READS = ['channel-accounts.list', 'channels.list', 'channel-accounts.get'] as const;
-const STATUS_TONE = { healthy: 'success', failing: 'warning', revoked: 'danger', disconnected: 'neutral' } as const;
+const READS = CHANNEL_READS;
 
-const META_SIGN_IN = new Set(['whatsapp', 'facebook', 'instagram']);
-
-class Unavailable extends Error {}
-
-function useMetaSignIn(onUnavailable: (channel: string) => void) {
-  const { t } = useApp();
-  const api = useApi();
-  const { change } = useSettingsChange();
-  const [waiting, setWaiting] = useState<{ channel: string; problem: string | null } | null>(null);
-  const open = useRef<SignInWindow | null>(null);
-  useEffect(() => () => open.current?.cancel(), []);
-
-  const start = (channel: string) => {
-    open.current?.cancel();
-    setWaiting({ channel, problem: null });
-    const signIn = openSignInWindow({
-      name: 'mados-meta-sign-in',
-      type: 'meta-sign-in',
-      ask: async () => {
-        const link = await api.call('channel-accounts.sign-in-link', { channel });
-        const approval = link.available && link.url !== null ? approvalOf(link.url) : null;
-        if (approval === null) throw new Unavailable();
-        return approval;
-      },
-      accept: (data) => data['channel'] === channel,
-      onBlocked: () => setWaiting({ channel, problem: t('messaging.channels.popupBlocked') }),
-    });
-    open.current = signIn;
-    void signIn.result.then(async (outcome) => {
-      if (open.current !== signIn) return;
-      open.current = null;
-      if (outcome.kind === 'closed') return setWaiting((now) => (now?.problem ? now : null));
-      if (outcome.kind === 'failed') {
-        if (outcome.error instanceof Unavailable) {
-          setWaiting(null);
-          return onUnavailable(channel);
-        }
-        return setWaiting({ channel, problem: outcome.error instanceof ToolCallError ? outcome.error.message : String(outcome.error) });
-      }
-      if (outcome.kind === 'refused') return setWaiting({ channel, problem: t('messaging.channels.signInNotFinished') });
-      const extra = (name: string): Record<string, string> => {
-        const value = outcome.data[name];
-        return typeof value === 'string' && value !== '' ? { [name]: value } : {};
-      };
-      const credentials: Record<string, string> = { code: outcome.code, state: outcome.state, ...extra('wabaId'), ...extra('phoneNumberId') };
-      const done = await change({
-        tool: 'channel-accounts.connect',
-        input: { channel, credentials, includeLinked: channel !== 'whatsapp' },
-        done: (r) => t('messaging.channels.connected', { count: r.connected.length }),
-        refresh: READS,
-        onError: (error) => {
-          setWaiting({ channel, problem: error.message });
-          return true;
-        },
-      });
-      if (done.ok) setWaiting(null);
-    });
-  };
-  const cancel = () => {
-    open.current?.cancel();
-    open.current = null;
-    setWaiting(null);
-  };
-  return { waiting, start, cancel };
-}
-
-function ConnectDialog({ channel, onClose }: { channel: string | null; onClose: () => void }) {
+function ConnectDialog({ channel, named, onClose }: { channel: string | null; named: string; onClose: () => void }) {
   const { t } = useApp();
   const { change } = useSettingsChange();
-  const [name, setName] = useState('');
+  const [name, setName] = useState(named);
   const [secret, setSecret] = useState('');
   const [state, setState] = useState('');
   const [linked, setLinked] = useState(true);
@@ -251,13 +179,7 @@ function Templates({ account }: { account: AccountRow }) {
       <TemplateDialog account={account} open={adding} onClose={() => setAdding(false)} />
     </>
   );
-  if (templates.length === 0)
-    return (
-      <div className="flex flex-wrap items-center gap-2">
-        <p className="text-small text-text-muted">{t('messaging.templates.none')}</p>
-        {add}
-      </div>
-    );
+  if (templates.length === 0) return add;
   return (
     <div className="flex flex-col gap-1">
       <ul className="-mx-2 flex flex-col" aria-label={t('messaging.templates.title')}>
@@ -275,7 +197,6 @@ function Templates({ account }: { account: AccountRow }) {
                 <Badge tone={templateTone(tpl.status)}>{t(`messaging.templates.status.${tpl.status}` as MessageKey)}</Badge>
               </span>
               <span className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-caption text-text-muted">
-                <Mono className="text-mono-meta">{tpl.name}</Mono>
                 <span>{languageName(tpl.language)}</span>
                 <span>{t(`messaging.templates.kind.${tpl.category}` as MessageKey)}</span>
               </span>
@@ -337,7 +258,7 @@ function TemplateDialog({ account, open, onClose }: { account: AccountRow; open:
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={t('messaging.templates.newTitle')} description={t('messaging.templates.newHint')} closeLabel={t('shell.close')} data-testid="template-dialog">
+      <DialogContent title={t('messaging.templates.newTitle')} closeLabel={t('shell.close')} data-testid="template-dialog">
         <div className="flex flex-col gap-3">
           <FieldRow label={t('messaging.templates.name')} htmlFor="template-name">
             <Input id="template-name" value={name} placeholder={t('messaging.templates.namePlaceholder')} onChange={(e) => setName(e.target.value.toLowerCase().replace(/[^a-z0-9_]+/g, '_'))} />
@@ -365,7 +286,6 @@ function TemplateDialog({ account, open, onClose }: { account: AccountRow; open:
               onValueChange={(code) => setLanguage(code ?? 'en')}
               text={{ label: t('messaging.templates.language'), placeholder: t('messaging.templates.languagePick'), search: t('messaging.templates.languageSearch'), empty: t('messaging.templates.languageNone') }}
             />
-            <p className="mt-1 text-caption text-text-muted">{t('messaging.templates.languageHint')}</p>
           </FieldRow>
           <FieldRow label={t('messaging.templates.body')} htmlFor="template-body">
             <Textarea id="template-body" rows={4} value={body} placeholder={t('messaging.templates.bodyHint', { variable: '{{1}}' })} onChange={(e) => setBody(e.target.value)} />
@@ -392,21 +312,27 @@ function TemplateDialog({ account, open, onClose }: { account: AccountRow; open:
 
 export function ChannelsSection() {
   const { t, format } = useApp();
-  const countryName = useCountryName();
   const { refused } = useSettingsAccess();
   const { change } = useSettingsChange();
   const channels = useToolQuery('channels.list', {});
   const accounts = useToolQuery('channel-accounts.list', { includeDisconnected: true });
-  const [connecting, setConnecting] = useState<string | null>(null);
-  const meta = useMetaSignIn(setConnecting);
+  const [connecting, setConnecting] = useState<{ channel: string; name: string } | null>(null);
+  const [unavailable, setUnavailable] = useState<string | null>(null);
+  const meta = useMetaSignIn(setUnavailable);
+  const search: { reconnect?: string } = useSearch({ strict: false });
+  const asked = search.reconnect ?? null;
   const readOnly = refused !== null;
   const all = accounts.data?.channelAccounts ?? [];
+  const reconnect = (account: AccountRow) => (META_SIGN_IN.has(account.channel) ? meta.start(account.channel) : setConnecting({ channel: account.channel, name: account.name }));
+  useEffect(() => {
+    if (asked && accounts.data) document.querySelector(`[data-account-id="${CSS.escape(asked)}"]`)?.scrollIntoView({ block: 'center' });
+  }, [asked, accounts.data]);
   const infoOf = (channel: string) => channels.data?.channels.find((c) => c.channel === channel);
   const shown = [...CONNECTABLE, ...(channels.data?.channels.filter((c) => c.tier === 'app').map((c) => c.channel) ?? [])];
 
   return (
     <SettingsSection data-testid="settings-channels">
-      <SectionHeader title={t('settings.section.channels')} description={t('settings.section.channels.description')} />
+      <SectionHeader title={t('settings.section.channels')} />
       <ReadOnlyNotice />
       {channels.error ? <ReadError error={channels.error} onRetry={() => void channels.refresh()} /> : null}
       {accounts.error ? <ReadError error={accounts.error} onRetry={() => void accounts.refresh()} /> : null}
@@ -421,15 +347,14 @@ export function ChannelsSection() {
             <SettingsCard
               key={channel}
               title={t(channelText(channel))}
-              description={info?.rules ?? null}
               data-testid={`channel-${channel}`}
               aside={
                 app ? null : (
                   <Button
                     size="sm"
                     variant={mine.length === 0 ? 'primary' : 'secondary'}
-                    disabled={readOnly || meta.waiting?.channel === channel}
-                    onClick={() => (META_SIGN_IN.has(channel) ? meta.start(channel) : setConnecting(channel))}
+                    disabled={readOnly || meta.waiting?.target === channel}
+                    onClick={() => (META_SIGN_IN.has(channel) ? meta.start(channel) : setConnecting({ channel, name: '' }))}
                     data-testid={`connect-${channel}`}
                   >
                     <Icon icon={META_SIGN_IN.has(channel) ? ExternalLink : Link2} size="sm" />
@@ -438,9 +363,21 @@ export function ChannelsSection() {
                 )
               }
             >
-              {meta.waiting?.channel === channel || (info && info.unavailableIn.length) || mine.length === 0 ? (
+              {meta.waiting?.target === channel || unavailable === channel ? (
               <div className="flex flex-col gap-3 px-6 py-4">
-                {meta.waiting?.channel === channel ? (
+                {unavailable === channel ? (
+                  <Notice
+                    tone="info"
+                    title={t('messaging.channels.notAvailable', { channel: t(channelText(channel)) })}
+                    action={
+                      <Button size="sm" variant="ghost" onClick={() => setUnavailable(null)}>
+                        {t('shell.close')}
+                      </Button>
+                    }
+                    data-testid="connect-unavailable"
+                  />
+                ) : null}
+                {meta.waiting?.target === channel ? (
                   <Notice
                     tone={meta.waiting.problem ? 'danger' : 'info'}
                     title={meta.waiting.problem ? t('messaging.channels.refused') : t('messaging.channels.signingIn', { channel: t(channelText(channel)) })}
@@ -453,8 +390,6 @@ export function ChannelsSection() {
                     data-testid="connect-waiting"
                   />
                 ) : null}
-                {info && info.unavailableIn.length ? <p className="text-small text-warning">{t('messaging.channels.unavailableIn', { places: info.unavailableIn.map((p) => (p === 'EEA' ? t('messaging.channels.eea') : countryName(p))).join(', ') })}</p> : null}
-                {mine.length === 0 ? <p className="text-small text-text-muted">{t('messaging.channels.noAccounts')}</p> : null}
               </div>
               ) : null}
                 {mine.length === 0 ? null : (
@@ -472,9 +407,18 @@ export function ChannelsSection() {
                     </TableHeader>
                     <TableBody>
                       {mine.map((account) => (
-                        <tr key={account.id} className="align-top" data-testid="channel-account">
+                        <tr key={account.id} className={account.id === asked ? 'bg-warning-soft align-top' : 'align-top'} data-testid="channel-account" data-account-id={account.id}>
                           <TableCell className="ps-6 whitespace-normal">
                             <span className="text-body-medium text-text">{account.name}</span>
+                            {channelConnection(account.status) === 'connected' ? null : (
+                              <div className="mt-2 flex flex-col items-start gap-1 md:hidden">
+                                <ConnectionBadge connection={channelConnection(account.status)} />
+                                <Button size="sm" variant="primary" disabled={readOnly || meta.waiting?.target === channel} onClick={() => reconnect(account)} data-testid="reconnect-narrow">
+                                  <Icon icon={RefreshCw} size="sm" />
+                                  {t('connections.reconnect')}
+                                </Button>
+                              </div>
+                            )}
                             {channel === 'whatsapp' ? (
                               <div className="md:hidden">
                                 <WhatsAppStanding account={account} />
@@ -490,13 +434,13 @@ export function ChannelsSection() {
                             <Mono className="text-mono-meta">{account.address ?? ''}</Mono>
                           </TableCell>
                           <TableCell className="whitespace-normal">
-                            <Badge tone={STATUS_TONE[account.status]}>{t(`conversations.account.${account.status}` as MessageKey)}</Badge>
+                            <ConnectionBadge connection={channelConnection(account.status)} />
                             {account.statusReason ? <span className="block text-caption text-text-muted">{account.statusReason}</span> : null}
                             {channel === 'whatsapp' ? (
                               <div className="max-md:hidden">
                                 <WhatsAppStanding account={account} />
                               </div>
-                            ) : account.quality ? (
+                            ) : account.quality && account.quality.rating !== 'high' ? (
                               <span className="block text-caption text-text-muted">{t('messaging.channels.quality', { rating: account.quality.rating })}</span>
                             ) : null}
                           </TableCell>
@@ -504,20 +448,34 @@ export function ChannelsSection() {
                             <Mono className="text-mono-meta text-text-secondary">{format.date(new Date(account.connectedAt))}</Mono>
                           </TableCell>
                           <TableCell className="pe-6">
-                            {account.status === 'disconnected' ? null : (
-                              <Button
-                                size="sm"
-                                variant="danger"
-                                disabled={readOnly}
-                                onClick={() =>
-                                  void change({ tool: 'channel-accounts.disconnect', input: { id: account.id }, done: () => t('messaging.channels.disconnected', { name: account.name }), refresh: READS })
-                                }
-                                data-testid="disconnect"
-                              >
-                                <Icon icon={Unplug} size="sm" />
-                                {t('messaging.channels.disconnect')}
-                              </Button>
-                            )}
+                            <div className="flex flex-wrap justify-end gap-1">
+                              {channelConnection(account.status) === 'connected' ? null : (
+                                <Button
+                                  size="sm"
+                                  variant={channelConnection(account.status) === 'needs-reconnecting' ? 'primary' : 'secondary'}
+                                  disabled={readOnly || meta.waiting?.target === channel}
+                                  onClick={() => reconnect(account)}
+                                  data-testid="reconnect"
+                                >
+                                  <Icon icon={RefreshCw} size="sm" />
+                                  {t('connections.reconnect')}
+                                </Button>
+                              )}
+                              {channelConnection(account.status) === 'disconnected' ? null : (
+                                <Button
+                                  size="sm"
+                                  variant={channelConnection(account.status) === 'connected' ? 'danger' : 'ghost'}
+                                  disabled={readOnly}
+                                  onClick={() =>
+                                    void change({ tool: 'channel-accounts.disconnect', input: { id: account.id }, done: () => t('messaging.channels.disconnected', { name: account.name }), refresh: READS })
+                                  }
+                                  data-testid={channelConnection(account.status) === 'connected' ? 'disconnect' : 'remove'}
+                                >
+                                  <Icon icon={channelConnection(account.status) === 'connected' ? Unplug : Trash2} size="sm" />
+                                  {channelConnection(account.status) === 'connected' ? t('messaging.channels.disconnect') : t('connections.remove')}
+                                </Button>
+                              )}
+                            </div>
                           </TableCell>
                         </tr>
                       ))}
@@ -536,7 +494,7 @@ export function ChannelsSection() {
           );
         })
       )}
-      <ConnectDialog key={connecting} channel={connecting} onClose={() => setConnecting(null)} />
+      <ConnectDialog key={connecting ? `${connecting.channel}:${connecting.name}` : ''} channel={connecting?.channel ?? null} named={connecting?.name ?? ''} onClose={() => setConnecting(null)} />
     </SettingsSection>
   );
 }

@@ -13,7 +13,7 @@
           "id": "ac1", "kind": "happy", "as": "User role",
           "given": "Ada exists in Acme",
           "when": "they create 'Call back' due tomorrow at 10:00, assigned to Sam and Kim and linked to Ada",
-          "then": "Sam and Kim each see it in their Tasks with a Notification, it shows on Ada's timeline, and one Activity log entry names the User",
+          "then": "Sam and Kim each see it in their Tasks, Kim gets a Notification and Sam, who made it, none, it shows on Ada's timeline, and one Activity log entry names the User",
           "test": "acceptance/tasks/tasks.spec.ts#tasks.create.ac1"
         },
         {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { Button, Dialog, DialogContent, FieldRow, Input, Notice } from '@mados/ui';
+import { Button, Dialog, DialogContent, FieldRow, Input } from '@mados/ui';
 import { useNavigate } from '@tanstack/react-router';
 import { useEffect, useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
@@ -24,7 +24,6 @@ export function SaveTemplateButton({ project }: { project: Project }) {
   const roleOf = (id: string) => roles[id] ?? byId(id)?.name ?? '';
   return (
     <SaveAsTemplateButton
-      type="project"
       variant="secondary"
       defaultName={t('tasks.templates.defaultName', { name: project.name })}
       tool="projects.templates.create"
@@ -110,7 +109,6 @@ export function FromTemplateButton({ subAccountId }: { subAccountId: string }) {
                 <PersonPicker label={role} value={assignees[role] ?? null} onChange={(id) => setAssignees((a) => ({ ...a, [role]: id }))} clearable />
               </FieldRow>
             ))}
-            {chosen && chosen.roles.length === 0 ? <Notice tone="info" title={t('tasks.templates.noRoles')} /> : null}
             <div className="flex justify-end gap-2 pt-3">
               <Button type="button" variant="ghost" onClick={() => setChosen(null)}>
                 {t('records.cancel')}

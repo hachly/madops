@@ -59,7 +59,7 @@ export function ClientPlan({ client }: { client: ClientDetails }) {
   };
   return (
     <div className="flex max-w-200 flex-col gap-6">
-      <SettingsCard title={t('agency.client.tab.plan')} description={t('agency.client.planNote')} data-testid="client-plan">
+      <SettingsCard data-testid="client-plan">
         <div className="flex flex-col gap-4 p-6">
           <Loaded query={seats}>
             {(data) => (
@@ -67,7 +67,7 @@ export function ClientPlan({ client }: { client: ClientDetails }) {
                 {data.subscription ? (
                   <div className="flex flex-wrap items-center gap-2 text-body">
                     <span className="text-body-medium text-text">{planName(data.subscription.clientPlanId)}</span>
-                    <Badge tone={data.subscription.status === 'active' || data.subscription.status === 'trialing' ? 'success' : 'warning'}>{data.subscription.status}</Badge>
+                    {data.subscription.status === 'active' ? null : <Badge tone={data.subscription.status === 'trialing' ? 'success' : 'warning'}>{data.subscription.status}</Badge>}
                     <Amount value={data.subscription.price} />
                     {data.subscription.currentPeriodEnd ? <span className="text-small text-text-muted">{t('agency.plan.renews', { date: format.date(new Date(data.subscription.currentPeriodEnd)) })}</span> : null}
                     {data.subscription.cancelAt ? <span className="text-small text-danger">{t('agency.plan.endsOn', { date: format.date(new Date(data.subscription.cancelAt)) })}</span> : null}
@@ -117,7 +117,6 @@ export function ClientPlan({ client }: { client: ClientDetails }) {
               data-testid="plan-move-links"
               description={
                 <span className="flex flex-col gap-1">
-                  {t('agency.plan.moveLinkHint')}
                   {moveLinks.map((url) => (
                     <Mono key={url} className="break-all text-text">
                       {url}

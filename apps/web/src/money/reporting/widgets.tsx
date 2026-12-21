@@ -24,10 +24,10 @@ const SPAN: Record<number, string> = {
   12: 'md:col-span-6 lg:col-span-12',
 };
 
-export function MetricStat({ label, note, result, riseIsGood, hint, testId }: { label: string; note?: string; result: MetricResult | null; riseIsGood: boolean; hint?: string; testId?: string }) {
+export function MetricStat({ label, note, result, riseIsGood, testId }: { label: string; note?: string; result: MetricResult | null; riseIsGood: boolean; testId?: string }) {
   return (
     <div data-testid={testId} className="h-full">
-      <KpiTile label={label} result={result} riseIsGood={riseIsGood} loading={result === null} {...(note ? { note } : {})} {...(hint ? { hint } : {})} />
+      <KpiTile label={label} result={result} riseIsGood={riseIsGood} loading={result === null} {...(note ? { note } : {})} />
     </div>
   );
 }
@@ -87,7 +87,7 @@ export function WidgetCard({ widget, figure, fill = false }: { widget: Widget; f
     else if (widget.type === 'image' && widget.imageFileId) body = <ImageWidget fileId={widget.imageFileId} alt={title} />;
     else if (widget.type === 'embed' && figure?.embed) body = <iframe title={title} src={figure.embed.src} sandbox={figure.embed.sandbox} className="h-64 w-full rounded-sm border border-border" />;
     else if (!result) body = null;
-    else if (isEmpty(result)) body = <EmptyFigure metric={widget.metric} />;
+    else if (isEmpty(result)) body = <EmptyFigure />;
     else if (widget.type === 'table' && result.rows.length) body = <Leaderboard result={result} caption={title} />;
     else if (widget.type === 'table')
       body = (
@@ -112,7 +112,7 @@ export function WidgetCard({ widget, figure, fill = false }: { widget: Widget; f
       );
     else if (widget.type === 'heatmap' && result.rows.length) body = <Heatmap result={result} caption={title} />;
     else if ((widget.type === 'bar' || widget.type === 'pie' || widget.type === 'funnel') && result.rows.length) body = <BreakdownChart result={result} caption={title} kind={widget.type} />;
-    else if (widget.breakdowns.length > 0 && widget.type !== 'line') body = <EmptyFigure metric={widget.metric} />;
+    else if (widget.breakdowns.length > 0 && widget.type !== 'line') body = <EmptyFigure />;
     else
       body = (
         <div className="flex h-full flex-col">

@@ -33,7 +33,7 @@ export function ReviewSitesSection() {
   const [leaving, setLeaving] = useState<ReviewSource | null>(null);
   return (
     <div className="flex flex-col gap-4" data-testid="review-sites">
-      <SectionHeader title={t('settings.section.review-sites')} description={t('settings.section.review-sites.description')} />
+      <SectionHeader title={t('settings.section.review-sites')} />
       <div className="flex flex-wrap gap-2">
         <Button variant="primary" onClick={() => setConnecting('')} data-testid="connect-review-site">
           <Icon icon={Plus} size="sm" />
@@ -41,7 +41,7 @@ export function ReviewSitesSection() {
         </Button>
       </div>
       <ReadOnlyNotice />
-      <ReadState query={list} empty={(d) => d.sources.length === 0} icon={Star} emptyTitle={t('reputation.sites.empty')} emptyDescription={t('reputation.sites.emptyDescription')} testId="review-sources">
+      <ReadState query={list} empty={(d) => d.sources.length === 0} icon={Star} emptyTitle={t('reputation.sites.empty')} testId="review-sources">
         {(d) => (
           <Card>
             <Table>
@@ -210,7 +210,7 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
   const finish = () => connectWith({ site, code: code.trim() });
   return (
     <Dialog open={start !== null} onOpenChange={(o) => (o ? null : onClose())}>
-      <DialogContent title={t('reputation.sites.connect')} description={t('reputation.sites.connectDescription')} closeLabel={t('shell.close')} data-testid="connect-site-dialog">
+      <DialogContent title={t('reputation.sites.connect')} closeLabel={t('shell.close')} data-testid="connect-site-dialog">
         <div className="flex flex-col gap-3">
           <Label htmlFor="connect-site">{t('reputation.site')}</Label>
           <Select
@@ -231,10 +231,9 @@ export function ConnectSiteDialog({ site: start, onClose }: { site: string | nul
               ))}
             </SelectContent>
           </Select>
-          {chosen?.closedToOutsideAgents ? <p className="text-small text-text-muted">{t('marketing.accounts.closedNote')}</p> : null}
           <Button variant="primary" disabled={!site} onClick={() => disclosure.ask(googleFeatureOf(site), () => void signIn())} data-testid="connect-site-sign-in">
             <Icon icon={ExternalLink} size="sm" />
-            {t('marketing.accounts.signIn', { network: chosen?.label ?? site })}
+            {chosen ? t('marketing.accounts.signIn', { network: chosen.label }) : t('marketing.accounts.pickNetwork')}
           </Button>
           {choice ? (
             <div className="flex flex-col gap-2 border-t border-border pt-3" data-testid="connect-site-locations">
@@ -398,7 +397,7 @@ export function ReviewPageCard() {
   return (
     <Card title={t('reputation.page.title')} data-testid="review-page-card">
       <div className="flex flex-col gap-3 p-3">
-        <p className="text-body text-text-muted">{page.data.status === 'published' ? t('reputation.page.published') : t('reputation.page.draft')}</p>
+        {page.data.status === 'published' ? null : <p className="text-body text-text-muted">{t('reputation.page.draft')}</p>}
         <CopyLine value={page.data.url} testId="review-page-url" />
         <Label htmlFor="rp-title">{t('reputation.page.heading')}</Label>
         <Input id="rp-title" value={form.title} onChange={(e) => setForm({ ...form, title: e.target.value })} />
@@ -412,7 +411,6 @@ export function ReviewPageCard() {
           <Switch checked={form.feedback} onCheckedChange={(c) => setForm({ ...form, feedback: c })} />
           {t('reputation.page.feedback')}
         </label>
-        <p className="text-small text-text-muted">{t('reputation.page.everySite')}</p>
         <div className="flex flex-wrap justify-end gap-2">
           <Button onClick={() => void change({ tool: 'review-pages.update', input: form, manage: true, done: () => t('reputation.page.saved'), refresh: READS })} data-testid="review-page-save">
             {t('reputation.settings.save')}

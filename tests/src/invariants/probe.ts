@@ -114,6 +114,11 @@ export function madeIn(maker: Maker, place: ToolPlan['place']): ToolPlan['place'
   return maker.kind === 'tool' && maker.tool.scope !== 'either' ? maker.tool.scope : place;
 }
 
+function producerPlan(plan: ToolPlan): ToolPlan {
+  const scope = plan.producer?.scope;
+  return scope === 'account' || scope === 'sub-account' ? { ...plan, place: scope } : plan;
+}
+
 export function operatorsOwn(tool: AnyTool): boolean {
   return tool.principals.includes('operator') && OPERATOR_OWN_MODULES.includes(tool.permission.module);
 }
@@ -365,7 +370,8 @@ export class Probe {
     return outcome.data as Record<string, unknown>;
   }
 
-  async produce(plan: ToolPlan, fromExample = false): Promise<Record<string, unknown>> {
+  async produce(subject: ToolPlan, fromExample = false): Promise<Record<string, unknown>> {
+    const plan = producerPlan(subject);
     const producer = plan.producer;
     if (!producer) throw new CheckFailure(`${plan.tool.name} names an object, but no create tool of ${plan.group} makes one`);
     if (plan.producerSetup !== null) await this.#declared(plan, plan.producerSetup, '', new Map());
@@ -412,7 +418,7 @@ export class Probe {
       if (!fieldsFor(requiredInputFields(reader.tool), object)) return null;
       const input = Object.fromEntries(Object.entries(reader.input).flatMap(([to, from]) => (from in object ? [[to, object[from]]] : [])));
       const read = async (): Promise<Observation> => {
-        const outcome = await this.owner(plan).driver('rest').call(reader.tool.name, input);
+        const outcome = await this.owner(producerPlan(plan)).driver('rest').call(reader.tool.name, input);
         return outcome.ok ? { found: true, data: normalise(outcome.data) } : { found: false, code: outcome.error.code };
       };
       const first = await read();

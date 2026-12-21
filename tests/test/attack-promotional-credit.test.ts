@@ -4,7 +4,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { boot, defaultTools, type Harness, type Outcome } from '../src/index.ts';
+import { boot, defaultTools, type Driver, type Harness, type Outcome } from '../src/index.ts';
 import { ADDRESS, established, rest } from './attack-phone.ts';
 
 let h: Harness;
@@ -44,16 +44,18 @@ describe('promotional credit an Operator gives', () => {
     expect(byName.get('Harbor')?.host, "Harbor's default Brand answers on a host").toBeTruthy();
   }, 120_000);
 
-  it("regression: an Account with nothing in its Wallet is given $100 with its reason kept, spends it on a Sub-account's A2P brand fee, and the same operation again gives it once", async () => {
+  it("regression: each Operator grants $100 once per operation id, the reason is kept and the Account spends the credit on a Sub-account's A2P brand fee", async () => {
     expect(await juniperWallet()).toEqual({ balance: 0, promo: 0 });
     const brand = { type: 'standard', legalName: 'Juniper Florals LLC', taxId: '12-3456789', entityType: 'llc', address: ADDRESS, contact: { name: 'Jo Park', email: 'jo@juniper.example', phone: '+12025550161' } };
     expect(said(await rest(h, 'Owner of Juniper', 'Juniper').call('a2p-brands.create', brand)), 'refused with an empty Wallet').not.toBe('ok');
     const operationId = randomUUID();
     const input = { accountId: juniper(), amount: usd(100), reason: 'Covers our own A2P registration' };
-    const given = await operator().call('wallet.promotional.grant', input, { operationId });
+    const grant = (staff: Driver) => staff.call('wallet.promotional.grant', input, { operationId });
+    const first = operator();
+    const given = await grant(first);
     expect(said(given)).toBe('ok');
     expect(given.ok ? given.data : null).toEqual({ accountId: juniper(), granted: usd(100), promotional: { unspent: usd(100) } });
-    expect(said(await operator().call('wallet.promotional.grant', input, { operationId })), 'the same operation again').toBe('ok');
+    expect(said(await grant(first)), 'the same operation again').toBe('ok');
     expect(await juniperWallet(), 'given once').toEqual({ balance: 100_000_000, promo: 100_000_000 });
     const { rows } = await h.pools.migrator.query<{ after: { accountId: string; amount: { amountMicros: number }; reason: string } }>(
       "SELECT l.after FROM activity_log_lines l WHERE l.record_kind = 'wallet-promo-grant' AND l.after->>'accountId' = $1",
@@ -66,9 +68,13 @@ describe('promotional credit an Operator gives', () => {
     await h.fakes.carrier.decide('a2p-brand', 'approved', { subject: brand.legalName });
     await expect.poll(async () => (await juniperWallet()).promo, { timeout: 30_000, interval: 500 }).toBeLessThan(100_000_000);
     expect(await grants()).toBe(1);
+    const second = operator();
+    expect(said(await grant(second)), 'another Operator using the same operation id').toBe('ok');
+    expect(said(await grant(second)), 'the second Operator retries').toBe('ok');
+    expect(await grants(), 'one grant per Operator').toBe(2);
   }, 300_000);
 
-  it('regression: nothing, part of a cent, more than $5,000, or an Account with no Wallet gives nothing', async () => {
+  it('regression: nothing, part of a cent, more than $5,000, or no such Account gives nothing', async () => {
     const before = await grants();
     const cases: [Record<string, unknown>, string][] = [
       [{ accountId: juniper(), amount: usd(0), reason: 'Nothing' }, 'invalid_input on amount'],

@@ -134,7 +134,7 @@ export function EditorPanel({
             <Notice
               tone="info"
               title={t('reputation.widget.handOnly.title')}
-              description={t(sample ? 'reputation.widget.handOnly.descriptionEmpty' : 'reputation.widget.handOnly.description')}
+              {...(sample ? { description: t('reputation.widget.handOnly.descriptionEmpty') } : {})}
               action={
                 <Button variant="ghost" size="sm" onClick={() => setHandOnlyNoted(true)} data-testid="widget-hand-only-dismiss">
                   {t('reputation.widget.handOnly.dismiss')}
@@ -164,7 +164,6 @@ export function EditorPanel({
                 </button>
               ))}
             </div>
-            {draft.layout === 'classic' ? <Notice tone="info" title={t('reputation.widget.classicNotice')} /> : null}
           </Field>
 
           <Field label={t('reputation.widget.maxReviews')} htmlFor="widget-max">
@@ -179,7 +178,7 @@ export function EditorPanel({
             </div>
           </Field>
 
-          <Field label={t('reputation.widget.minRating')} htmlFor="widget-min" hint={t('reputation.widget.minRatingHint')}>
+          <Field label={t('reputation.widget.minRating')} htmlFor="widget-min">
             <Select value={String(draft.minRating)} onValueChange={(v) => set({ minRating: Number(v) })}>
               <SelectTrigger id="widget-min" data-testid="widget-min">
                 <span className="flex items-center gap-2">
@@ -221,7 +220,7 @@ export function EditorPanel({
               <Toggle label={t('reputation.widget.showWriteReview')} checked={d.showWriteReview} onChange={(c) => design({ showWriteReview: c })} testId="widget-show-write" />
             </div>
           </Field>
-          <Field label={t('reputation.widget.sliderSeconds')} htmlFor="widget-interval" hint={t('reputation.widget.sliderHint')}>
+          <Field label={t('reputation.widget.sliderSeconds')} htmlFor="widget-interval">
             <Input id="widget-interval" type="number" min={2} max={30} value={d.sliderSeconds} onChange={(e) => design({ sliderSeconds: Math.min(30, Math.max(2, Math.round(Number(e.target.value)) || 2)) })} data-testid="widget-interval" />
           </Field>
         </>
@@ -235,7 +234,7 @@ export function EditorPanel({
           <Field label={t('reputation.widget.pagination')}>
             <Radios name="widget-pagination" value={d.pagination} onChange={(v) => design({ pagination: v })} options={(['numbers', 'dots'] as const).map((v) => ({ value: v, label: t(`reputation.widget.pagination.${v}` as MessageKey) }))} />
           </Field>
-          <Field label={t('reputation.widget.font')} htmlFor="widget-font" hint={t('reputation.widget.fontHint')}>
+          <Field label={t('reputation.widget.font')} htmlFor="widget-font">
             <Select value={d.font} onValueChange={(v) => design({ font: v as Design['font'] })}>
               <SelectTrigger id="widget-font" data-testid="widget-font">
                 <SelectValue />
@@ -249,7 +248,7 @@ export function EditorPanel({
               </SelectContent>
             </Select>
           </Field>
-          <Field label={t('reputation.widget.colors')} hint={t('reputation.widget.colorsHint')}>
+          <Field label={t('reputation.widget.colors')}>
             <div className="flex flex-col divide-y divide-border rounded-md border border-border px-3" data-testid="widget-colors">
               {COLOR_KEYS.map((key) => (
                 <label key={key} className="flex h-control-lg items-center justify-between gap-3 text-body text-text-secondary">
@@ -324,7 +323,7 @@ export function EditorPanel({
               <Toggle label={t('reputation.widget.excludeEmpty')} checked={d.excludeEmpty} onChange={(c) => design({ excludeEmpty: c })} testId="widget-exclude-empty" />
             </div>
           </Field>
-          <Field label={t('reputation.widget.publishing')} hint={t('reputation.widget.publishedHint')}>
+          <Field label={t('reputation.widget.publishing')} hint={draft.sourceIds.length === 0 && !draft.handReviews ? t('reputation.widget.publishedHint') : undefined}>
             <Toggle label={t('reputation.widget.publishedSwitch')} checked={draft.status === 'published'} onChange={(c) => set({ status: c ? 'published' : 'draft' })} testId="widget-published" />
           </Field>
           <Field label={t('reputation.widget.embedOnSite')} htmlFor="widget-embed-code">

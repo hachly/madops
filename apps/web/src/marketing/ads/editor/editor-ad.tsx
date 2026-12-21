@@ -43,7 +43,7 @@ export function previewPlacements(rules: AdRules, set: AdSet): string[] {
   return rules.placementChoices.length > 0 ? rules.placementChoices : rules.placements;
 }
 
-function TagField({ value, onChange, multiline, label, placeholder, maxLength, customValues, onRemove, canRemove, place, testId }: { value: string; onChange: (value: string) => void; multiline: boolean; label: string; placeholder: string; maxLength: number; customValues: readonly CustomValue[]; onRemove: () => void; canRemove: boolean; place: WritePlace; testId: string }) {
+function TagField({ value, onChange, multiline, label, maxLength, customValues, onRemove, canRemove, place, testId }: { value: string; onChange: (value: string) => void; multiline: boolean; label: string; maxLength: number; customValues: readonly CustomValue[]; onRemove: () => void; canRemove: boolean; place: WritePlace; testId: string }) {
   const { t } = useApp();
   const input = useRef<HTMLInputElement | null>(null);
   const area = useRef<HTMLTextAreaElement | null>(null);
@@ -57,9 +57,9 @@ function TagField({ value, onChange, multiline, label, placeholder, maxLength, c
     <div className="flex items-start gap-2" data-testid={testId}>
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         {multiline ? (
-          <Textarea ref={area} rows={3} data-testid={`${testId}-input`} aria-label={label} placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={value.length > maxLength || undefined} />
+          <Textarea ref={area} rows={3} data-testid={`${testId}-input`} aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={value.length > maxLength || undefined} />
         ) : (
-          <Input ref={input} data-testid={`${testId}-input`} aria-label={label} placeholder={placeholder} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={value.length > maxLength || undefined} />
+          <Input ref={input} data-testid={`${testId}-input`} aria-label={label} value={value} onChange={(e) => onChange(e.target.value)} aria-invalid={value.length > maxLength || undefined} />
         )}
         <span className="self-end">
           <Counter n={value.length} max={maxLength} />
@@ -100,12 +100,12 @@ function TagField({ value, onChange, multiline, label, placeholder, maxLength, c
   );
 }
 
-function TextList({ label, help, values, min, max, maxLength, multiline, placeholder, addLabel, onChange, customValues, place, testId }: { label: string; help: string; values: string[]; min: number; max: number; maxLength: number; multiline: boolean; placeholder: string; addLabel: string; onChange: (values: string[]) => void; customValues: readonly CustomValue[]; place: WritePlace; testId: string }) {
+function TextList({ label, values, min, max, maxLength, multiline, addLabel, onChange, customValues, place, testId }: { label: string; values: string[]; min: number; max: number; maxLength: number; multiline: boolean; addLabel: string; onChange: (values: string[]) => void; customValues: readonly CustomValue[]; place: WritePlace; testId: string }) {
   const { t } = useApp();
   const least = Math.max(1, min);
   const shown = values.length >= least ? values : [...values, ...Array.from({ length: least - values.length }, () => '')];
   return (
-    <Field label={label} help={help} testId={testId}>
+    <Field label={label} testId={testId}>
       <div className="flex flex-col gap-2">
         {shown.map((v, i) => (
           <TagField
@@ -113,7 +113,6 @@ function TextList({ label, help, values, min, max, maxLength, multiline, placeho
             value={v}
             multiline={multiline}
             label={shown.length > 1 ? t('ads.editor.numbered', { name: label, n: i + 1 }) : label}
-            placeholder={placeholder}
             maxLength={maxLength}
             customValues={customValues}
             canRemove={shown.length > least}
@@ -222,7 +221,7 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
               />
             ) : null}
           </Section>
-          <Section title={t('ads.editor.textAndMedia')} help={t('ads.editor.textAndMediaHint')} testId="ads-editor-text">
+          <Section title={t('ads.editor.textAndMedia')} testId="ads-editor-text">
             {problem('creatives') ? (
               <p role="alert" className="text-small text-danger">
                 {problem('creatives')}
@@ -241,23 +240,18 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
                     }}
                     data-testid="ads-editor-per-placement"
                   />
-                  <span className="flex flex-col gap-0.5">
-                    <span className="text-body-medium text-text">{t('ads.editor.perPlacement')}</span>
-                    <span className="text-small text-text-muted">{t('ads.editor.perPlacementHint', { placements: placements.map((p) => word('ads.editor.placement', p)).join(', ') })}</span>
-                  </span>
+                  <span className="text-body-medium text-text">{t('ads.editor.perPlacement')}</span>
                 </label>
                 {perPlacement ? <Segmented value={placement} options={placements.map((p) => ({ value: p, label: word('ads.editor.placement', p) }))} onChange={setPlacement} label={t('ads.editor.placementEditing')} testId="ads-editor-placement-tab" /> : null}
               </div>
             ) : null}
             <TextList
               label={t('ads.editor.texts')}
-              help={t('ads.editor.textsHint', { max: rules.maxText })}
               values={model.texts}
               min={rules.texts.min}
               max={rules.texts.max}
               maxLength={rules.maxText}
               multiline
-              placeholder={t('ads.editor.textPlaceholder')}
               addLabel={t('ads.editor.addText')}
               onChange={(texts) => setModel({ texts })}
               customValues={customValues}
@@ -266,13 +260,11 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
             />
             <TextList
               label={t('ads.editor.headlines')}
-              help={t('ads.editor.headlinesHint', { max: rules.maxHeadline })}
               values={model.headlines}
               min={rules.headlines.min}
               max={rules.headlines.max}
               maxLength={rules.maxHeadline}
               multiline={false}
-              placeholder={t('ads.editor.headlinePlaceholder')}
               addLabel={t('ads.editor.addHeadline')}
               onChange={(headlines) => setModel({ headlines })}
               customValues={customValues}
@@ -282,13 +274,11 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
             {descriptions ? (
               <TextList
                 label={t('ads.editor.descriptions')}
-                help={t('ads.editor.descriptionsHint', { max: descriptions.maxLength })}
                 values={model.descriptions}
                 min={descriptions.min}
                 max={descriptions.max}
                 maxLength={descriptions.maxLength}
                 multiline={false}
-                placeholder={t('ads.editor.descriptionPlaceholder')}
                 addLabel={t('ads.editor.addDescription')}
                 onChange={(next) => setModel({ descriptions: next })}
                 customValues={customValues}
@@ -297,11 +287,11 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
               />
             ) : null}
             <div className="grid gap-4 sm:grid-cols-2">
-              <Field id="ads-editor-link" label={t('ads.editor.link')} help={t('ads.editor.linkHint')} required={rules.needsLink}>
+              <Field id="ads-editor-link" label={t('ads.editor.link')} required={rules.needsLink}>
                 <Input id="ads-editor-link" type="url" placeholder={t('ads.editor.linkPlaceholder')} value={model.link} onChange={(e) => setModel({ link: e.target.value })} data-testid="ads-editor-link" />
               </Field>
               {rules.callsToAction ? (
-                <Field id="ads-editor-cta" label={t('ads.editor.cta')} help={t('ads.editor.ctaHint')}>
+                <Field id="ads-editor-cta" label={t('ads.editor.cta')}>
                   <Select value={model.callToAction ?? 'none'} onValueChange={(v) => setModel({ callToAction: v === 'none' ? null : v })}>
                     <SelectTrigger id="ads-editor-cta" data-testid="ads-editor-cta">
                       <SelectValue />
@@ -318,7 +308,7 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
                 </Field>
               ) : null}
             </div>
-            <Field label={t('ads.editor.media')} help={model.carousel && carousel ? t('ads.editor.cardsHint', { min: carousel.min, max: carousel.max }) : t('ads.editor.mediaHint')} testId="ads-editor-media">
+            <Field label={t('ads.editor.media')} {...(model.carousel && carousel ? { help: t('ads.editor.cardsHint', { min: carousel.min, max: carousel.max }) } : {})} testId="ads-editor-media">
               {carousel ? (
                 <Segmented
                   value={model.carousel ? 'carousel' : 'single'}
@@ -373,11 +363,11 @@ export function AdForm({ saved, patch, onPatch, set, campaign, account, rules, e
             </Field>
           </Section>
           <Section>
-            <Field id="ads-editor-ad-notes" label={t('ads.editor.notes')} help={t('ads.editor.notesHint')}>
+            <Field id="ads-editor-ad-notes" label={t('ads.editor.notes')}>
               <Textarea id="ads-editor-ad-notes" rows={3} value={view.notes} onChange={(e) => change({ notes: e.target.value })} data-testid="ads-editor-ad-notes" />
             </Field>
           </Section>
-          {!saved.outside && detail.data ? <ApprovalCard campaignId={saved.id} approval={detail.data.approval} request={detail.data.approvalRequest} contentVersion={detail.data.contentVersion} open={open} beforeAsk={saveFirst} /> : null}
+          {!saved.outside && detail.data ? <ApprovalCard campaignId={saved.id} request={detail.data.approvalRequest} contentVersion={detail.data.contentVersion} open={open} beforeAsk={saveFirst} /> : null}
           {fixed && (saved.leadForm !== null || saved.leadFormRef !== null) ? <LeadMapping source={{ adId: saved.id }} questions={saved.leadForm?.questions ?? []} /> : null}
         </div>
         <aside className="w-full shrink-0 @3xl:sticky @3xl:top-0 @3xl:w-80 @3xl:self-start @5xl:w-92">

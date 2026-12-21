@@ -50,10 +50,7 @@ export function FunnelStats({ project, subAccountId }: { project: Project; subAc
   return (
     <section className="flex flex-col gap-4" data-testid="part-stats-view">
       <div className="flex flex-wrap items-end justify-between gap-2">
-        <div className="flex flex-col gap-0.5">
-          <h2 className="text-title-sm text-text">{t('sites.stats.title')}</h2>
-          <p className="text-body text-text-muted">{t('sites.stats.description')}</p>
-        </div>
+        <h2 className="text-title-sm text-text">{t('sites.stats.title')}</h2>
         <Select value={String(days)} onValueChange={(value) => setDays(Number(value) as (typeof PERIODS)[number])}>
           <SelectTrigger className="w-36" aria-label={t('sites.analytics.period')} data-testid="stats-period">
             <SelectValue />
@@ -110,12 +107,9 @@ export function FunnelStats({ project, subAccountId }: { project: Project; subAc
           </Table>
         </div>
       ) : null}
-      <p className="text-small text-text-muted">
-        {t('sites.stats.salesNote')}{' '}
-        <Link to="/s/$subAccountId/payments" params={{ subAccountId }} className="text-accent hover:underline" data-testid="stats-payments">
-          {t('sites.stats.toPayments')}
-        </Link>
-      </p>
+      <Link to="/s/$subAccountId/payments" params={{ subAccountId }} className="self-start text-small text-accent hover:underline" data-testid="stats-payments">
+        {t('sites.stats.toPayments')}
+      </Link>
     </section>
   );
 }

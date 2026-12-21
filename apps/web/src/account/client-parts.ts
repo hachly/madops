@@ -9,4 +9,4 @@ export type ClientDetails = ToolOutput<'clients.get'>;
 
 export const CLIENT_READS = ['clients.get', 'clients.list', 'account.home.get', 'session.get'] as const;
 
-export const clientTabHref = (clientId: string, tab: ClientTab) => `/agency/clients/${clientId}${tab === 'details' ? '' : `?tab=${tab}`}`;
+export const clientTabHref = (clientId: string, tab: ClientTab) => `/agency/sub-accounts/${clientId}${tab === 'details' ? '' : `?tab=${tab}`}`;

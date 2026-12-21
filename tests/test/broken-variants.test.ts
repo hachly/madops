@@ -5,8 +5,7 @@
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import type { BootOptions, Harness } from '../src/index.ts';
 import { INVARIANTS, checkTool, type InvariantId } from '../src/invariants/index.ts';
-import type { TenantDatabase } from '@mados/db';
-import { createRegistry, type OperationStore, type PermissionCheck, type Registry } from '@mados/tools';
+import { indexTools, type PermissionCheck, type Registry } from '@mados/tools';
 import { bootWithFixture, type FixtureFlaws } from './fixture-tools.ts';
 
 let open: Harness | null = null;
@@ -36,7 +35,7 @@ const ignoresTakenActions = (check: PermissionCheck): PermissionCheck => ({
 });
 
 const ignoresNestedIn = (registry: Registry): Registry =>
-  createRegistry(
+  indexTools(
     registry.tools.map((tool) => {
       const open = { ...tool };
       delete open.nestedIn;
@@ -45,10 +44,10 @@ const ignoresNestedIn = (registry: Registry): Registry =>
   );
 
 const refusalAnswers = (registry: Registry): Registry =>
-  createRegistry(registry.tools.map((tool) => (tool.refusesByContract === undefined ? tool : { ...tool, handler: () => Promise.resolve({ done: false }) })));
+  indexTools(registry.tools.map((tool) => (tool.refusesByContract === undefined ? tool : { ...tool, handler: () => Promise.resolve({ done: false }) })));
 
 const ingressThroughRun = (registry: Registry): Registry =>
-  createRegistry(
+  indexTools(
     registry.tools.map((tool) => {
       const open = { ...tool };
       delete open.ingress;
@@ -57,33 +56,9 @@ const ingressThroughRun = (registry: Registry): Registry =>
   );
 
 const portalServesAll = (registry: Registry): Registry =>
-  createRegistry(registry.tools.map((tool) => (tool.visitor?.host === true ? { ...tool, visitor: { ...tool.visitor, portalHost: true as const } } : tool)));
+  indexTools(registry.tools.map((tool) => (tool.visitor?.host === true ? { ...tool, visitor: { ...tool.visitor, portalHost: true as const } } : tool)));
 
-const forgetful: OperationStore = {
-  claim: () => Promise.resolve({ status: 'claimed' }),
-  complete: () => Promise.resolve(),
-  release: () => Promise.resolve(),
-};
 
-const DROPPED = /INSERT INTO activity_log|outbox_append_events/;
-const losesEntry = (db: TenantDatabase): Pick<TenantDatabase, 'withTenantClient'> => ({
-  withTenantClient: (ctx, fn) =>
-    db.withTenantClient(ctx, (client) =>
-      fn(
-        new Proxy(client, {
-          get(target, key, receiver) {
-            if (key !== 'query') return Reflect.get(target, key, receiver) as unknown;
-            return (...args: unknown[]) => {
-              const first = args[0];
-              const text = typeof first === 'string' ? first : (first as { text?: string } | undefined)?.text ?? '';
-              if (DROPPED.test(text)) return Promise.resolve({ rows: [], rowCount: 0, command: 'INSERT', oid: 0, fields: [] });
-              return (target.query as (...a: unknown[]) => unknown).apply(target, args);
-            };
-          },
-        }),
-      ),
-    ),
-});
 
 const fixtureRegistry = await (async () => {
   const h = await bootWithFixture();
@@ -172,7 +147,7 @@ const VARIANTS: Variant[] = [
     invariant: 'activity-log',
     broken: 'a runtime that drops the Activity log entry',
     tool: 'fixture.add',
-    options: { runtimeDatabase: losesEntry },
+    options: { runtimeFault: 'lose-entry' },
     caught: /left 0 Activity log entries/,
   },
   {
@@ -291,7 +266,7 @@ const VARIANTS: Variant[] = [
     invariant: 'replay',
     broken: 'an operation store that never finds an earlier call',
     tool: 'fixture.add',
-    options: { operations: forgetful },
+    options: { runtimeFault: 'forget-operations' },
     caught: /sent again with its operation id, must return the saved result/,
   },
   {

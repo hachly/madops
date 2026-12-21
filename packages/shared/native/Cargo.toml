@@ -1,0 +1,26 @@
+# Copyright (c) 2026 Hachly Limited and contributors
+# SPDX-License-Identifier: AGPL-3.0-only
+# Additional terms: see LICENSE-EXCEPTION.md and NOTICE
+
+[package]
+name = "madops-native"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "AGPL-3.0-only"
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+brotli.workspace = true
+flate2.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+napi.workspace = true
+napi-derive.workspace = true
+tokio.workspace = true
+
+[build-dependencies]
+napi-build.workspace = true

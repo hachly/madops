@@ -9,9 +9,10 @@ import path from 'node:path';
 import { listPackages, newRunDir, packageOf, repoRoot, stripAnsi, toPosix } from './lib.mjs';
 import { machines, wantsRemote, withoutPlaceFlags } from './place.mjs';
 import { asTimingLine, caughtSaid, caughtUnhandled, isTimingMiss, readVitestReport } from './report.mjs';
+import { buildRustServer, serverOption } from './rust-server.mjs';
 import { readWorktreeEnv } from './verify/state.mjs';
 
-const USAGE = 'Usage: pnpm check:one <file>[:<line>] [-t "<name>"] [--remote | --local]';
+const USAGE = 'Usage: pnpm check:one <file>[:<line>] [-t "<name>"] [--server rust] [--remote | --local]';
 
 /**
  * @param {string} line
@@ -24,7 +25,8 @@ function stop(line, code) {
 }
 
 const allArgs = process.argv.slice(2);
-const args = withoutPlaceFlags(allArgs);
+const { server, rest: args, problem } = serverOption(withoutPlaceFlags(allArgs));
+if (problem) stop(`ERROR env ${problem}. ${USAGE}`, 3);
 const target = args[0];
 /** @type {string | undefined} */
 let name;
@@ -48,9 +50,11 @@ const typedFrom = process.env['INIT_CWD'] ?? process.cwd();
 const absFile = path.resolve(typedFrom, fileArg);
 if (!existsSync(absFile)) stop(`ERROR env no such file ${fileArg}`, 3);
 const relToRoot = toPosix(path.relative(root, absFile));
-if (wantsRemote(allArgs, process.env, readWorktreeEnv(root), root)) {
+const remote = wantsRemote(allArgs, process.env, readWorktreeEnv(root), root);
+console.log(`SERVER ${server} (${remote ? 'remote' : 'local'}, one)`);
+if (remote) {
   const { maybeRemote } = await machines('client');
-  await maybeRemote({ root, kind: 'check-one', args: [`${relToRoot}${line ? `:${line}` : ''}`, ...args.slice(1)] });
+  await maybeRemote({ root, kind: 'check-one', args: [`${relToRoot}${line ? `:${line}` : ''}`, ...args.slice(1), '--server', server] });
 }
 
 const vitest = path.join(root, 'node_modules', '.bin', 'vitest');
@@ -70,6 +74,9 @@ rmSync(reportFile, { force: true });
 /** @type {NodeJS.ProcessEnv} */
 const env = { ...process.env, NO_COLOR: '1', FORCE_COLOR: '0' };
 delete env['CHECK_TEST_PLAN'];
+const built = buildRustServer(root, path.join(runDir, 'rust', 'build.log'), env);
+if (built?.env) stop(`ERROR env ${built.detail}`, 3);
+if (built) stop(`ERROR rust build ${built.detail}\nFAIL 1 error in 1 package (one, the Rust server did not build). Details: ${runDirRel}`, 1);
 const vitestArgs = ['run', line ? `${relFile}:${line}` : relFile, ...(name ? ['-t', name] : [])];
 const result = spawnSync(vitest, vitestArgs, { cwd: pkgDir, env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
 const log = path.join(runDir, pkg.short, 'test.log');

@@ -24,6 +24,7 @@ export const Sender = z.object({
   ready: z.boolean(),
   isSubAccountDefault: z.boolean(),
   isMyDefault: z.boolean(),
+  forwardingAddress: EmailAddress.nullable(),
 });
 
 export const WarmUp = z.object({

@@ -4,19 +4,23 @@
 
 import { PageHeader, Skeleton } from '@mados/ui';
 import { useNavigate, useParams, useSearch } from '@tanstack/react-router';
-import { Suspense } from 'react';
-import { useOptionalApi } from '../api/api-context.tsx';
+import { Suspense, useState } from 'react';
+import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
+import { isSingleBusiness } from '../api/session.ts';
+import { useAllowed } from '../api/boot.ts';
 import type { ToolName } from '../api/tools.generated.ts';
 import { useApp } from '../app-context.tsx';
-import { lazyPart } from '../areas/lazy.ts';
+import { preloadable } from '../routes/intent.ts';
+import { homeDashboard } from '../routes/screens.ts';
 import { moduleText } from '../menu.ts';
 import type { DashboardState } from '../money/reporting/dashboard-part.tsx';
 import { Bookings, MyTasks, Unread } from '../money/reporting/live-lists.tsx';
 import { ModulePage } from '../pages/module-page.tsx';
-import { mayShow, useMay } from '../shared/may.tsx';
+import { GetStarted } from './get-started.tsx';
+import { ChooseSignIn } from './choose-sign-in.tsx';
 import { HomeChecklist } from './onboarding.tsx';
 
-const DashboardPart = lazyPart<{ state: DashboardState; onChange: (next: DashboardState) => void; withPeriod?: boolean }>(async () => (await import('../money/reporting/dashboard-part.tsx')).DashboardPart);
+const DashboardPart = preloadable(homeDashboard).View;
 
 export function HomeScreen() {
   const { subAccountId } = useParams({ strict: false });
@@ -38,10 +42,15 @@ function Home({ subAccountId, userId }: { subAccountId: string; userId: string }
   const navigate = useNavigate();
   const search: DashboardState = useSearch({ strict: false });
   const go = (next: DashboardState) => void navigate({ to: '/s/$subAccountId/home', params: { subAccountId }, search: { ...search, ...next } });
-  const { may, probe } = useMay(HOME_READS);
-  const can = (tool: ToolName) => mayShow(may, tool);
-  const alone = may instanceof Set && !may.has('dashboards.list');
+  const { allowed, failed } = useAllowed(HOME_READS);
+  const controls = useAllowed(['dashboards.list', 'dashboards.create', 'dashboards.summarize', 'ai.gateway.call']);
+  const can = (tool: ToolName) => allowed?.has(tool);
+  const dashboard = (failed || can('dashboards.list')) && (controls.allowed?.has('dashboards.list') ?? true);
+  const alone = allowed && !dashboard;
   const list = { subAccountId, title: null, limit: 3 };
+  const single = isSingleBusiness(useApi().session);
+  const own = useToolQuery('clients.get', single ? null : { id: subAccountId }).data?.operatingBusiness === true || single;
+  const [firstRun, setFirstRun] = useState<boolean | null>(null);
   const today = alone
     ? [
         can('calendars.bookings.list') ? (className: string) => <Bookings key="bookings" {...list} className={className} /> : null,
@@ -53,11 +62,20 @@ function Home({ subAccountId, userId }: { subAccountId: string; userId: string }
     <div className="flex flex-col" data-testid="module-home">
       <PageHeader title={t(moduleText('home').name)} />
       <div className="flex flex-col gap-4 px-4 pt-4 pb-8 md:px-6">
-        <HomeChecklist subAccountId={subAccountId} />
-        {probe}
+        {own && firstRun === true ? <ChooseSignIn /> : null}
+        {own ? <GetStarted onOffered={setFirstRun} /> : null}
+        {own && firstRun !== false ? null : <HomeChecklist subAccountId={subAccountId} />}
         {today.length ? <div className="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-12">{today.map((tile, i) => tile(SPANS[today.length]?.[i] ?? ''))}</div> : null}
         <Suspense fallback={<Skeleton className="h-control w-64" />}>
-          <DashboardPart state={search} onChange={go} withPeriod />
+          {dashboard ? (
+            <DashboardPart
+              state={search}
+              onChange={go}
+              withPeriod
+              canCreate={controls.allowed?.has('dashboards.create') ?? controls.failed}
+              canSummarize={Boolean(controls.allowed?.has('dashboards.summarize') && controls.allowed.has('ai.gateway.call'))}
+            />
+          ) : null}
         </Suspense>
       </div>
     </div>

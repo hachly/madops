@@ -65,10 +65,11 @@ const APP_LEG = 'voice.app';
 
 const snapshots = new WeakMap<Pool, { revision: string; snapshot: Snapshot }>();
 const REVISION = `select concat_ws('/',
-  (select count(*) from wallet.price_book), (select coalesce(sum(price), 0) from wallet.price_book), (select coalesce(max(version), 0) from wallet.price_book),
-  (select coalesce(max(valid_from)::text, '') from wallet.price_book), (select count(*) from wallet.price_withdrawal),
-  (select count(*) from wallet.price_fresh), (select coalesce(max(confirmed_at)::text, '') from wallet.price_fresh),
-  (select coalesce(sum(extract(epoch from fresh_until)), 0)::text from wallet.price_fresh)) as revision`;
+  b.n, b.total, b.latest, b.starts, (select count(*) from wallet.price_withdrawal), f.n, f.confirmed, f.expires) as revision
+  from (select count(*) as n, coalesce(sum(price), 0) as total, coalesce(max(version), 0) as latest, coalesce(max(valid_from)::text, '') as starts
+          from wallet.price_book) b
+ cross join (select count(*) as n, coalesce(max(confirmed_at)::text, '') as confirmed, coalesce(sum(extract(epoch from fresh_until)), 0)::text as expires
+               from wallet.price_fresh) f`;
 
 const SHARED_LIST: Readonly<Record<string, string>> = { CA: 'US', JE: 'GB', GG: 'GB', IM: 'GB' };
 

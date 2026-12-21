@@ -308,8 +308,11 @@ export function microsoftProvider(app: MicrosoftApp, fetch: Fetch): MailProvider
       }
       const id = str(draft['id']);
       if (!id) return { status: 'refused', reason: 'Graph made no draft to send.' };
-      await hooks.record(`id:${id}`);
-      if (!hooks.mayWrite()) {
+      const key = `id:${id}`;
+      const allowed = hooks.mayWrite();
+      if (allowed) await hooks.record(key);
+      if (!allowed || !hooks.mayWrite()) {
+        if (allowed) await hooks.discard(key);
         await send(fetch, `${GRAPH}/me/messages/${encodeURIComponent(id)}`, { token: access, method: 'DELETE' }).catch(() => undefined);
         return { status: 'not_written' };
       }

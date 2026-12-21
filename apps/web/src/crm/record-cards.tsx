@@ -25,14 +25,15 @@ export function OpportunitiesCard({ filter, subAccountId, contact }: { filter: F
   const [adding, setAdding] = useState(false);
   const stages = new Map((pipelines.data?.pipelines ?? []).flatMap((p) => p.stages.map((s) => [s.id, s.name] as const)));
   const first = pipelines.data?.pipelines[0];
-  const { may, probe } = useMay(contact ? ['opportunities.update'] : []);
+  const { may, probe } = useMay(['opportunities.create', 'opportunities.update'], { failedIsNone: true });
+  const canAdd = mayShow(may, 'opportunities.create');
   const kind = useMemo(() => opportunityKind(pipelines.data?.pipelines ?? []), [pipelines.data]);
   return (
     <Card
       title={t('records.opportunity.many')}
       data-testid="opportunities-card"
       actions={
-        first ? (
+        first && canAdd ? (
           <Button variant="ghost" size="icon-sm" aria-label={t('crm.cards.addOpportunity')} onClick={() => setAdding(true)}>
             <Icon icon={Plus} size="sm" />
           </Button>
@@ -60,9 +61,9 @@ export function OpportunitiesCard({ filter, subAccountId, contact }: { filter: F
       ) : (
         <p className="p-3 text-small text-text-muted">{page.error ? page.error.message : t('crm.cards.noOpportunities')}</p>
       )}
-      {contact ? probe : null}
+      {probe}
       {contact && first && may !== undefined && mayShow(may, 'opportunities.update') ? <LinkOpportunity contact={contact} kind={kind} /> : null}
-      {first ? <AddOpportunityDialog pipeline={first} subAccountId={subAccountId} open={adding} onClose={() => setAdding(false)} {...(contact ? { contact } : {})} /> : null}
+      {first && canAdd ? <AddOpportunityDialog pipeline={first} subAccountId={subAccountId} open={adding} onClose={() => setAdding(false)} {...(contact ? { contact } : {})} /> : null}
     </Card>
   );
 }
@@ -110,6 +111,7 @@ export function MessageButton({ contactId, subAccountId }: { contactId: string; 
   const { t } = useApp();
   const api = useApi();
   const navigate = useNavigate();
+  const { may, probe } = useMay(['conversations.list', 'conversations.send'], { failedIsNone: true });
   const [busy, setBusy] = useState(false);
   const open = async () => {
     setBusy(true);
@@ -123,10 +125,15 @@ export function MessageButton({ contactId, subAccountId }: { contactId: string; 
     }
   };
   return (
-    <Button variant="secondary" disabled={busy} onClick={() => void open()} data-testid="contact-message">
-      <Icon icon={MessageSquare} size="sm" />
-      {t('crm.cards.message')}
-    </Button>
+    <>
+      {probe}
+      {mayShow(may, 'conversations.list') && mayShow(may, 'conversations.send') ? (
+        <Button variant="secondary" disabled={busy} onClick={() => void open()} data-testid="contact-message">
+          <Icon icon={MessageSquare} size="sm" />
+          {t('crm.cards.message')}
+        </Button>
+      ) : null}
+    </>
   );
 }
 

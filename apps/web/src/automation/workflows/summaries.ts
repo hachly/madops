@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { clockOptions, type HourCycle } from '../../i18n/format.ts';
 import type { MessageKey, Translate } from '../../i18n/translator.ts';
 import type { Step, Trigger, TriggerKind } from './types.ts';
 import { plainKey } from '../../records/field-label.ts';
@@ -9,6 +10,8 @@ import { isDefaultPath } from './graph.ts';
 import { triggerChoiceOf } from './steps.ts';
 
 const text = (value: unknown): string => (typeof value === 'string' ? value : '');
+
+const TITLE_SAYS_IT: ReadonlySet<string> = new Set(['memberships.certificates.issue', 'opportunities.move', 'opportunities.delete', 'opportunities.owner.set', 'records.links.add', 'records.links.between.remove', 'contacts.merge.apply', 'payments.documents.create', 'payments.documents.send']);
 const short = (value: string, n = 48) => (value.length > n ? `${value.slice(0, n - 1)}…` : value);
 
 export function branchWords(step: Step | undefined, branchId: string, t: Translate): string {
@@ -31,8 +34,8 @@ export interface ClockWords {
   list: (values: readonly string[]) => string;
 }
 
-export function clockWords(locale: string, hourCycle: 'h12' | 'h23' | undefined, list: (values: readonly string[]) => string): ClockWords {
-  const time = new Intl.DateTimeFormat(locale, { hour: 'numeric', minute: '2-digit', timeZone: 'UTC', ...(hourCycle ? { hourCycle } : {}) });
+export function clockWords(locale: string, hourCycle: HourCycle, list: (values: readonly string[]) => string): ClockWords {
+  const time = new Intl.DateTimeFormat(locale, { timeZone: 'UTC', ...clockOptions(hourCycle) });
   const day = new Intl.DateTimeFormat(locale, { weekday: 'long', timeZone: 'UTC' });
   return {
     time: (hhmm) => {
@@ -84,7 +87,7 @@ function ownSummary(step: Step, t: Translate): string {
     case 'note':
       return short(text(step['body'])) || t('automation.summary.empty');
     case 'manual-action':
-      return step['action'] === 'call' ? t('automation.summary.manualCall') : short(text(step['message'])) || t('automation.summary.manualSms');
+      return step['action'] === 'call' ? '' : short(text(step['message'])) || t('automation.summary.noMessage');
     case 'task':
     case 'notify':
       return short(text(step['title'])) || t('automation.summary.empty');
@@ -103,10 +106,11 @@ function ownSummary(step: Step, t: Translate): string {
       return short(`${text(step['method'])} ${text(step['url'])}`.trim()) || t('automation.summary.empty');
     case 'code': {
       const hosts = Array.isArray(step['allowHosts']) ? (step['allowHosts'] as unknown[]).map(text).filter(Boolean) : [];
-      return hosts.length ? t('automation.summary.codeHosts', { hosts: short(hosts.join(', '), 36) }) : t('automation.summary.codeNoHosts');
+      return hosts.length ? t('automation.summary.codeHosts', { hosts: short(hosts.join(', '), 36) }) : '';
     }
     case 'tool': {
       const input = (step['input'] ?? {}) as Record<string, unknown>;
+      if (TITLE_SAYS_IT.has(text(step['tool']))) return '';
       if (step['tool'] === 'slack.messages.post' && typeof input['text'] === 'string' && input['text'] !== '') return short(`${typeof input['channel'] === 'string' ? `${input['channel']} ` : ''}${input['text']}`);
       if (step['tool'] === 'contacts.dnd.set') return t(input['on'] === false ? 'automation.summary.dndOff' : 'automation.summary.dndOn');
       if (step['tool'] === 'contacts.engagement-score.modify') {
@@ -115,22 +119,13 @@ function ownSummary(step: Step, t: Translate): string {
         return t(input['action'] === 'subtract' ? 'automation.summary.scoreSubtracted' : 'automation.summary.scoreAdded', { points });
       }
       if (step['tool'] === 'records.notes.create' && typeof input['body'] === 'string' && input['body'] !== '') return short(input['body']);
-      if (step['tool'] === 'opportunities.owner.set') return t(input['ownerId'] === null ? 'automation.summary.ownerRemoved' : 'automation.summary.ownerSet');
       if (step['tool'] === 'opportunities.followers.add' || step['tool'] === 'opportunities.followers.remove') {
         const count = Array.isArray(input['userIds']) ? input['userIds'].length : 0;
         return t(step['tool'] === 'opportunities.followers.add' ? 'automation.summary.followersAdded' : 'automation.summary.followersRemoved', { count });
       }
-      if (step['tool'] === 'memberships.certificates.issue') return t('automation.summary.certificate');
-      if (step['tool'] === 'opportunities.update') return typeof input['name'] === 'string' && input['name'] !== '' ? short(input['name']) : t('automation.summary.opportunityUpdated');
-      if (step['tool'] === 'opportunities.move') return t('automation.summary.opportunityMoved');
+      if (step['tool'] === 'opportunities.update') return typeof input['name'] === 'string' ? short(input['name']) : '';
       if (step['tool'] === 'opportunities.status.set') return typeof input['status'] === 'string' && ['open', 'won', 'lost', 'abandoned'].includes(input['status']) ? t(`records.opportunity.status.${input['status']}` as MessageKey) : t('automation.summary.empty');
-      if (step['tool'] === 'opportunities.delete') return t('automation.summary.opportunityRemoved');
-      if (step['tool'] === 'records.links.add') return t('automation.summary.linksRecord');
-      if (step['tool'] === 'records.links.between.remove') return t('automation.summary.unlinksRecord');
-      if (step['tool'] === 'contacts.merge.apply') return t('automation.summary.mergesContact');
       if (step['tool'] === 'conversations.comments.contact.add' && typeof input['body'] === 'string' && input['body'] !== '') return short(input['body']);
-      if (step['tool'] === 'payments.documents.create') return t('automation.summary.documentMade');
-      if (step['tool'] === 'payments.documents.send') return t('automation.summary.documentSent');
       if (step['tool'] === 'live-ai-agents.contact-switch.set') return t(input['on'] === true ? 'automation.summary.aiRepliesOn' : 'automation.summary.aiRepliesOff');
       if (step['tool'] === 'ad-conversions.send') return typeof input['name'] === 'string' && input['name'] !== '' ? short(input['name']) : t('automation.summary.empty');
       if (step['tool'] === 'custom-values.update') return typeof input['value'] === 'string' && input['value'] !== '' ? short(input['value']) : t('automation.summary.clearsValue');
@@ -150,7 +145,7 @@ function ownSummary(step: Step, t: Translate): string {
       return t('automation.summary.drip', { size, amount: every.amount, unit: t(`automation.unit.${every.unit}${every.amount === 1 ? '.one' : ''}` as MessageKey) });
     }
     case 'opportunity':
-      return step['action'] === 'remove' ? t('automation.summary.removeOpportunity') : short(text(step['opportunityName']));
+      return step['action'] === 'remove' ? '' : short(text(step['opportunityName']));
     case 'affiliate': {
       if (step['action'] !== 'update') return '';
       const changes = [step['status'] === 'paused' ? t('automation.summary.affiliatePauses') : step['status'] === 'active' ? t('automation.summary.affiliateResumes') : '', text(step['coupon']) ? t('automation.panel.more.coupon') : '', text(step['payoutEmail']) ? t('automation.panel.more.payoutEmail') : ''].filter(Boolean);
@@ -177,7 +172,7 @@ function filterFields(filter: unknown, out: string[] = []): string[] {
 
 export function filterSummary(filter: unknown, t: Translate): string {
   const fields = filterFields(filter);
-  if (fields.length === 0) return t('automation.canvas.noFilters');
+  if (fields.length === 0) return '';
   return t('automation.canvas.filtersOn', { fields: short(fields.map((f) => plainKey(f.replace(/^trigger\./, ''))).join(', '), 36) });
 }
 

@@ -103,7 +103,7 @@ export function Sentiment({ sentiment }: { sentiment: 'positive' | 'neutral' | '
   return <Icon icon={mood.icon} size="md" className={mood.tone} aria-label={t(`reputation.sentiment.${sentiment}`)} data-testid={`sentiment-${sentiment}`} />;
 }
 
-export function RadioCard({ checked, onSelect, icon, title, description, disabled, testId }: { checked: boolean; onSelect: () => void; icon: LucideIcon; title: string; description: string; disabled?: boolean; testId?: string }) {
+export function RadioCard({ checked, onSelect, icon, title, description, disabled, testId }: { checked: boolean; onSelect: () => void; icon: LucideIcon; title: string; description?: string; disabled?: boolean; testId?: string }) {
   return (
     <button
       type="button"
@@ -119,7 +119,7 @@ export function RadioCard({ checked, onSelect, icon, title, description, disable
       </span>
       <span className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="text-body-medium text-text">{title}</span>
-        <span className="text-small text-text-muted">{description}</span>
+        {description ? <span className="text-small text-text-muted">{description}</span> : null}
       </span>
       <span className={cn('mt-1 inline-flex size-4 shrink-0 items-center justify-center rounded-full border', checked ? 'border-accent' : 'border-border-control')} aria-hidden>
         {checked ? <span className="size-2 rounded-full bg-accent" /> : null}
@@ -164,8 +164,8 @@ export function SectionCard({ title, description, actions, children, testId, cla
   );
 }
 
-export function Teaching({ icon, title, description, action, testId }: { icon: LucideIcon; title: string; description: string; action?: ReactNode; testId?: string }) {
-  return <EmptyState icon={icon} title={title} description={description} {...(action ? { action } : {})} className="py-10" {...(testId ? { 'data-testid': testId } : {})} />;
+export function Teaching({ icon, title, action, testId }: { icon: LucideIcon; title: string; action?: ReactNode; testId?: string }) {
+  return <EmptyState icon={icon} title={title} {...(action ? { action } : {})} className="py-10" {...(testId ? { 'data-testid': testId } : {})} />;
 }
 
 export function TabLink({ tab, search, testId, className, onClick, children, ...rest }: { tab: ReputationTab; search?: ReputationSearch; testId?: string; className?: string; onClick?: () => void; children: ReactNode; 'aria-current'?: 'page' | undefined }) {

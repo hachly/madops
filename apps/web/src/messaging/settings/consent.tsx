@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Badge, Button, Dialog, DialogContent, FieldRow, Icon, Input, Notice, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow, Textarea } from '@mados/ui';
-import { Building2, Lock, Plus } from 'lucide-react';
+import { Building2, Plus } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import { useApp } from '../../app-context.tsx';
@@ -40,28 +40,10 @@ interface SendingBusiness {
 const READS = ['consent-settings.get'] as const;
 const BUSINESS_READS = ['sending-businesses.list'] as const;
 
-function Origin<T>({ setting }: { setting: Setting<T> }) {
-  const { t } = useApp();
-  return (
-    <span className="flex items-center gap-1">
-      <Badge>{t(`messaging.consent.setBy.${setting.setBy}` as MessageKey)}</Badge>
-      {setting.locked ? (
-        <Badge tone="warning">
-          <Icon icon={Lock} size="xs" />
-          {t('messaging.consent.locked')}
-        </Badge>
-      ) : null}
-    </span>
-  );
-}
-
-function Row({ label, setting, children }: { label: string; setting: Setting<unknown>; children: ReactNode }) {
+function Row({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="flex flex-col gap-2 border-b border-border py-4 last:border-b-0 sm:flex-row sm:items-start sm:justify-between">
-      <div className="flex min-w-0 flex-col gap-1">
-        <span className="text-body-medium text-text">{label}</span>
-        <Origin setting={setting} />
-      </div>
+      <span className="min-w-0 text-body-medium text-text">{label}</span>
       <div className="flex min-w-0 flex-col gap-2 sm:w-96">{children}</div>
     </div>
   );
@@ -94,26 +76,24 @@ function Defaults({ readOnly }: { readOnly: boolean }) {
   const s = read.data;
   const flip = (input: object) => void change({ tool: 'consent-settings.update', input, done: () => t('messaging.consent.saved'), refresh: READS });
   return (
-    <SettingsCard title={t('messaging.consent.defaults')} description={t('messaging.consent.defaultsHint')} data-testid="consent-defaults">
+    <SettingsCard title={t('messaging.consent.defaults')} data-testid="consent-defaults">
       <div className="flex flex-col px-6 py-1">
         {read.error ? <ReadError error={read.error} onRetry={() => void read.refresh()} /> : null}
         {!s && !read.error ? <Skeleton className="my-3 h-24 w-full" /> : null}
         {s ? (
           <>
             {(['sms', 'email', 'whatsapp'] as const).map((channel) => (
-              <Row key={channel} label={t(`messaging.consent.doubleOptIn.${channel}` as MessageKey)} setting={s.doubleOptIn[channel]}>
-                <label className="flex items-center gap-2 text-small text-text-secondary">
-                  <Switch
-                    checked={s.doubleOptIn[channel].value}
-                    disabled={readOnly || s.doubleOptIn[channel].locked}
-                    onCheckedChange={(on) => flip({ doubleOptIn: { [channel]: { value: on } } })}
-                    data-testid={`consent-double-${channel}`}
-                  />
-                  {t('messaging.consent.doubleOptInHint')}
-                </label>
+              <Row key={channel} label={t(`messaging.consent.doubleOptIn.${channel}` as MessageKey)}>
+                <Switch
+                  checked={s.doubleOptIn[channel].value}
+                  disabled={readOnly || s.doubleOptIn[channel].locked}
+                  onCheckedChange={(on) => flip({ doubleOptIn: { [channel]: { value: on } } })}
+                  aria-label={t(`messaging.consent.doubleOptIn.${channel}` as MessageKey)}
+                  data-testid={`consent-double-${channel}`}
+                />
               </Row>
             ))}
-            <Row label={t('messaging.consent.span')} setting={s.informationalOptOutsSpanChannels}>
+            <Row label={t('messaging.consent.span')}>
               <label className="flex items-center gap-2 text-small text-text-secondary">
                 <Switch
                   checked={s.informationalOptOutsSpanChannels.value}
@@ -124,16 +104,16 @@ function Defaults({ readOnly }: { readOnly: boolean }) {
                 {t('messaging.consent.spanHint')}
               </label>
             </Row>
-            <Row label={t('messaging.consent.confirmationRequest')} setting={s.confirmationRequest}>
+            <Row label={t('messaging.consent.confirmationRequest')}>
               <TextSetting field="confirmationRequest" setting={s.confirmationRequest} disabled={readOnly} />
             </Row>
-            <Row label={t('messaging.consent.recordingNotice')} setting={s.recordingNotice}>
+            <Row label={t('messaging.consent.recordingNotice')}>
               <TextSetting field="recordingNotice" setting={s.recordingNotice} disabled={readOnly} hint={t('messaging.consent.recordingNoticeOff')} />
             </Row>
-            <Row label={t('messaging.consent.aiDisclosure')} setting={s.aiDisclosure}>
+            <Row label={t('messaging.consent.aiDisclosure')}>
               <TextSetting field="aiDisclosure" setting={s.aiDisclosure} disabled={readOnly} hint={t('messaging.consent.aiDisclosureOff')} />
             </Row>
-            <Row label={t('messaging.consent.retention')} setting={s.evidenceRetentionYears}>
+            <Row label={t('messaging.consent.retention')}>
               <RetentionSetting setting={s.evidenceRetentionYears} floor={s.floor.evidenceRetentionYears} disabled={readOnly} />
             </Row>
           </>
@@ -218,12 +198,11 @@ function BusinessDialog({ business, open, onClose }: { business: SendingBusiness
   );
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? undefined : onClose())}>
-      <DialogContent title={business ? t('messaging.consent.editBusiness') : t('messaging.consent.addBusiness')} description={t('messaging.consent.businessHint')} closeLabel={t('shell.close')}>
+      <DialogContent title={business ? t('messaging.consent.editBusiness') : t('messaging.consent.addBusiness')} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3">
           {field('sb-name', 'messaging.consent.legalName', name, setName)}
           {field('sb-number', 'messaging.consent.companyNumber', companyNumber, setCompanyNumber)}
           {field('sb-tax', 'messaging.consent.taxId', taxId, setTaxId)}
-          <p className="text-small text-text-muted">{t('messaging.consent.legalIdWhy')}</p>
           <FieldRow label={t('messaging.consent.addressLines')} htmlFor="sb-lines">
             <Textarea id="sb-lines" value={lines} onChange={(e) => setLines(e.target.value)} className="min-h-16" />
           </FieldRow>
@@ -262,7 +241,6 @@ function Businesses({ readOnly }: { readOnly: boolean }) {
   return (
     <SettingsCard
       title={t('messaging.consent.businesses')}
-      description={t('messaging.consent.businessesHint')}
       data-testid="sending-businesses"
       aside={
         <Button size="sm" disabled={readOnly} onClick={() => setEditing('new')} data-testid="business-add">
@@ -328,7 +306,7 @@ export function ConsentSection() {
   const readOnly = refused !== null;
   return (
     <SettingsSection width="form" data-testid="settings-consent">
-      <SectionHeader title={t('settings.section.consent')} description={t('settings.section.consent.description')} />
+      <SectionHeader title={t('settings.section.consent')} />
       <ReadOnlyNotice />
       <Defaults readOnly={readOnly} />
       <Businesses readOnly={readOnly} />

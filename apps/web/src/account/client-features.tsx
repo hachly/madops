@@ -60,7 +60,6 @@ function Limits({ client, seats }: { client: ClientDetails; seats: Seats }) {
   return (
     <SettingsCard
       title={t('agency.client.limits')}
-      description={t('agency.limits.note')}
       aside={<AppLink href={clientTabHref(client.id, 'plan')} className="text-body-medium text-text-accent hover:underline">{t('agency.client.limits.plan')}</AppLink>}
       data-testid="client-limits"
     >
@@ -130,7 +129,7 @@ function Features({ client, features }: { client: ClientDetails; features: Featu
   const { change } = useSettingsChange();
   const [q, setQ] = useState('');
   const [closed, setClosed] = useState<readonly string[]>([]);
-  const nameOf = (module: string) => t(`agency.feature.${module}` as Parameters<typeof t>[0]) || module;
+  const nameOf = (module: string) => (module.startsWith('ai.') ? t(`ai.feature.${module.slice(3)}` as Parameters<typeof t>[0]) : t(`agency.feature.${module}` as Parameters<typeof t>[0])) || module;
   const set = (switches: Record<string, boolean>, done: string) =>
     void change({ tool: 'clients.features.set', input: { target: { subAccountId: client.id }, features: switches }, done: () => done, refresh: ['client-plans.seats.get'], manage: false });
   const locked = client.deletedAt !== null;
@@ -138,7 +137,8 @@ function Features({ client, features }: { client: ClientDetails; features: Featu
   const known = new Set(FEATURE_GROUPS.flatMap((g) => g.modules));
   const groups = [
     ...FEATURE_GROUPS.map((g) => ({ id: g.id, label: t(`nav.group.${g.id}`), features: features.filter((f) => g.modules.includes(f.module)) })),
-    { id: 'other', label: t('agency.client.otherFeatures'), features: features.filter((f) => !known.has(f.module)) },
+    { id: 'ai-features', label: t('ai.settings.features'), features: features.filter((f) => !known.has(f.module) && f.module.startsWith('ai.')) },
+    { id: 'other', label: t('agency.client.otherFeatures'), features: features.filter((f) => !known.has(f.module) && !f.module.startsWith('ai.')) },
   ].filter((g) => g.features.length > 0);
   const match = q.trim().toLowerCase();
   const shownOf = (list: Feature[]) => list.filter((f) => !match || nameOf(f.module).toLowerCase().includes(match) || f.module.includes(match));
@@ -155,15 +155,11 @@ function Features({ client, features }: { client: ClientDetails; features: Featu
         <EmptyState icon={Blocks} title={t('agency.client.noFeatures')} />
       ) : (
         <>
-          <div className="flex items-center gap-2 border-b border-border bg-surface-subtle px-6 py-2 text-small text-text-muted" data-testid="client-features-count">
-            {t('agency.client.featuresOn', { on: String(features.filter((f) => f.on).length), total: String(features.length) })}
-          </div>
           {anyShown ? null : <p className="px-6 py-8 text-center text-body text-text-muted">{t('agency.client.noFeatureMatch', { q: q.trim() })}</p>}
           {groups.map((g) => {
             const shown = shownOf(g.features);
             if (shown.length === 0) return null;
-            const on = g.features.filter((f) => f.on).length;
-            const allOn = on === g.features.length;
+            const allOn = g.features.every((f) => f.on);
             const open = match !== '' || !closed.includes(g.id);
             return (
               <section key={g.id} className="border-b border-border last:border-b-0" data-testid={`features-${g.id}`}>
@@ -178,7 +174,6 @@ function Features({ client, features }: { client: ClientDetails; features: Featu
                     <Icon icon={ChevronDown} size="sm" className={cn('transition-transform', !open && '-rotate-90 rtl:rotate-90')} />
                   </Button>
                   <h4 className="text-body-medium text-text">{g.label}</h4>
-                  <span className="font-mono text-mono-small text-text-muted">{t('agency.client.groupCount', { on: String(on), total: String(g.features.length) })}</span>
                   <label className="ms-auto flex items-center gap-2 text-small text-text-muted">
                     {t('agency.client.allOn')}
                     <Switch
@@ -197,9 +192,6 @@ function Features({ client, features }: { client: ClientDetails; features: Featu
                     {shown.map((f) => (
                       <li key={f.module} className="flex items-center gap-3 py-2.5 ps-16 pe-6" data-feature={f.module}>
                         <span className="min-w-0 flex-1 truncate text-body text-text">{nameOf(f.module)}</span>
-                        <span className="text-small text-text-muted" data-testid="feature-set-by">
-                          {t(`agency.client.setBy.${f.setBy}` as Parameters<typeof t>[0])}
-                        </span>
                         <Switch
                           checked={f.on}
                           disabled={locked}

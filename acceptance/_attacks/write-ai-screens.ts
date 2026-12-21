@@ -639,7 +639,7 @@ const checks: AttackChecks = {
       expect.ok(await visible(reply), `the one-click next reply is still shown: ${JSON.stringify(await part(page, 'panel').innerText().catch(() => ''))}`);
       expect.ok(await until(() => reply.isDisabled(), 10_000), 'and disabled, since there is no reply to write');
       const reason = (await why.getAttribute('title')) ?? '';
-      expect.ok(/nothing has been said/i.test(reason) && /say what to write/i.test(reason), `hovering it says why, and what to do instead: ${JSON.stringify(reason)}`);
+      expect.ok(/nothing to reply to/i.test(reason) && /say what to write/i.test(reason), `hovering it says why, and what to do instead: ${JSON.stringify(reason)}`);
       const placeholder = (await part(page, 'box-input').getAttribute('placeholder')) ?? '';
       expect.ok(!/leave it empty/i.test(placeholder), `the box does not offer an empty description for the next reply: ${JSON.stringify(placeholder)}`);
       const m = mark(h);

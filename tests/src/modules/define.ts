@@ -6,19 +6,23 @@ import { readdirSync } from 'node:fs';
 import type { SendProvider } from '@mados/engine';
 import type { TenantDatabase } from '@mados/db';
 import type { CredentialLookup, GrantLookup, MemberLookup, ProxyTrust, ScopedCredentialLookup } from '@mados/identity';
-import type { RecordsModule, RecordsOptions } from '@mados/records';
+import type { FileLinks } from '@mados/records';
 import type { GrantSource, PrincipalSources } from '@mados/roles';
-import type { AnyTool, PermissionCheck, RecipientLink, Reservations, Runtime } from '@mados/tools';
+import type { AnyTool, PermissionCheck, Runtime } from '@mados/tools';
 import type pg from 'pg';
 import type { BootOptions, Harness, Session } from '../boot.ts';
-import type { DeployCheck } from '../engine.ts';
 import type { FakeProviders } from '../fakes.ts';
 import type { StepContracts } from '../step-contracts.ts';
+import type { BridgeHandler, RustServer } from '../rust-server.ts';
 
-export type UndoTarget = NonNullable<RecordsOptions['undoTargets']>[string];
+export interface RecordsModule {
+  tools: AnyTool[];
+  links: FileLinks;
+  files: { fetch(request: Request): Promise<Response> };
+  bulk: { stop(): void };
+}
+
 export type UndoStateReader = (session: Session) => Promise<unknown>;
-export type FileOwner = NonNullable<RecordsOptions['fileOwners']>[string];
-
 export interface HarnessModuleDeps {
   pools: { app: pg.Pool; migrator: pg.Pool };
   db: TenantDatabase;
@@ -34,8 +38,13 @@ export interface HarnessModuleDeps {
   catalog: () => readonly AnyTool[];
   runtime: () => Runtime;
   harness: () => Harness;
-  recordHooks: { undoTargets: Record<string, UndoTarget>; fileOwners: Record<string, FileOwner>; tools: Record<string, AnyTool> };
   stepContracts: StepContracts;
+  rust: RustSeam;
+}
+
+export interface RustSeam {
+  bridge(route: string, handler: BridgeHandler): void;
+  server(): RustServer;
 }
 
 export const SHARED_PRINCIPALS: readonly string[] = ['scopedCredentials', 'sources.members', 'sources.apps'];
@@ -71,16 +80,8 @@ export type ExampleFill = (context: Omit<ObjectMakerContext, 'field' | 'made'> &
 
 export interface HarnessModuleParts {
   tools: AnyTool[];
-  undoTargets?: Readonly<Record<string, UndoTarget>>;
   undoStateReaders?: Readonly<Record<string, UndoStateReader>>;
-  fileOwners?: Readonly<Record<string, FileOwner>>;
   close?: () => void | Promise<void>;
-  restart?: () => Promise<void>;
-  settle?: () => Promise<void>;
-  drain?: () => Promise<void>;
-  advance?: (ms: number) => Promise<void>;
-  routes?: readonly HarnessRoute[];
-  recipientLinks?: (api: (request: Request) => Promise<Response>) => readonly RecipientLink[];
   records?: RecordsModule;
   recordProducer?: string;
   makers?: Readonly<Record<string, ObjectMaker>>;
@@ -90,9 +91,7 @@ export interface HarnessModuleParts {
   webhooks?: Readonly<Record<string, string>>;
   sendProviders?: Readonly<Record<string, SendProvider>>;
   relayReceivers?: Readonly<Record<string, (body: string) => Promise<Response>>>;
-  reservations?: Reservations;
   principals?: HarnessPrincipals;
-  deployCheck?: DeployCheck;
 }
 
 export interface HarnessModule {

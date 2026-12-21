@@ -26,10 +26,11 @@ interface FieldProps {
 function Field({ id, label, value, onChange, error, type = 'text', autoComplete, autoFocus = false, hint }: FieldProps) {
   const described = error ? `${id}-error` : hint ? `${id}-hint` : undefined;
   return (
-    <div className="flex flex-col gap-1">
+    <div className="flex flex-col gap-1.5">
       <Label htmlFor={id}>{label}</Label>
       <Input
         id={id}
+        className="h-control-lg rounded-md text-message"
         name={id}
         type={type}
         autoComplete={autoComplete}
@@ -102,8 +103,8 @@ export function FirstRunPage() {
   if (next !== null) {
     return (
       <SignInFrame title={t('firstRun.title')} testId="first-run">
-        <Notice tone="success" title={t('signUp.ready')} description={t('signUp.readyDescription')} data-testid="first-run-ready" />
-        <Button asChild variant="primary" className="self-start">
+        <Notice tone="success" title={t('signUp.ready')} data-testid="first-run-ready" />
+        <Button asChild variant="primary" size="lg" className="w-full text-heading">
           <a href={next}>{t('signUp.open')}</a>
         </Button>
       </SignInFrame>
@@ -111,17 +112,16 @@ export function FirstRunPage() {
   }
   return (
     <SignInFrame title={t('firstRun.title')} testId="first-run">
-      <p className="text-body text-text-secondary">{t('firstRun.help')}</p>
       <form className="flex flex-col gap-3" onSubmit={(e) => void submit(e)} noValidate>
         <Field id="first-run-setup-token" label={t('firstRun.setupToken')} value={setupToken} onChange={setSetupToken} error={field('setupToken')} type="password" autoComplete="off" autoFocus hint={t('firstRun.setupTokenHint')} />
         <Field id="first-run-name" label={t('signUp.business')} value={name} onChange={setName} error={field('name')} autoComplete="organization" />
         <Field id="first-run-email" label={t('signUp.email')} value={email} onChange={setEmail} error={field('ownerEmail')} type="email" autoComplete="email" />
-        <Field id="first-run-password" label={t('signIn.password')} value={password} onChange={setPassword} error={field('password')} type="password" autoComplete="new-password" hint={t('signUp.passwordHint')} />
-        <fieldset className="flex flex-col gap-2" data-testid="first-run-providers">
+        <Field id="first-run-password" label={t('signIn.password')} value={password} onChange={setPassword} error={field('password')} type="password" autoComplete="new-password" />
+        <fieldset className="flex flex-col gap-2.5" data-testid="first-run-providers">
           <legend className="pb-1 text-small-medium text-text-secondary">{t('firstRun.providers')}</legend>
           {(['relay', 'own'] as const).map((choice) => (
-            <label key={choice} className="flex items-start gap-3 text-body text-text">
-              <input type="radio" name="first-run-providers" className="mt-1" checked={providers === choice} onChange={() => setProviders(choice)} data-testid={`first-run-providers-${choice}`} />
+            <label key={choice} className="flex cursor-pointer items-start gap-3 rounded-xl border border-border-strong bg-surface p-4 text-body text-text transition-colors hover:bg-hover has-checked:border-accent has-checked:bg-accent-soft has-checked:ring-1 has-checked:ring-accent">
+              <input type="radio" name="first-run-providers" className="mt-1 accent-accent" checked={providers === choice} onChange={() => setProviders(choice)} data-testid={`first-run-providers-${choice}`} />
               <span className="flex flex-col gap-0.5">
                 <span className="text-body-medium">{t(`firstRun.providers.${choice}`)}</span>
                 <span className="text-small text-text-muted">{t(`firstRun.providers.${choice}Hint`)}</span>
@@ -129,8 +129,8 @@ export function FirstRunPage() {
             </label>
           ))}
         </fieldset>
-        <ProblemNotice problem={general} seconds={seconds} title={t('firstRun.failed')} />
-        <Button type="submit" variant="primary" disabled={busy || !setupToken.trim() || !name.trim() || !email.trim() || password === ''} data-testid="first-run-submit">
+        <ProblemNotice problem={general} seconds={seconds} />
+        <Button size="lg" className="w-full text-heading" type="submit" variant="primary" disabled={busy || !setupToken.trim() || !name.trim() || !email.trim() || password === ''} data-testid="first-run-submit">
           {busy ? t('signUp.making') : t('firstRun.submit')}
         </Button>
       </form>

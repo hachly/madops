@@ -15,9 +15,16 @@ export function useContactPage(ids: readonly string[]) {
     const batch = 100;
     if (input.ids.length <= batch) return call('contacts.list', input);
     const contacts: ListedContact[] = [];
-    for (let start = 0; start < input.ids.length; start += batch) {
-      const page = await call('contacts.list', { ids: input.ids.slice(start, start + batch), count: false });
-      for (const contact of page.contacts) contacts.push(contact);
+    const parallel = 4;
+    for (let start = 0; start < input.ids.length; start += batch * parallel) {
+      const reads = [];
+      for (let i = start; i < Math.min(start + batch * parallel, input.ids.length); i += batch) {
+        reads.push(call('contacts.list', { ids: input.ids.slice(i, i + batch), count: false }));
+      }
+      for (const page of await Promise.allSettled(reads)) {
+        if (page.status === 'rejected') throw page.reason;
+        for (const contact of page.value.contacts) contacts.push(contact);
+      }
     }
     return { contacts, count: contacts.length, cursor: null, broken: [] };
   }, [call]);

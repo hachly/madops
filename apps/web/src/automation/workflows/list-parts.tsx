@@ -128,7 +128,7 @@ export function StatsStrip({ workflow, kinds }: { workflow: WorkflowRow; kinds: 
 
 export function ReviewTable({ subAccountId, problems, loading, nameOf }: { subAccountId: string; problems: readonly Problem[]; loading: boolean; nameOf: (id: string) => string | null }) {
   const { t, format } = useApp();
-  if (!loading && problems.length === 0) return <EmptyState icon={CircleCheck} title={t('automation.list.review.empty')} description={t('automation.list.review.emptyDescription')} />;
+  if (!loading && problems.length === 0) return <EmptyState icon={CircleCheck} title={t('automation.list.review.empty')} />;
   return (
     <div className="overflow-x-auto">
       <Table aria-label={t('automation.list.review.title')} aria-busy={loading}>

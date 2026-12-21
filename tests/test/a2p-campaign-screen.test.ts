@@ -88,12 +88,12 @@ describe("Texting registration's campaigns", () => {
       await page.locator('#campaign-use').click();
       await page.getByRole('option', { name: /Emergency services/ }).click();
       await dialog.getByText('review this use case again after vetting', { exact: false }).waitFor({ timeout: WAIT });
-      expect(await dialog.getByTestId('campaign-use-case').textContent()).toMatch(/about \$15\.00, their current fee.*about \$5\.00 a month, their current fee/);
+      expect(await dialog.getByTestId('campaign-use-case').textContent()).toMatch(/About \$15\.00 for the carriers' check, then about \$5\.00 a month once approved/);
       await dialog.getByTestId('campaign-not-offered').locator('summary').click();
       expect(await dialog.getByTestId('campaign-not-offered').textContent()).toContain('Low-volume mixed: The carriers do not let this brand register it.');
       await page.locator('#campaign-use').click();
       await page.getByRole('option', { name: 'Appointment reminders' }).click();
-      expect(await dialog.getByTestId('campaign-use-case').textContent()).toMatch(/about \$15\.00.*about \$10\.00 a month/);
+      expect(await dialog.getByTestId('campaign-use-case').textContent()).toMatch(/About \$15\.00.*about \$10\.00 a month/);
       expect(await page.getByTestId('campaign-save').isDisabled(), 'nothing is filed without the policy links').toBe(true);
       await page.locator('#campaign-privacy').fill('https://baysidedental.example/privacy');
       await page.locator('#campaign-terms').fill('https://baysidedental.example/terms');
@@ -103,7 +103,7 @@ describe("Texting registration's campaigns", () => {
       await box.getByTestId('a2p-campaign').first().waitFor({ timeout: WAIT });
       expect(filed().length).toBe(before + 1);
       expect(filed().at(-1)?.details).toMatchObject({ useCase: 'appointment-reminders', privacyPolicyUrl: 'https://baysidedental.example/privacy', termsUrl: 'https://baysidedental.example/terms' });
-      expect(await box.getByTestId('campaign-fees').textContent()).toContain("about $10.00 a month once approved (the carriers' current fees)");
+      expect(await box.getByTestId('campaign-fees').textContent()).toContain('about $10.00 a month once approved');
 
       await h.fakes.carrier.decide('a2p-campaign', 'rejected', {
         subject: brand.id,
@@ -160,8 +160,8 @@ describe("Texting registration's campaigns", () => {
       const confirm = page.getByTestId('campaign-delete-dialog');
       await confirm.waitFor({ state: 'visible', timeout: WAIT });
       const said = await confirm.textContent();
-      expect(said).toContain("its monthly fee (about $10.00, the carriers' current fee) stops");
-      expect(said).toContain('its number leaves it');
+      expect(said).toContain('Its monthly fee of about $10.00 stops');
+      expect(said).toContain('its number stops texting US numbers');
       expect(said).toContain("can't be undone");
       await shot(page, 'delete-desktop-light');
       expect(h.fakes.carrier.withdrawn, 'nothing withdrawn before it is confirmed').not.toContain(ref);

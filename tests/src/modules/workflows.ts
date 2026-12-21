@@ -2,11 +2,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createCodeRuntime } from '@mados/code-runtime';
 import { walletRefused } from '@mados/shared';
-import { createWorkflows } from '@mados/workflows';
 import type { Harness } from '../boot.ts';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 let made = 0;
 
@@ -62,29 +61,9 @@ async function runStep(h: Harness, place: { accountId: string; subAccountId: str
 export default defineHarnessModule({
   name: 'workflows',
   after: ['records', 'contacts'],
-  compose({ db, catalog, fakes, pools, stepContracts, now, harness }) {
-    const guidePrice = (item: string, units: number): number => {
-      const guide = harness().workerParts.reservations?.guidePrice;
-      if (!guide) throw new Error('no Wallet price book');
-      return guide(item, units);
-    };
-    const codeRuntime = createCodeRuntime({ network: fakes.http });
-    const workflows = createWorkflows({
-      guidePrice,
-      db,
-      catalogue: catalog,
-      hookBase: 'http://hooks.localhost',
-      codeRuntime,
-      stepContracts,
-      migrator: pools.migrator,
-      network: fakes.http,
-      now,
-    });
+  compose({ pools, now, harness }) {
     return {
-      tools: workflows.tools,
-      undoTargets: workflows.undoTargets,
-      deployCheck: (shipped) => workflows.deployCheck(shipped),
-      close: () => codeRuntime.close(),
+      tools: moduleTools('workflows'),
       stableMissingSteps: ['workflows.restore'],
       makers: {
         'workflows:workflow': workflow,

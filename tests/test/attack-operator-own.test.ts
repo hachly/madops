@@ -5,7 +5,7 @@
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { newId, type TenantContext } from '@mados/shared';
-import { createRegistry, type AnyTool, type Registry, type Surface } from '@mados/tools';
+import { indexTools, type AnyTool, type Registry, type Surface } from '@mados/tools';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { restDriver } from '../src/drivers.ts';
 import { boot, type Driver, type Harness, type Outcome } from '../src/index.ts';
@@ -16,7 +16,7 @@ const OWNER = 'Owner of Harbor';
 const HARBOR_ADMIN = 'Admin of Harbor';
 const JUNIPER_OWNER = 'Owner of Juniper';
 const RETURN = 'https://app.harbor-digital.example/agency/settings/relay';
-const INSTALL_RETURN = 'https://app.mados.example/agency/settings/relay';
+const INSTALL_RETURN = 'https://app.madops.example/agency/settings/relay';
 
 const EIGHT = [
   'relay-connection.start',
@@ -48,7 +48,7 @@ function callers(registry: Registry): Registry {
   if (!byName) throw new Error('tools.call is not registered');
   const ownWork: AnyTool = { ...byName, name: OWN_WORK_CALL, permission: { module: 'operations', action: 'view' } };
   const flagged: AnyTool = { ...byName, name: FLAGGED_CALL, permission: { module: 'settings', action: 'manage-settings' }, principals: ['operator', 'user'], operatorOwn: true };
-  return createRegistry([...registry.tools, ownWork, flagged]);
+  return indexTools([...registry.tools, ownWork, flagged]);
 }
 
 const code = (o: Outcome): string => (o.ok ? 'ok' : o.error.code);
@@ -633,36 +633,81 @@ describe("an install whose first-run Account is Harbor, with Juniper a customer'
     }, 5 * MINUTE);
   });
 
+  describe('Cloud overview', () => {
+    const inputs = (): Record<string, object> => ({
+      'cloud.accounts.list': {},
+      'cloud.accounts.get': { accountId: h.world.account('Harbor').id },
+      'cloud.stuck.list': {},
+      'cloud.partners.list': { from: '2026-01-01T00:00:00Z', to: '2027-01-01T00:00:00Z' },
+    });
+
+    it('denies Users, assistants, Operators in customer Accounts and Sub-account sessions', async () => {
+      const outside = await approved('Harbor', ['Acme'], 'read');
+      for (const [name, input] of Object.entries(inputs())) {
+        expect(code(await owner().call(name, input)), name).toBe('unknown_tool');
+        expect(code(await h.assistant(OWNER).driver('mcp').call(name, input)), name).toBe('unknown_tool');
+        expect(said(await operatorIn(outside, 'Harbor', null)(name, input)), name).toBe(ELSEWHERE);
+        const scoped = as({ accountId: install().accountId, subAccountId: h.world.subAccount('Acme').id, principal: { kind: 'operator', id: outside }, permissionVersion: 1 });
+        expect(said(await scoped(name, input)), name).toBe(accountLevel(name));
+        expect(said(await operatorIn(outside, 'Harbor', 'Acme')(name, input)), name).toBe(accountLevel(name));
+        expect(code(await staff()(name, { ...input, limit: 101 }))).toBe('invalid_input');
+      }
+      expect(code(await staff()('cloud.contacts.read', { ids: [h.world.subAccount('Acme').id] }))).toBe('not_found');
+    });
+
+    it('keeps Sub-accounts separate and logs just the staff reads without any customer content', async () => {
+      const operator = newId();
+      const read = staff(operator);
+      const marker = `private-${tag()}`;
+      const harbor = h.world.account('Harbor').id;
+      const acme = h.world.subAccount('Acme').id;
+      ok(await h.as(OWNER, { subAccount: 'Acme' }).driver('rest').call('contacts.create', { firstName: marker, email: `${marker}@example.org` }), 'adding private content');
+      const answers: Record<string, unknown> = {};
+      for (const [name, input] of Object.entries(inputs())) answers[name] = ok(await read(name, input), name);
+      expect(JSON.stringify(answers)).not.toContain(marker);
+      const detail = answers['cloud.accounts.get'] as { account: { id: string }; subAccounts: { id: string; activityCounts: { userActions: number } }[] };
+      expect(detail.account.id).toBe(harbor);
+      expect(detail.subAccounts.map((s) => s.id)).toEqual(ALL_OF_HARBOR.map((s) => h.world.subAccount(s).id).sort());
+      expect(detail.subAccounts.find((s) => s.id === acme)?.activityCounts.userActions).toBeGreaterThan(0);
+      const logged = await h.pools.admin.query<{ account_id: string; action: string }>(
+        `SELECT e.*, (SELECT json_agg(l) FROM activity_log_lines l WHERE l.account_id=e.account_id AND l.entry_id=e.id) AS lines
+           FROM activity_log e WHERE e.principal_id=$1 ORDER BY e.action`, [operator]);
+      expect(logged.rows.map((r) => r.action)).toEqual(Object.keys(inputs()).sort());
+      expect(logged.rows.every((r) => r.account_id === install().accountId)).toBe(true);
+      expect(JSON.stringify(logged.rows)).not.toContain(marker);
+    });
+  });
+
   describe('the tools that carry the flag', () => {
+    const CLOUD = ['cloud.accounts.list', 'cloud.accounts.get', 'cloud.stuck.list', 'cloud.partners.list',
+      ...['billing', 'wallet', 'calendars', 'contacts', 'conversations', 'email', 'marketing', 'phone', 'workflows'].map((m) => `cloud.${m}.read`)];
     const OPERATOR_PAGE = ['accounts.list', 'wallet.promotional.grant'];
     const HOLDS = ['operations.holds.clear', 'operations.holds.list', 'operations.holds.put', 'email.platform-mail.remove'];
-    const RIGHT: Record<string, string> = { 'operations.holds.list': 'operations: view', 'operations.holds.put': 'operations: edit', 'operations.holds.clear': 'operations: edit', 'email.platform-mail.remove': 'operations: edit', 'accounts.workspace-address.check': 'users: create', 'accounts.list': 'operations: view', 'wallet.promotional.grant': 'operations: edit' };
-    const REVIEWED = [...EIGHT, 'relay-payments.open', ...HOLDS, 'accounts.workspace-address.check', ...OPERATOR_PAGE];
-    it('are exactly the eight, relay-payments.open, the kill switches, email.platform-mail.remove, accounts.workspace-address.check (attack-workspace-address), accounts.list and wallet.promotional.grant (attack-promotional-credit); each lists the Operator, is never sensitive, acts at the scope and declares the right reviewed for it', () => {
+    const PREFERENCES = ['notifications.preferences.get', 'notifications.preferences.set'];
+    const MODERATION = ['sites.projects.review', 'sites.projects.suspend'];
+    const RIGHT: Record<string, string> = {
+      'notifications.preferences.get': 'contacts: view',
+      'notifications.preferences.set': 'contacts: view',
+      'sites.projects.review': 'operations: view',
+      'sites.projects.suspend': 'operations: edit',
+      'operations.holds.list': 'operations: view',
+      'operations.holds.put': 'operations: edit',
+      'operations.holds.clear': 'operations: edit',
+      'email.platform-mail.remove': 'operations: edit',
+      'accounts.workspace-address.check': 'users: create',
+      ...Object.fromEntries(CLOUD.map((tool) => [tool, 'cloud: view'])),
+      'accounts.list': 'operations: view',
+      'wallet.promotional.grant': 'operations: edit',
+    };
+    const REVIEWED = [...EIGHT, 'relay-payments.open', ...HOLDS, 'accounts.workspace-address.check', ...OPERATOR_PAGE, ...CLOUD, ...PREFERENCES, ...MODERATION];
+    it('are exactly the reviewed tools, each listing the Operator, never sensitive, at its reviewed scope and with its reviewed right', () => {
       const flagged = h.registry.tools.filter((t) => t.operatorOwn === true);
       expect(flagged.map((t) => t.name).sort(), 'the tools that declare operatorOwn').toEqual([...REVIEWED].sort());
       expect(flagged.map((t) => ({ tool: t.name, operator: t.principals.includes('operator'), sensitive: t.sensitive, scope: t.scope, right: `${t.permission.module}: ${t.permission.action}` })).sort((a, b) => a.tool.localeCompare(b.tool))).toEqual(
-        [...REVIEWED].sort().map((tool) => ({ tool, operator: true, sensitive: false, scope: HOLDS.includes(tool) ? 'either' : 'account', right: RIGHT[tool] ?? 'settings: manage-settings' })),
+        [...REVIEWED].sort().map((tool) => ({ tool, operator: true, sensitive: false, scope: HOLDS.includes(tool) || PREFERENCES.includes(tool) ? 'either' : 'account', right: RIGHT[tool] ?? 'settings: manage-settings' })),
       );
     });
 
-    it('the registry refuses the flag on a tool that does not list the Operator, and on a sensitive tool', () => {
-      const tools = h.registry.tools;
-      expect(() => createRegistry(tools), 'guard: the tools as they are registered are taken').not.toThrow();
-      const refusal = (tool: string) => new RegExp(`${tool.replace(/\./g, '\\.')}: a tool that is an Operator's own work too \\(operatorOwn\\) lists the principal 'operator' and is never sensitive`);
-      expect(tools.find((t) => t.name === 'tools.call')?.principals.includes('operator'), 'guard: tools.call lists no Operator').toBe(false);
-      expect(() => createRegistry(tools.map((t): AnyTool => (t.name === 'tools.call' ? { ...t, operatorOwn: true } : t))), 'tools.call given the flag').toThrow(refusal('tools.call'));
-      expect(() => createRegistry(tools.map((t): AnyTool => (t.name === 'relay-connection.switch' ? { ...t, principals: t.principals.filter((kind) => kind !== 'operator') } : t))), 'relay-connection.switch listing no Operator').toThrow(
-        refusal('relay-connection.switch'),
-      );
-      expect(() => createRegistry(tools.map((t): AnyTool => (t.name === 'relay-connection.disconnect' ? { ...t, sensitive: { kind: 'keys-permissions-payments' } } : t))), 'relay-connection.disconnect made sensitive').toThrow(
-        refusal('relay-connection.disconnect'),
-      );
-      expect(tools.find((t) => t.name === 'own-providers.connect')?.sensitive, 'guard: own-providers.connect is sensitive').not.toBe(false);
-      expect(() => createRegistry(tools.map((t): AnyTool => (t.name === 'own-providers.connect' ? { ...t, operatorOwn: true, principals: [...t.principals, 'operator'] } : t))), 'own-providers.connect given the flag').toThrow(
-        refusal('own-providers.connect'),
-      );
-    });
   });
 });
 

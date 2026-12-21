@@ -388,7 +388,6 @@ export function MediaBrowser({ onPick, accept, multiple = false }: MediaBrowserP
             )}
           </span>
         ))}
-        {trash ? <span className="ms-2 text-small text-text-muted">{t('money.media.trashEmptyDescription')}</span> : null}
       </nav>
     ) : null;
 
@@ -398,17 +397,17 @@ export function MediaBrowser({ onPick, accept, multiple = false }: MediaBrowserP
   const showEmpty = source.data !== undefined && files.length === 0 && (folders.length === 0 || kind !== 'all');
 
   const emptyState = (() => {
-    if (trash) return { icon: Trash2, title: t('money.media.trashEmpty'), description: t('money.media.trashEmptyDescription') };
-    if (searching) return { icon: SearchX, title: t('money.media.noMatch'), description: t('money.media.noMatchDescription') };
-    if (kind !== 'all' && (loaded?.length ?? 0) > 0) return { icon: KIND_ICONS[kind], title: t('money.media.noKind'), description: t('money.media.noKindDescription') };
-    if (folder) return { icon: Folder, title: t('money.media.folderEmpty'), description: t('money.media.folderEmptyDescription') };
-    return { icon: Images, title: t('money.media.empty'), description: t('money.media.emptyDescription') };
+    if (trash) return { icon: Trash2, title: t('money.media.trashEmpty') };
+    if (searching) return { icon: SearchX, title: t('money.media.noMatch') };
+    if (kind !== 'all' && (loaded?.length ?? 0) > 0) return { icon: KIND_ICONS[kind], title: t('money.media.noKind') };
+    if (folder) return { icon: Folder, title: t('money.media.folderEmpty') };
+    return { icon: Images, title: t('money.media.empty') };
   })();
 
   return (
     <TooltipProvider delayDuration={400}>
       {probe}
-      {picking ? null : <PageHeader title={t('money.media.title')} description={t('money.media.description')} actions={pageActions} />}
+      {picking ? null : <PageHeader title={t('money.media.title')} actions={pageActions} />}
       <div
         className={cn('relative flex flex-col gap-4 @container', picking ? '' : 'mx-4 mb-6 md:mx-6')}
         data-testid="media-browser"
@@ -491,7 +490,7 @@ export function MediaBrowser({ onPick, accept, multiple = false }: MediaBrowserP
         {trash ? null : crumbs}
         {searching ? (
           <div className="flex items-center gap-2 text-body" data-testid="media-results">
-            <span className="text-text-secondary">{t('money.media.results', { query })}</span>
+            <span className="text-text-secondary">{t('money.media.results')}</span>
             <Button size="sm" variant="ghost" onClick={() => go(() => setTyped(''))}>
               {t('money.media.clearSearch')}
             </Button>
@@ -510,7 +509,11 @@ export function MediaBrowser({ onPick, accept, multiple = false }: MediaBrowserP
           <Notice
             tone="danger"
             title={t('money.media.uploadProblem')}
-            description={problems.join(' ')}
+            description={problems.map((p) => (
+              <span key={p} className="block">
+                {p}
+              </span>
+            ))}
             action={
               <Button size="sm" onClick={clearProblems}>
                 {t('money.media.dismiss')}
@@ -603,7 +606,6 @@ export function MediaBrowser({ onPick, accept, multiple = false }: MediaBrowserP
             <EmptyState
               icon={emptyState.icon}
               title={emptyState.title}
-              description={emptyState.description}
               size={picking ? 'card' : 'page'}
               action={
                 kind !== 'all' ? (

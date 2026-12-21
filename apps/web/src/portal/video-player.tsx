@@ -3,9 +3,10 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Notice } from '@mados/ui';
-import Hls from 'hls.js';
-import { useEffect, useRef } from 'react';
+import type Hls from 'hls.js';
+import { useEffect, useRef, useState } from 'react';
 import { useToolQuery } from '../api/api-context.tsx';
+import { recoverImport } from '../shell/stale-build.tsx';
 
 export interface Stream {
   videoId: string;
@@ -17,20 +18,80 @@ export interface Stream {
 
 export type WatchKind = 'play' | 'progress' | 'seek' | 'ended';
 
-export function VideoPlayer({ stream, onWatch, testId }: { stream: Stream | undefined; onWatch?: (kind: WatchKind, positionSeconds: number) => void; testId: string }) {
+type Playable = Pick<Stream, 'url' | 'query' | 'captions'>;
+
+const isManifest = (url: string) => new URL(url, window.location.href).pathname.endsWith('.m3u8');
+
+type Caption = Playable['captions'][number];
+
+function useLocalCaptions(captions: Caption[] | undefined): Caption[] {
+  const [local, setLocal] = useState<Caption[]>([]);
+  useEffect(() => {
+    if (!captions?.length) {
+      setLocal([]);
+      return undefined;
+    }
+    let active = true;
+    const made: string[] = [];
+    void Promise.all(
+      captions.map(async (c) => {
+        try {
+          const response = await fetch(c.url, { credentials: 'omit' });
+          if (!response.ok) return null;
+          const url = URL.createObjectURL(new Blob([await response.text()], { type: 'text/vtt' }));
+          made.push(url);
+          return { ...c, url };
+        } catch {
+          return null;
+        }
+      }),
+    ).then((loaded) => {
+      if (active) setLocal(loaded.filter((c): c is Caption => c !== null));
+    });
+    return () => {
+      active = false;
+      for (const url of made) URL.revokeObjectURL(url);
+    };
+  }, [captions]);
+  return local;
+}
+
+export function VideoPlayer({ stream, onWatch, testId, poster, rate }: { stream: Playable | undefined; onWatch?: (kind: WatchKind, positionSeconds: number) => void; testId: string; poster?: string; rate?: number }) {
   const video = useRef<HTMLVideoElement>(null);
+  const captions = useLocalCaptions(stream?.captions);
   const watch = useRef(onWatch);
   watch.current = onWatch;
   useEffect(() => {
     const element = video.current;
+    if (!element || rate === undefined) return;
+    element.defaultPlaybackRate = rate;
+    element.playbackRate = rate;
+  }, [rate, stream]);
+  useEffect(() => {
+    const element = video.current;
     if (!stream || !element) return;
-    const signed = (address: string) => (stream.query ? `${address}${address.includes('?') ? '&' : '?'}${stream.query.replace(/^\?/, '')}` : address);
+    const query = stream.query.replace(/^\?/, '');
+    const signed = (address: string) => {
+      const start = address.indexOf('?');
+      if (!query || (start >= 0 && `&${address.slice(start + 1)}&`.includes(`&${query}&`))) return address;
+      return `${address}${start < 0 ? '?' : '&'}${query}`;
+    };
     let hls: Hls | null = null;
-    if (Hls.isSupported()) {
-      hls = new Hls({ xhrSetup: (xhr, address) => xhr.open('GET', signed(address), true) });
-      hls.loadSource(signed(stream.url));
+    let active = true;
+    const native = () => {
+      if (active) element.src = signed(stream.url);
+    };
+    if (!isManifest(stream.url)) native();
+    else void import('hls.js').then(({ default: Player }) => {
+      if (!active) return;
+      if (!Player.isSupported()) return native();
+      hls = new Player({ xhrSetup: (xhr, address) => xhr.open('GET', signed(address), true) });
+      hls.loadSource(stream.url);
       hls.attachMedia(element);
-    } else element.src = signed(stream.url);
+    }, (error: unknown) => {
+      if (active && !element.canPlayType('application/vnd.apple.mpegurl')) recoverImport(error);
+      native();
+    });
     const send = (kind: WatchKind) => watch.current?.(kind, element.currentTime);
     let last = 0;
     const onPlay = () => send('play');
@@ -47,16 +108,29 @@ export function VideoPlayer({ stream, onWatch, testId }: { stream: Stream | unde
     element.addEventListener('ended', onEnd);
     element.addEventListener('timeupdate', onTime);
     return () => {
+      active = false;
       element.removeEventListener('play', onPlay);
       element.removeEventListener('seeked', onSeek);
       element.removeEventListener('ended', onEnd);
       element.removeEventListener('timeupdate', onTime);
-      hls?.destroy();
+      if (hls) hls.destroy();
+      else if (element.hasAttribute('src')) {
+        element.removeAttribute('src');
+        element.load();
+      }
     };
   }, [stream]);
   return (
-    <video ref={video} controls playsInline className="aspect-video w-full rounded-md bg-surface-subtle" data-testid={testId}>
-      {(stream?.captions ?? []).map((c) => (
+    <video
+      ref={video}
+      controls
+      playsInline
+      poster={poster}
+      controlsList={rate === undefined ? undefined : 'noplaybackrate'}
+      className="aspect-video w-full rounded-md bg-surface-subtle"
+      data-testid={testId}
+    >
+      {captions.map((c) => (
         <track key={c.language} kind="captions" srcLang={c.language} label={c.label} src={c.url} />
       ))}
     </video>

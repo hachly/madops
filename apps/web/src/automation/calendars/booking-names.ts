@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { useCallback } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolOutput } from '../../api/tools.generated.ts';
 import { useApp } from '../../app-context.tsx';
@@ -36,8 +37,12 @@ export function useBookingNames(bookings: readonly ListedBooking[]) {
   return (booking: ListedBooking) => booking.title?.trim() ? booking.title : contact(booking.contactId).name;
 }
 
-export function useStaffLine(userIds: readonly string[]): string {
+export function useStaffLines(enabled: boolean) {
   const { format } = useApp();
-  const { byId } = usePeople(userIds.length > 0 ? 'all' : 'none');
-  return format.list(userIds.map((id) => byId(id)?.name).filter((n): n is string => Boolean(n)));
+  const { byId } = usePeople(enabled ? 'all' : 'none');
+  return useCallback((userIds: readonly string[]) => format.list(userIds.map((id) => byId(id)?.name).filter((n): n is string => Boolean(n))), [byId, format]);
+}
+
+export function useStaffLine(userIds: readonly string[]): string {
+  return useStaffLines(userIds.length > 0)(userIds);
 }

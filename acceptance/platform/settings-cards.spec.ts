@@ -52,35 +52,12 @@ async function openedAt(h: Harness, who: string, place: string | null, path: str
   return { page, sent, may, api };
 }
 
-const BY_ACCOUNT = 'Set by your agency';
-const SET_HERE = 'Set here';
+const SOURCE_WORDS = ['Set for the whole Account', 'Set here', "The platform's default", 'Your choice'];
 
-interface SourceLine {
-  field: string | null;
-  source: string | null;
-  text: string;
+async function sourceSaid(scope: ReturnType<BrowserPage['getByTestId']>): Promise<string | null> {
+  const text = await scope.innerText({ timeout: WAIT }).catch(() => '');
+  return SOURCE_WORDS.find((w) => text.includes(w)) ?? null;
 }
-
-async function sourceLines(scope: ReturnType<BrowserPage['getByTestId']>): Promise<SourceLine[]> {
-  return scope.getByTestId('setting-source').evaluateAll((els) =>
-    els.map((el) => {
-      const e = el as unknown as { getAttribute(name: string): string | null; innerText: string };
-      return { field: e.getAttribute('data-field'), source: e.getAttribute('data-source'), text: e.innerText.trim() };
-    }),
-  );
-}
-
-async function linesWhen(scope: ReturnType<BrowserPage['getByTestId']>, ok: (lines: SourceLine[]) => boolean): Promise<SourceLine[]> {
-  const until = Date.now() + WAIT;
-  for (;;) {
-    const lines = await sourceLines(scope).catch(() => []);
-    if (ok(lines) || Date.now() > until) return lines;
-    await new Promise((resolve) => setTimeout(resolve, 200));
-  }
-}
-
-const lineOf = (lines: readonly SourceLine[], field: string) => lines.find((l) => l.field === field);
-const says = (line: SourceLine | undefined) => (line ? `${line.source}: '${line.text}'` : 'no line');
 
 const changes = (sent: readonly Sent[]) => sent.filter((s) => s.method !== 'GET');
 const listed = (sent: readonly Sent[]) => JSON.stringify(changes(sent).map((s) => `${s.method} ${s.tool} ${s.body}`));
@@ -170,6 +147,7 @@ const SECTIONS = [
 const MOVED: Partial<Record<(typeof SECTIONS)[number], { home: string; name: string; body: string; show?: string }>> = {
   calendars: { home: 'calendars/settings', name: 'Calendar settings', body: 'calendars-settings' },
   'calendar-sync': { home: 'calendars/settings', show: 'connections', name: 'Calendar settings', body: 'calendars-settings' },
+  'live-chat': { home: 'sites/chat-widgets', name: 'Chat widgets', body: 'chat-widgets' },
   snippets: { home: 'conversations/snippets', name: 'Snippets', body: 'settings-snippets' },
   'help-centre': { home: 'conversations/settings/help-centre', name: 'Help centre', body: 'settings-help-centre' },
   'payment-accounts': { home: 'payments/settings/payment-accounts', name: 'Payments', body: 'payment-accounts' },
@@ -270,9 +248,7 @@ export default {
       const o = await opened(h, ADMIN, 'email');
       try {
         await shows(o.page, expect, 'tracking-clicks', "the 'Open and click tracking' card's switches");
-        const lines = await linesWhen(o.page.getByTestId('email-tracking'), (l) => lineOf(l, 'clicks') !== undefined);
-        const clicks = lineOf(lines, 'clicks');
-        expect.ok(clicks?.source === 'account' && clicks.text === BY_ACCOUNT, `click tracking's switch says the Account set it ('${BY_ACCOUNT}'), got ${says(clicks)} of ${JSON.stringify(lines)}`);
+        expect.equal(await sourceSaid(o.page.getByTestId('email-tracking')), null, 'the card says nothing of who set click tracking');
         expect.equal(await isOn(o.page, 'tracking-clicks'), false, 'the card shows click tracking off, as the Account set it');
         await settled(o.sent);
         expect.equal(changes(o.sent).length, 0, `opening Email sends nothing, got ${listed(o.sent)}`);
@@ -359,7 +335,7 @@ export default {
           ? o.page.waitForURL((url) => url.pathname === `/s/${sub(h, 'Acme')}/${moved.home}` && url.searchParams.get('show') === (moved.show ?? null), { timeout: WAIT }).then(
               () => o.page.getByTestId(moved.body).getByRole('heading', { name: moved.name, exact: true }).first().waitFor({ state: 'attached', timeout: WAIT }),
             )
-          : o.page.locator(`[data-testid="settings-section-${section}"] h2:not(.sr-only)`).first().waitFor({ state: 'visible', timeout: WAIT });
+          : o.page.locator(`[data-testid="settings-section-${section}"] h2:not(.sr-only), [data-testid="settings-tab-${section}"][aria-current="page"]`).first().waitFor({ state: 'visible', timeout: WAIT });
         if (await title.then(() => true, () => false)) titled.push(section);
         await settled(o.sent);
         const made = changes(o.sent.slice(from));
@@ -383,24 +359,15 @@ export default {
       try {
         await shows(o.page, expect, 'tracking-opens', "the 'Open and click tracking' card's switches");
         const card = o.page.getByTestId('email-tracking');
-        const first = await linesWhen(card, (l) => lineOf(l, 'opens') !== undefined && lineOf(l, 'clicks') !== undefined);
-        for (const field of ['opens', 'clicks']) {
-          const line = lineOf(first, field);
-          expect.ok(line?.source === 'account' && line.text === BY_ACCOUNT, `before the save, the ${field} switch says '${BY_ACCOUNT}' under its hint, got ${says(line)}`);
-        }
-        expect.equal(await card.getByTestId('setting-source').count(), 2, 'one line per switch, and none for the card as a whole');
+        expect.equal(await sourceSaid(card), null, 'before the save, no switch says who set it');
         await settled(o.sent);
         expect.equal(changes(o.sent).length, 0, `opening Email sends nothing, got ${listed(o.sent)}`);
         expect.equal(await isOn(o.page, 'tracking-opens'), true, 'open tracking is on, as the Account set it');
         const sent = await oneChange(o, expect, 'tracking.set', () => o.page.getByTestId('tracking-opens').click({ timeout: WAIT }), "turning 'Count opens' off");
         expect.equal(sent.body, { opens: false }, "turning 'Count opens' off sends open tracking alone, off");
-        const after = await linesWhen(card, (l) => lineOf(l, 'opens')?.source === 'sub-account');
-        const opens = lineOf(after, 'opens');
-        const clicks = lineOf(after, 'clicks');
-        expect.ok(opens?.source === 'sub-account' && opens.text === SET_HERE, `then the opens switch says '${SET_HERE}', got ${says(opens)}`);
-        expect.ok(clicks?.source === 'account' && clicks.text === BY_ACCOUNT, `and the clicks switch still says '${BY_ACCOUNT}', got ${says(clicks)}`);
         const read = await done(expect, birch, P.SettingsGet, { key: 'tracking' }, "Birch's tracking after");
-        expect.equal({ opens: read.sources?.['opens'], clicks: read.sources?.['clicks'] }, { opens: 'sub-account', clicks: 'account' }, `as the tracking read's sources say (${JSON.stringify(read.sources)})`);
+        expect.equal({ opens: read.sources?.['opens'], clicks: read.sources?.['clicks'] }, { opens: 'sub-account', clicks: 'account' }, `open tracking is now Birch's own and click tracking still follows the Account (${JSON.stringify(read.sources)})`);
+        expect.equal(await sourceSaid(card), null, 'and still no switch says who set it');
       } finally {
         await o.page.context().close();
       }
@@ -414,46 +381,27 @@ export default {
     const harbor = account(h, OWNER);
     const birch = as(h, BIRCH_ADMIN, 'Birch');
     await done(expect, harbor, P.DefaultsNotify, { choices: [{ kind: 'task.due', push: false }] }, "the Account making push off by default for 'A Task is due'");
-    const note = (o: Opened, kind: string) => o.page.getByTestId(`notification-default-${kind}-source`);
-    const noteOf = async (o: Opened, kind: string) => {
-      const lines = await sourceLines(note(o, kind)).catch(() => []);
-      return { line: lines[0], count: lines.length, text: (await note(o, kind).innerText().catch(() => '')).trim() };
-    };
-    const notesWhen = async (o: Opened, want: Record<string, string | null>) => {
-      const until = Date.now() + WAIT;
-      for (;;) {
-        const got: Record<string, Awaited<ReturnType<typeof noteOf>>> = {};
-        for (const kind of Object.keys(want)) got[kind] = await noteOf(o, kind);
-        const ok = Object.entries(want).every(([kind, source]) => (source === null ? got[kind]?.count === 0 : got[kind]?.line?.source === source));
-        if (ok || Date.now() > until) return got;
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
-    };
     const o = await opened(h, BIRCH_ADMIN, 'notifications', '', 'Birch');
     try {
       await shows(o.page, expect, 'notification-defaults-card', "the 'Team defaults' card");
-      await shows(o.page, expect, 'notification-default-mention-source', "the row for 'Someone mentions you'");
-      const first = await notesWhen(o, { 'task.due': 'account', 'booking.new': null, mention: null });
-      expect.ok(first['task.due']?.line?.source === 'account' && first['task.due']?.line?.text === BY_ACCOUNT, `'A Task is due' ends with '${BY_ACCOUNT}', got ${JSON.stringify(first['task.due'])}`);
-      for (const kind of ['booking.new', 'mention']) expect.ok(first[kind]?.count === 0 && first[kind]?.text === '', `the row for ${kind}, all platform defaults, shows no note, got ${JSON.stringify(first[kind])}`);
+      await shows(o.page, expect, 'notification-default-mention-email', "the row for 'Someone mentions you'");
+      const card = o.page.getByTestId('notification-defaults-card');
+      expect.equal(await sourceSaid(card), null, 'no row says who set it');
       await settled(o.sent);
       expect.equal(changes(o.sent).length, 0, `opening Notifications sends nothing, got ${listed(o.sent)}`);
       const booking = await isOn(o.page, 'notification-default-booking.new-email');
       const sent = await oneChange(o, expect, 'notifications.defaults.set', () => o.page.getByTestId('notification-default-booking.new-email').click({ timeout: WAIT }), "flipping email for 'A new appointment'");
       expect.equal(sent.body, { choices: [{ kind: 'booking.new', email: !booking }] }, 'the flip names that kind and way alone');
-      const second = await notesWhen(o, { 'booking.new': 'sub-account', 'task.due': 'account', mention: null });
-      expect.ok(second['booking.new']?.line?.source === 'sub-account' && second['booking.new']?.line?.text === SET_HERE, `then 'A new appointment' ends with '${SET_HERE}', got ${JSON.stringify(second['booking.new'])}`);
-      expect.ok(second['task.due']?.line?.source === 'account', `'A Task is due' still says the Account set it, got ${JSON.stringify(second['task.due'])}`);
-      expect.ok(second['mention']?.count === 0, `'Someone mentions you' still shows nothing, got ${JSON.stringify(second['mention'])}`);
+      const flipped = (await done(expect, birch, P.SettingsGet, { key: 'notifications.defaults' }, "Birch's Notification defaults after the first flip")).sources?.['booking.new'];
+      expect.ok(typeof flipped === 'object' && flipped['email'] === 'sub-account', `'A new appointment' email is now Birch's own: ${JSON.stringify(flipped)}`);
       const task = await isOn(o.page, 'notification-default-task.due-email');
       const mixed = await oneChange(o, expect, 'notifications.defaults.set', () => o.page.getByTestId('notification-default-task.due-email').click({ timeout: WAIT }), "flipping email for 'A Task is due'");
       expect.equal(mixed.body, { choices: [{ kind: 'task.due', email: !task }] }, 'the flip names that kind and way alone');
       const read = await done(expect, birch, P.SettingsGet, { key: 'notifications.defaults' }, "Birch's Notification defaults");
       const ways = read.sources?.['task.due'];
       expect.ok(typeof ways === 'object' && ways['email'] === 'sub-account' && ways['push'] === 'account', `'A Task is due' now has a way of Birch's own beside one that follows the Account: ${JSON.stringify(read.sources)}`);
-      const third = await notesWhen(o, { 'task.due': 'account' });
       await settled(o.sent);
-      expect.ok(third['task.due']?.line?.source === 'account' && third['task.due']?.line?.text === BY_ACCOUNT, `with push still following the Account, 'A Task is due' still ends with '${BY_ACCOUNT}', got ${JSON.stringify(third['task.due'])}`);
+      expect.equal(await sourceSaid(card), null, 'and still no row says who set it');
     } finally {
       await o.page.context().close();
       await call(birch, P.DefaultsNotify, { choices: [{ kind: 'booking.new', email: true }, { kind: 'task.due', email: true }] });
@@ -475,14 +423,13 @@ export default {
       await shows(o.page, expect, 'profile-hours-add', "the business hours card's 'Set business hours'");
       const card = o.page.getByTestId('profile-hours');
       await settled(o.sent);
-      expect.equal((await sourceLines(card)).length, 0, `with nothing set, the card says nothing of who set them: ${(await card.innerText()).replace(/\s+/g, ' ')}`);
+      expect.equal(await sourceSaid(card), null, `with nothing set, the card says nothing of who set them: ${(await card.innerText()).replace(/\s+/g, ' ')}`);
       await o.page.getByTestId('profile-hours-add').click({ timeout: WAIT });
       const sent = await oneChange(o, expect, 'settings.business-hours.set', () => o.page.getByTestId('profile-hours-save').click({ timeout: WAIT }), 'saving the business hours');
       expect.equal(sent.body, { hours: { weekly: week(WEEKDAYS), exceptions: [] } }, 'the save sends the hours alone: Monday to Friday, 9 to 5');
-      const lines = await linesWhen(card, (l) => l.length > 0);
-      expect.ok(lines.length === 1 && lines[0]?.source === 'sub-account' && lines[0]?.text === SET_HERE, `after the save the card says '${SET_HERE}', got ${JSON.stringify(lines)}`);
       const after = await hours("Birch's business hours after");
-      expect.equal(after.source, 'sub-account', `as the hours read's source says: ${JSON.stringify(after)}`);
+      expect.equal(after.source, 'sub-account', `the hours read says they are Birch's own: ${JSON.stringify(after)}`);
+      expect.equal(await sourceSaid(card), null, 'and the card still says nothing of who set them');
     } finally {
       await o.page.context().close();
     }
@@ -497,17 +444,15 @@ export default {
       try {
         await shows(o.page, expect, 'profile-hours-save', "the business hours card's 'Save'");
         const card = o.page.getByTestId('profile-hours');
-        const first = await linesWhen(card, (l) => l.length > 0);
-        expect.ok(first.length === 1 && first[0]?.source === 'account' && first[0]?.text === BY_ACCOUNT, `before the save the card says '${BY_ACCOUNT}', got ${JSON.stringify(first)}`);
+        expect.equal(await sourceSaid(card), null, 'before the save the card says nothing of who set them');
         await settled(o.sent);
         expect.equal(changes(o.sent).length, 0, `opening Business profile sends nothing, got ${listed(o.sent)}`);
         await o.page.locator('#profile-hours-sat').click({ timeout: WAIT });
         const sent = await oneChange(o, expect, 'settings.business-hours.set', () => o.page.getByTestId('profile-hours-save').click({ timeout: WAIT }), 'saving the business hours');
         expect.equal(sent.body, { hours: { weekly: week([...WEEKDAYS, 'sat']), exceptions: [] } }, 'the save sends the hours alone: Monday to Saturday, 9 to 5');
-        const lines = await linesWhen(card, (l) => l[0]?.source === 'sub-account');
-        expect.ok(lines.length === 1 && lines[0]?.source === 'sub-account' && lines[0]?.text === SET_HERE, `after the save the card says '${SET_HERE}', got ${JSON.stringify(lines)}`);
         const after = await birchHours(h, expect, BIRCH_ADMIN, "Birch's business hours after");
-        expect.equal(after.source, 'sub-account', `as the hours read's source says: ${JSON.stringify(after)}`);
+        expect.equal(after.source, 'sub-account', `the hours read says they are Birch's own: ${JSON.stringify(after)}`);
+        expect.equal(await sourceSaid(card), null, 'and the card still says nothing of who set them');
         expect.equal(daysOf(after.hours?.weekly ?? []), daysOf(week([...WEEKDAYS, 'sat'])), 'and the hours are the ones saved');
       } finally {
         await o.page.context().close();
@@ -528,8 +473,7 @@ export default {
         try {
           await shows(o.page, expect, 'profile-hours-save', "the business hours card's 'Save'");
           const card = o.page.getByTestId('profile-hours');
-          const first = await linesWhen(card, (l) => l.length > 0);
-          expect.ok(first.length === 1 && first[0]?.source === 'account' && first[0]?.text === BY_ACCOUNT, `the card says '${BY_ACCOUNT}', got ${JSON.stringify(first)}`);
+          expect.equal(await sourceSaid(card), null, 'the card says nothing of who set them');
           await o.page.locator('#profile-hours-sat').click({ timeout: WAIT });
           const sent = await oneChange(o, expect, 'settings.business-hours.set', () => o.page.getByTestId('profile-hours-save').click({ timeout: WAIT }), "Lee saving Birch's business hours");
           const error = (sent.answer as { error?: { code?: string; message?: string } } | null)?.error;
@@ -538,8 +482,6 @@ export default {
           const told = message !== '' && (await o.page.getByText(message).first().waitFor({ state: 'visible', timeout: WAIT }).then(() => true, () => false));
           expect.ok(told, `the page shows why (${JSON.stringify(message)}); it says: ${await words(o.page)}`);
           expect.ok(!message.includes('settings.business-hours.set'), `in plain words, naming no tool: ${message}`);
-          const lines = await sourceLines(card);
-          expect.ok(lines.length === 1 && lines[0]?.source === 'account' && lines[0]?.text === BY_ACCOUNT, `the card still says '${BY_ACCOUNT}', got ${JSON.stringify(lines)}`);
         } finally {
           await o.page.context().close();
         }
@@ -558,12 +500,11 @@ export default {
       expect.ok(!profile.ok && profile.error.code === 'forbidden', `Lee may not read Birch's profile: ${JSON.stringify(profile)}`);
       const message = profile.ok ? '' : profile.error.message;
       const hours = await lee.call('settings.business-hours.get', {});
-      const rules = await lee.call('contacts.settings.get', {});
-      expect.ok(hours.ok && rules.ok, `while Lee may read Birch's business hours and duplicate rules: ${JSON.stringify({ hours: hours.ok, rules: rules.ok })}`);
+      expect.ok(hours.ok, `while Lee may read Birch's business hours: ${JSON.stringify({ hours: hours.ok })}`);
       const o = await opened(h, 'Lee', 'business-profile', '', 'Birch');
       try {
         await shows(o.page, expect, 'profile-hours', 'the business hours card, which Lee may read,');
-        await shows(o.page, expect, 'contacts-duplicate-rules', 'the Duplicate Contacts card, which Lee may read,');
+        await shows(o.page, expect, 'profile-duplicate-rules', "the 'Duplicate rules' card linking to its own page, which Lee may read,");
         const told = message !== '' && (await o.page.getByText(message).first().waitFor({ state: 'visible', timeout: WAIT }).then(() => true, () => false));
         expect.ok(told, `the page says once why Lee may not read the profile, in plain words (${JSON.stringify(message)}); it says: ${await words(o.page)}`);
         await settled(o.sent);
@@ -587,7 +528,7 @@ export default {
         const told = message !== '' && (await o.page.getByText(message).first().waitFor({ state: 'visible', timeout: WAIT }).then(() => true, () => false));
         expect.ok(told, `Email says why Lee may not see the sending domains (${JSON.stringify(message)}); it says: ${await words(o.page)}`);
         await settled(o.sent);
-        expect.equal(await o.page.getByText('No sending domain yet').count(), 0, `and shows no empty sending domains card under the refusal; the page says: ${await words(o.page)}`);
+        expect.equal(await o.page.getByText(/No sending domain yet|until you add a domain/).count(), 0, `and shows no empty sending domains card under the refusal; the page says: ${await words(o.page)}`);
         expect.equal(changes(o.sent).length, 0, `opening Email sends nothing, got ${listed(o.sent)}`);
       } finally {
         await o.page.context().close();
@@ -633,15 +574,6 @@ export default {
   'platform.settings.cards.ac18': async ({ h, expect }) => {
     const harbor = account(h, OWNER);
     const birch = as(h, BIRCH_ADMIN, 'Birch');
-    const noteOf = async (o: Opened, kind: string) => (await sourceLines(o.page.getByTestId(`notification-default-${kind}-source`)).catch(() => []))[0];
-    const noteWhen = async (o: Opened, kind: string, source: string) => {
-      const until = Date.now() + WAIT;
-      for (;;) {
-        const line = await noteOf(o, kind);
-        if (line?.source === source || Date.now() > until) return line;
-        await new Promise((resolve) => setTimeout(resolve, 200));
-      }
-    };
     const sources = async (what: string) => (await done(expect, birch, P.SettingsGet, { key: 'notifications.defaults' }, what)).sources ?? {};
     try {
       const agency = await openedAt(h, OWNER, null, '/agency/settings/notifications');
@@ -662,17 +594,13 @@ export default {
       const o = await opened(h, BIRCH_ADMIN, 'notifications', '', 'Birch');
       try {
         await shows(o.page, expect, 'notification-defaults-card', "Birch's 'Team defaults' card");
-        const mention = await noteWhen(o, 'mention', 'account');
-        expect.ok(mention?.source === 'account' && mention.text === BY_ACCOUNT, `in Birch 'Someone mentions you' ends with '${BY_ACCOUNT}', got ${says(mention)}`);
+        expect.equal(await sourceSaid(o.page.getByTestId('notification-defaults-card')), null, "in Birch no row says who set it");
         expect.ok(!(await isOn(o.page, 'notification-default-mention-email')), "and its email switch is off, the Account's value");
         const was = await isOn(o.page, 'notification-default-message.new-email');
         const own = await oneChange(o, expect, 'notifications.defaults.set', () => o.page.getByTestId('notification-default-message.new-email').click({ timeout: WAIT }), "Birch's Admin flipping email for a new message");
         expect.equal(own.body, { choices: [{ kind: 'message.new', email: !was }] }, 'the flip names that kind and way alone');
-        const message = await noteWhen(o, 'message.new', 'sub-account');
-        expect.ok(message?.source === 'sub-account' && message.text === SET_HERE, `then the row for a new message ends with '${SET_HERE}', got ${says(message)}`);
         await settled(o.sent);
-        const still = await noteOf(o, 'mention');
-        expect.ok(still?.source === 'account' && still.text === BY_ACCOUNT, `while 'Someone mentions you' still ends with '${BY_ACCOUNT}', got ${says(still)}`);
+        expect.equal(await sourceSaid(o.page.getByTestId('notification-defaults-card')), null, 'nor after the flip');
         expect.ok(!(await isOn(o.page, 'notification-default-mention-email')), 'and its email switch is still off');
         const after = await sources("Birch's Notification defaults after its own save");
         const mine = after['message.new'];

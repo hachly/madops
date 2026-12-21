@@ -16,7 +16,7 @@ beforeAll(async () => {
 }, 300_000);
 afterAll(async () => { await h?.close(); });
 
-type Notice = { recordId: string; title: string; kind: string };
+type Notice = { recordId: string; title: string; kind: string; count: number };
 
 it('delivers a waiting reminder exactly once with the current title, retaining edits and Undo while honoring completion and removal', async () => {
   const owner = rest(h, OWNER, 'Acme');
@@ -34,7 +34,7 @@ it('delivers a waiting reminder exactly once with the current title, retaining e
   const undo = entryOf(await owner.call('tasks.update', { id: taskId('Restored'), title: 'Temporary title' }), 'change a title before the reminder');
   const notifications = async (reader: typeof owner) => {
     const result = ok<{ notifications: Notice[] }>(await reader.call('notifications.list', {}), 'read personal notifications');
-    return result.notifications.filter(n => n.kind === 'task.due' && [...ids.values()].includes(n.recordId));
+    return result.notifications.filter(n => n.kind === 'task.due' && [...ids.values()].includes(n.recordId)).flatMap(n => Array.from({ length: n.count }, () => n));
   };
   expect(await notifications(kim)).toEqual([]);
 

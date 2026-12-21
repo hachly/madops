@@ -92,10 +92,10 @@ function readHtml(file: string, text: string, out: Map<string, string[]>, ignore
 export function executablesOf(files: Readonly<Record<string, BuiltFile>>, ignoreFrame: (src: string) => boolean = () => false): Executables {
   const out = new Map<string, string[]>();
   for (const [path, file] of Object.entries(files)) {
-    if (path.startsWith('_')) continue;
+    if (path === '_site.json') continue;
     const type = file.contentType.toLowerCase();
     const text = file.base64 === true ? Buffer.from(file.body, 'base64').toString('utf8') : file.body;
-    if (type.includes('javascript') || /\.(m?js|cjs)$/i.test(path)) out.set(`file:${path}:${hash(text)}`, hostsIn(text));
+    if (type.includes('javascript') || type.includes('wasm') || /\.(m?js|cjs)$/i.test(path)) out.set(`file:${path}:${hash(type.includes('wasm') ? file.body : text)}`, hostsIn(text));
     else if (type.startsWith('text/html') || type.includes('svg') || type.includes('xml') || /\.(html?|svg|xhtml)$/i.test(path)) readHtml(path, text, out, ignoreFrame);
   }
   return out;

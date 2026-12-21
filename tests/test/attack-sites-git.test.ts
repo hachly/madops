@@ -41,8 +41,3 @@ describe("a hostile repository's files", () => {
 describe('credentials', () => {
   it("no token the provider handed us shows in an answer, Activity log line, commit status, Needs attention or the history's export", () => check('no provider token leaks'), T);
 });
-
-describe('parked steps', () => {
-  it("regression: once the Admin who linked a repository is removed from the Account, nothing more goes to it and its pushes are refused (sites.git.sync.ac20)", () => check('a link stops when its linker is removed'), T);
-});
-

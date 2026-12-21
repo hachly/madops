@@ -1041,6 +1041,7 @@ export default {
     const home = await carrying(h, expect, await acmeHomeWith(h, expect, ['/']), w);
     const phone = phoneOfStep();
     const { chat } = await chatOpen(h, home, w);
+    await chat.locator('form.details textarea[name="message"]').fill('Do you repair rattan chairs?');
     await chat.locator('form.details input[name="name"]').fill('Cy Visitor');
     await chat.locator('form.details input[name="phone"]').fill(phone.typed);
     await chat.locator('form.details label.tick input[type="checkbox"]').check();
@@ -1066,6 +1067,7 @@ export default {
     await chat.locator('form.details label.tick span').evaluate((node, words) => {
       (node as unknown as { textContent: string }).textContent = words;
     }, theirs);
+    await chat.locator('form.details textarea[name="message"]').fill('Do you repair rattan chairs?');
     await chat.locator('form.details input[name="name"]').fill('Cy Visitor');
     await chat.locator('form.details input[name="phone"]').fill(onPage.typed);
     await chat.locator('form.details label.tick input[type="checkbox"]').check();

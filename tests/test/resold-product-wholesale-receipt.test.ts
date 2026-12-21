@@ -10,7 +10,7 @@ import { ok, rest } from './attack-account.ts';
 import { deliver, usd } from './attack-payments.ts';
 import { CARD_1881 } from './attack-billing.ts';
 
-const product = 'branded-app';
+const product = 'reputation-ai';
 
 async function offer(h: Harness) {
   const owner = rest(h);

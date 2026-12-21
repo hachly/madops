@@ -30,9 +30,10 @@ async function start(): Promise<void> {
   const api = await apiOf(base, key);
   if (api === null) return;
   const call = visitorCaller(api, `ps-consent-session:${key}`);
-  const TOKEN = `ps-consent:${key}`;
+  const outside = key.startsWith('trk_');
+  const TOKEN = outside ? `ps-track-choice:${key}` : `ps-consent:${key}`;
   const url = location.href.slice(0, 2000);
-  const read = await call<Banner>('sites.visitor.banner', { url, siteKey: key, visitorToken: stored(TOKEN) ?? undefined }, { read: true });
+  const read = await call<Banner>('sites.visitor.banner', { url, siteKey: key, visitorToken: stored(TOKEN) ?? (outside ? stored(`ps-track:${key}`) ?? undefined : undefined) }, { read: true });
   if (!read.ok) return;
   const banner = read.data;
   const applied = new Set<string>();
@@ -84,9 +85,10 @@ async function start(): Promise<void> {
     open = box;
   };
   const choose = async (choices: Partial<Record<Purpose, boolean>>) => {
-    const kept = await call<{ visitorToken: string }>('sites.visitor.consent', { url, siteKey: key, choices, visitorToken: stored(TOKEN) ?? undefined });
+    const kept = await call<{ visitorToken: string }>('sites.visitor.consent', { url, siteKey: key, choices, banner: true, visitorToken: stored(TOKEN) ?? (outside ? stored(`ps-track:${key}`) ?? undefined : undefined) });
     if (!kept.ok) return;
     store(TOKEN, kept.data.visitorToken);
+    if (choices.analytics !== true) store(`ps-track:${key}`, null);
     banner.choice = { necessary: true, ...choices };
     apply(['necessary', ...OPTIONAL.filter((p) => choices[p] === true)]);
     open?.remove();
@@ -94,6 +96,14 @@ async function start(): Promise<void> {
   };
 
   loader.show = () => show(banner.choice);
+  if (outside && banner.optOutLink) {
+    const link = document.createElement('button');
+    link.type = 'button';
+    link.className = 'ps-consent-link';
+    link.textContent = 'Cookie settings';
+    link.onclick = () => show(banner.choice);
+    (document.querySelector('footer') ?? document.body).append(link);
+  }
   if (!banner.optOutLink) document.querySelectorAll('.ps-consent-link').forEach((link) => link.remove());
   if (banner.choice !== null) apply(['necessary', ...OPTIONAL.filter((p) => banner.choice?.[p] === true)]);
   if (banner.show || loader.wanted === true) {

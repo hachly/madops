@@ -2,16 +2,19 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
+import { execFileSync } from 'node:child_process';
 import { cardOnFile } from '@mados/billing';
 import { brandPaymentAccount } from '@mados/brands';
 import { FAKE_SECRET, clientCards, fakeProvider, type PaymentProvider } from '@mados/payments';
 import { newId } from '@mados/shared';
 import { feeKindOf } from '@mados/twilio';
-import { createWalletTools, type PriceLine } from '@mados/wallet';
+import type { PriceLine } from '@mados/wallet';
 import type pg from 'pg';
 import { RELAY_STRIPE, ownBusinessOf, relayPaymentSecret } from './payments.ts';
+import { bridgeMethods, bridged, rustServerBinary } from '../rust-server.ts';
 import type { Harness } from '../boot.ts';
 import { defineHarnessModule, type ObjectMakerContext } from './define.ts';
+import { moduleTools } from '../rust-tools.ts';
 
 export const HARNESS_PRICES: Record<string, PriceLine> = {
   'a2p.brand.standard': { price: 46_000_000n, cost: 46_000_000n, provider: 'carrier' },
@@ -182,7 +185,7 @@ async function chargedUsage(migrator: pg.Pool, context: ObjectMakerContext, harn
 export async function withEmptyWallet<T>(migrator: pg.Pool, accountId: string, fn: () => Promise<T>): Promise<T> {
   for (const until = Date.now() + 5_000; Date.now() < until; ) {
     const { rows } = await migrator.query<{ waiting: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM outbox_events e WHERE e.account_id = $1 AND e.kind = 'business' AND e.event_type = 'usage.recorded'
+      `SELECT EXISTS (SELECT 1 FROM outbox_events e WHERE e.account_id = $1 AND e.kind = 'business' AND e.event_type IN ('usage.recorded', 'usage.tokens.recorded')
                         AND NOT EXISTS (SELECT 1 FROM outbox_receipts r WHERE r.consumer = 'wallet.usage' AND r.event_id = e.event_id)) AS waiting`,
       [accountId],
     );
@@ -205,7 +208,7 @@ export async function withEmptyWallet<T>(migrator: pg.Pool, accountId: string, f
 export default defineHarnessModule({
   name: 'wallet',
   after: ['records'],
-  compose: async ({ pools, now, fakes, onError, options, harness, runtime }) => {
+  compose: ({ pools, fakes, options, harness, rust }) => {
     const unfinished = (provider: PaymentProvider): PaymentProvider => ({
       ...provider,
       charge: async (request) => {
@@ -213,34 +216,37 @@ export default defineHarnessModule({
         return answer.status === 'succeeded' && fakes.payments.unknown.has(answer.id) ? { id: answer.id, status: 'processing' as const } : answer;
       },
     });
-    const wallet = createWalletTools({
-      pools,
-      now,
-      runtime,
-      platformPayments: cardOnFile({ pools, provider: options.relay?.ownPayments ? ownBusinessOf(fakes, pools.migrator) : unfinished(fakeProvider(fakes.payments)) }),
-      platformEvents: options.relay?.ownPayments ? { provider: RELAY_STRIPE, secret: relayPaymentSecret(null) } : { provider: 'fake', secret: FAKE_SECRET },
-      clientCards: clientCards({
-        migrator: pools.migrator,
-        providers: [unfinished(fakeProvider(fakes.payments)), unfinished(fakeProvider(fakes.payments, { id: 'fake-b', title: 'Second fake provider' }))],
-        sellingAccount: brandPaymentAccount({ migrator: pools.migrator }),
-      }),
-      priceBook: { version: 1, validFrom: new Date('2000-01-01T00:00:00Z'), items: HARNESS_PRICES },
-      usagePollMs: 250,
-      providerBilling: {
-        records: (provider, day) => (CARRIER_EXPORTS.has(provider) ? fakes.carrier.billing.records(provider, day) : Promise.resolve(null)),
-        fees: { provider: 'carrier', kindOf: feeKindOf, billed: async (day) => (await fakes.carrier.billing.fees('carrier', day)).map((f) => ({ subAccountId: f.subAccountId, kind: f.kind, cost: f.cost })) },
-      },
-      ...(options.wallet?.limits ? { limits: options.wallet.limits } : {}),
-      onError: (error) => onError('wallet.usage (follower)', error),
+    const platformPayments = cardOnFile({ pools, provider: options.relay?.ownPayments ? ownBusinessOf(fakes, pools.migrator) : unfinished(fakeProvider(fakes.payments)) });
+    const platformEvents = options.relay?.ownPayments ? { provider: RELAY_STRIPE, secret: relayPaymentSecret(null) } : { provider: 'fake', secret: FAKE_SECRET };
+    const cards = clientCards({
+      migrator: pools.migrator,
+      providers: [unfinished(fakeProvider(fakes.payments)), unfinished(fakeProvider(fakes.payments, { id: 'fake-b', title: 'Second fake provider' }))],
+      sellingAccount: brandPaymentAccount({ migrator: pools.migrator }),
     });
-    await wallet.ready;
+    const providerBilling = {
+      records: (provider: string, day: string) => (CARRIER_EXPORTS.has(provider) ? fakes.carrier.billing.records(provider, day) : Promise.resolve(null)),
+      fees: { provider: 'carrier', kindOf: feeKindOf, billed: async (day: string) => (await fakes.carrier.billing.fees('carrier', day)).map((f) => ({ subAccountId: f.subAccountId, kind: f.kind, cost: f.cost })) },
+    };
+    const plain = (value: unknown): unknown => JSON.parse(JSON.stringify(value ?? null, (_key, v: unknown) => (typeof v === 'bigint' ? v.toString() : v))) as unknown;
+    const paymentMethods = ['charge', 'savedCard', 'find', 'refund', 'findRefund', 'card'].filter((method) => typeof Reflect.get(platformPayments, method) === 'function');
+    bridgeMethods((route, handler) => rust.bridge(route, handler), 'fakes/wallet/platformPayments', platformPayments, paymentMethods);
+    bridgeMethods((route, handler) => rust.bridge(route, handler), 'fakes/wallet/clientCards', cards, ['save', 'target', 'charge', 'find']);
+    rust.bridge('fakes/providerBilling/records', bridged(async (provider, day) => plain(await providerBilling.records(String(provider), String(day)))));
+    rust.bridge('fakes/providerBilling/fees', bridged(async (_provider, day) => plain(await providerBilling.fees.billed(String(day)))));
+    rust.bridge(
+      'wallet/harness',
+      bridged(() =>
+        plain({
+          book: { version: 1, validFrom: '2000-01-01T00:00:00.000Z', items: HARNESS_PRICES },
+          limits: options.wallet?.limits ?? null,
+          platformPayments: { provider: platformPayments.provider, methods: paymentMethods },
+          platformEvents,
+        }),
+      ),
+    );
+
     return {
-      tools: wallet.tools,
-      undoTargets: wallet.undoTargets,
-      reservations: wallet.reservations,
-      settle: () => wallet.settle(),
-      advance: () => wallet.sweep(),
-      close: () => wallet.close(),
+      tools: moduleTools('wallet'),
       exampleFills: {
         'wallet.promotional.grant': () => Promise.resolve({ accountId: harness().world.account('Harbor').id, amount: { amountMicros: 1_000_000, currency: 'USD' }, reason: 'Covers a test of the invariants' }),
         'wallet.refunds.legal': async () => {
@@ -294,7 +300,7 @@ export default defineHarnessModule({
           if (!asked.ok) throw new Error(`wallet.reversals.create as the approved Operator failed: ${JSON.stringify(asked.error)}`);
           const id = String((asked.data as { id: unknown }).id);
           for (const until = Date.now() + 15_000; ; await pause(50)) {
-            await wallet.sweep();
+            await rust.server().hook('wallet', 'sweep', {});
             const { rows } = await pools.migrator.query<{ state: string }>("SELECT state FROM wallet.reversal_request WHERE id = $1", [id]);
             if (rows[0] && rows[0].state !== 'requested') return id;
             if (Date.now() > until) throw new Error(`the Wallet did not apply reversal ${id} within 15 s: ${JSON.stringify(rows)}`);
@@ -305,3 +311,8 @@ export default defineHarnessModule({
     };
   },
 });
+
+export function readPriceBook(file?: string): Record<string, PriceLine> {
+  const items = execFileSync(rustServerBinary(), file ? ['price-book', file] : ['price-book'], { encoding: 'utf8' });
+  return JSON.parse(items, (key, value: unknown) => (key === 'cost' || key === 'price') && typeof value === 'string' ? BigInt(value) : value) as Record<string, PriceLine>;
+}

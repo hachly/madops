@@ -3,13 +3,16 @@
 // Copyright (c) 2026 Hachly Limited and contributors
 // SPDX-License-Identifier: MIT
 
-import { spawn } from 'node:child_process';
+import { execFileSync, spawn } from 'node:child_process';
 import { createWriteStream, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
+import { buildRustServer, serverOption } from '../rust-server.mjs';
 import { repoRoot } from '../lib.mjs';
 import { envError, readState, readWorktreeEnv, verifyPaths } from './state.mjs';
 
+const { server, problem } = serverOption(process.argv.slice(2));
+if (problem) envError(problem);
 const root = repoRoot(process.cwd());
 const paths = verifyPaths(root);
 const env = readWorktreeEnv(root);
@@ -26,7 +29,11 @@ if (running) {
 mkdirSync(paths.dir, { recursive: true });
 const log = createWriteStream(paths.log, { flags: 'w' });
 const ports = { api: env['PORT_API'], web: env['PORT_WEB'], fakes: env['PORT_FAKES'] };
+/** @type {NodeJS.ProcessEnv} */
 const childEnv = { ...process.env, PORT_API: ports.api, PORT_FAKES: ports.fakes, PORT_WEB: ports.web };
+
+const built = buildRustServer(root, path.join(paths.dir, 'rust-build.log'), childEnv);
+if (built) envError(built.detail);
 
 /** @type {{ name: string, child: import('node:child_process').ChildProcess }[]} */
 const children = [];
@@ -79,7 +86,19 @@ async function stop(code) {
 process.once('SIGINT', () => void stop(0));
 process.once('SIGTERM', () => void stop(0));
 
-const api = start('api', [path.join(root, 'tests/src/cli/up.ts'), ...['--history', '--demo'].filter((flag) => process.argv.includes(flag))], root);
+const webRoot = path.join(root, 'apps/web');
+const vite = path.join(webRoot, 'node_modules/vite/bin/vite.js');
+const demo = process.argv.includes('--demo') && process.argv.includes('--built');
+const build = ['--mode', 'demo', '--outDir', path.join(paths.dir, 'demo')];
+const api = start('api', [path.join(root, 'tests/src/cli/up.ts'), ...['--history', '--demo', '--built'].filter((flag) => process.argv.includes(flag))], root);
+if (demo) {
+  try {
+    execFileSync(process.execPath, [vite, 'build', ...build, '--emptyOutDir', '--sourcemap', 'false', '--logLevel', 'error'], { cwd: webRoot, env: childEnv, stdio: 'inherit' });
+  } catch {
+    console.log('ERROR env the demo web app could not be built');
+    await stop(3);
+  }
+}
 /** @type {Record<string, any>} */
 const ready = await new Promise((resolve) => {
   const lines = createInterface({ input: api.stdout });
@@ -105,7 +124,7 @@ const ready = await new Promise((resolve) => {
   });
 });
 
-start('web', [path.join(root, 'apps/web/node_modules/vite/bin/vite.js'), '--host', '127.0.0.1', '--port', ports.web, '--strictPort'], path.join(root, 'apps/web'));
+start('web', [vite, ...(demo ? ['preview', ...build] : []), '--host', '127.0.0.1', '--port', ports.web, '--strictPort'], webRoot);
 const web = `http://127.0.0.1:${ports.web}`;
 const deadline = Date.now() + 60_000;
 for (;;) {
@@ -125,6 +144,7 @@ databaseUrl.pathname = `/${String(ready['database'])}`;
 /** @type {import('./state.mjs').UpState} */
 const state = {
   pid: process.pid,
+  server,
   startedAt: new Date().toISOString(),
   api: ready['api'],
   fakes: ready['fakes'],

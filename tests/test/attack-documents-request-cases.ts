@@ -89,7 +89,7 @@ export function requestCases(size: Size, tag: string): void {
       const seen = { businessWords, clientChip, rolesShown, picked, clientWords, sendPrimary, sendReach, wide, closed, ids, doc };
       expect(
         {
-          businessYourTeam: /your team/i.test(businessWords) && /in the app/i.test(businessWords),
+          businessYourTeam: /your team/i.test(businessWords),
           sendInstead: /send it to a contact instead/i.test(businessWords),
           rolesShown,
           clientChip,
@@ -177,7 +177,7 @@ export function requestCases(size: Size, tag: string): void {
       });
     }, 5 * 60_000);
 
-    it('regression: "+ New contact" makes Grace Hopper with her email in the Client row (contacts.create), shows her name and email there, and Send names her as the Client', async () => {
+    it('regression: "+ New Contact" makes Grace Hopper with her email in the Client row (contacts.create), shows her name and email there, and Send names her as the Client', async () => {
       const tp = await template(h, title('Website retainer'));
       const email = `grace.hopper.${tag}.${Date.now()}@example.com`;
       const { page, panel } = await openRequest(browser, size, tp.id);

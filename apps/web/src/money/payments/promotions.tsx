@@ -65,7 +65,6 @@ export function CouponsList({ creating, onNew, onClosed }: { creating: boolean; 
           empty={(d) => shown(d.coupons).length === 0}
           icon={TicketPercent}
           emptyTitle={filtered ? t('money.payments.noMatch') : t('money.coupon.empty')}
-          emptyDescription={filtered ? t('money.payments.noMatchDescription') : t('money.coupon.emptyDescription')}
           emptyAction={filtered ? undefined : <Button variant="primary" onClick={onNew}>{t('money.coupon.new')}</Button>}
           testId="coupons"
         >
@@ -262,7 +261,7 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
   const fixed = used;
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={coupon ? t('money.coupon.editTitle', { code: coupon.code }) : t('money.coupon.new')} {...(used ? { description: t('money.coupon.editDescriptionUsed', { count: format.number(coupon?.redemptions ?? 0) }) } : coupon ? { description: t('money.coupon.editDescriptionUnused') } : {})} closeLabel={t('shell.close')} className="sm:max-w-2xl" data-testid="coupon-dialog">
+      <DialogContent title={coupon ? t('money.coupon.editTitle', { code: coupon.code }) : t('money.coupon.new')} {...(used ? { description: t('money.coupon.editDescriptionUsed', { count: format.number(coupon?.redemptions ?? 0) }) } : {})} closeLabel={t('shell.close')} className="sm:max-w-2xl" data-testid="coupon-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -272,7 +271,7 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
         >
           {error && error.body.fields === undefined ? <Notice tone="danger" title={t('money.coupon.refused')} description={error.message} /> : null}
           <FieldRow label={t('money.coupon.name')} htmlFor="coupon-name" error={field('name')}>
-            <Input id="coupon-name" value={name} maxLength={200} placeholder={t('money.coupon.namePlaceholder')} onChange={(e) => setName(e.target.value)} data-testid="coupon-name" />
+            <Input id="coupon-name" value={name} maxLength={200} onChange={(e) => setName(e.target.value)} data-testid="coupon-name" />
           </FieldRow>
           {!fixed && kind === 'amount' && offCurrency === null ? <Notice tone="warning" title={t('money.productPage.noCurrency')} description={t('money.productPage.noCurrencyDescription')} /> : null}
           <FieldRow label={t('money.coupon.code')} htmlFor="coupon-code" error={field('code')}>
@@ -378,7 +377,6 @@ function CouponDialog({ open, coupon, onClose }: { open: boolean; coupon: Coupon
                   ))}
                 </div>
               ) : null}
-              {some !== null && some.length > 0 ? <span className="text-small text-text-muted">{t('money.coupon.someProducts', { count: format.number(some.length) })}</span> : null}
             </fieldset>
           )}
           <CreateFooter onCancel={onClose} action={coupon ? t('money.coupon.save') : t('money.coupon.create')} disabled={busy || !ready} testId="coupon-submit" />
@@ -408,7 +406,6 @@ export function GiftCardsList({ creating, onNew, onClosed }: { creating: boolean
           empty={() => shown.length === 0}
           icon={Gift}
           emptyTitle={view !== 'all' ? t('money.payments.noMatch') : t('money.gift.empty')}
-          emptyDescription={view !== 'all' ? t('money.payments.noMatchDescription') : t('money.gift.emptyDescription')}
           emptyAction={view !== 'all' ? undefined : <Button variant="primary" onClick={onNew}>{t('money.gift.new')}</Button>}
           testId="gift-cards"
         >

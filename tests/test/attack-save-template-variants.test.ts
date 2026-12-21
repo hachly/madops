@@ -3,10 +3,9 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import type { AnyTool } from '@mados/tools';
-import type { ClientBase } from 'pg';
 import { afterEach, describe, expect, it } from 'vitest';
 import { boot, defaultTools, type Harness, type ToolDeps } from '../src/index.ts';
-import { fixture, onlyStaffWithTheRightSave, savedByReadsRight, screensOfferItToStaffAlone, startsWithNothingLost, templatesKeepToTheirPlace } from './attack-save-template.ts';
+import { fixture, onlyStaffWithTheRightSave, templatesKeepToTheirPlace } from './attack-save-template.ts';
 
 let open: Harness | null = null;
 afterEach(async () => {
@@ -63,21 +62,8 @@ const everyObjectACopy: Break = (tool) => ({
   },
 });
 
-const savedFromHere = after(async (out, _input, context, deps) => {
-  const { rows } = await deps.pools.migrator.query<{ name: string }>('SELECT name FROM sub_accounts WHERE id = $1', [context.tenant.subAccountId]);
-  const here = rows[0]?.name ?? null;
-  return { ...out, copies: (out['copies'] as Out[]).map((c) => (c['saved'] ? { ...c, saved: { ...(c['saved'] as Out), subAccountName: here } } : c)) };
-});
 
-const startLosesDesign = after(async (out, input, context) => {
-  const start = input['start'] as { kind?: string } | undefined;
-  const db = (context as { db: ClientBase | null }).db;
-  if (!db) throw new Error('no database');
-  if (start?.kind === 'shared-item' && typeof out['formId'] === 'string') await db.query(`UPDATE sites_forms SET draft = draft - 'design' - 'submitText' WHERE id = $1`, [out['formId']]);
-  return out;
-});
 
-const cardsLoseSaved = after((out) => ({ ...out, cards: (out['cards'] as Out[]).map((c) => ({ ...c, saved: null })) }));
 
 interface Variant {
   check: string;
@@ -92,10 +78,6 @@ const VARIANTS: Variant[] = [
   { check: 'only staff with the right save', run: onlyStaffWithTheRightSave, broken: 'a session.get that tells everyone they may save', breaks: { 'session.get': everyoneMaySave }, caught: /session\.get tells a Role with every Sites right but no Shared items it may/ },
   { check: 'templates keep to their place', run: templatesKeepToTheirPlace, broken: "a templates list that answers every Account's copies", breaks: { 'sites.templates.list': listsEveryAccount }, caught: /Cedar sites\.templates\.list funnel lists|Birch sites\.templates\.list funnel lists "Kestrel/ },
   { check: 'templates keep to their place', run: templatesKeepToTheirPlace, broken: 'a copies list that calls every object a copy', breaks: { 'shared-items.copies.list': everyObjectACopy }, caught: /Birch starting from its own funnel that is no copy was taken/ },
-  { check: '"Saved by ... from ..." reads right', run: (h) => savedByReadsRight(h, 'staff'), broken: 'copies saved from the Sub-account reading them', breaks: { 'shared-items.copies.list': savedFromHere }, caught: /Birch: sites\.templates\.list says saved .*"from":"Birch"/ },
-  { check: 'starts with nothing lost', run: startsWithNothingLost, broken: 'a start from a shared form that loses its design and button words', breaks: { 'sites.projects.create': startLosesDesign }, caught: /lost its submitText|lost its design/ },
-  { check: 'the screens offer it to staff alone', run: screensOfferItToStaffAlone, broken: 'a session.get that tells everyone they may save', breaks: { 'session.get': everyoneMaySave }, caught: /a Role without Shared items is offered Save as template/ },
-  { check: 'the screens offer it to staff alone', run: screensOfferItToStaffAlone, broken: 'cards that never say who saved them', breaks: { 'sites.templates.list': cardsLoseSaved }, caught: /Cedar's card says "", not "Saved by Owner of Harbor from Acme"/ },
 ];
 
 describe('the Save as template checks catch their broken variants', () => {

@@ -9,6 +9,7 @@ import { useState } from 'react';
 import { useApi, useToolQuery } from '../api/api-context.tsx';
 import { channelText } from '../conversations/types.ts';
 import { useApp } from '../app-context.tsx';
+import { mayShow, useMay } from '../shared/may.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { useChange } from '../records/page/side-cards.tsx';
 import type { RecordRow } from '../records/types.ts';
@@ -60,6 +61,8 @@ function OptedOut({ contactId }: { contactId: string }) {
 export function DndCard({ row, name, onChanged }: { row: RecordRow; name: string; onChanged: () => void }) {
   const { t, format } = useApp();
   const change = useChange();
+  const { may, probe } = useMay(['contacts.dnd.set', 'consent.list'], { failedIsNone: true });
+  const canSet = mayShow(may, 'contacts.dnd.set');
   const [optOuts, setOptOuts] = useState<string[]>([]);
   const [answered, setAnswered] = useState<{ dnd: string[]; version: unknown } | null>(null);
   const [busy, setBusy] = useState(false);
@@ -83,24 +86,28 @@ export function DndCard({ row, name, onChanged }: { row: RecordRow; name: string
   };
 
   return (
-    <Card title={t('crm.dnd.title')} data-testid="dnd-card" aria-busy={busy}>
+    <Card data-testid="dnd-card" aria-busy={busy}>
+      {probe}
       <div className="flex flex-col gap-1 p-3">
         <div className="flex min-h-control items-center justify-between gap-3">
           <Label htmlFor="dnd-all" className="text-body-medium text-text">
             {t('crm.dnd.all')}
           </Label>
-          <Switch id="dnd-all" checked={all} disabled={busy} onCheckedChange={(next) => set('all', next)} data-testid="dnd-all" />
+          {canSet ? (
+            <Switch id="dnd-all" checked={all} disabled={busy} onCheckedChange={(next) => set('all', next)} data-testid="dnd-all" />
+          ) : <span>{t(all ? 'records.value.yes' : 'records.value.no')}</span>}
         </div>
         {DND_CHANNELS.map((channel) => (
           <div key={channel} className="flex min-h-control items-center justify-between gap-3">
             <Label htmlFor={`dnd-${channel}`} className="text-body text-text-secondary">
               {t(channelWord(channel))}
             </Label>
-            <Switch id={`dnd-${channel}`} checked={on.has(channel)} disabled={busy} onCheckedChange={(next) => set([channel], next)} data-testid={`dnd-${channel}`} />
+            {canSet ? (
+              <Switch id={`dnd-${channel}`} checked={on.has(channel)} disabled={busy} onCheckedChange={(next) => set([channel], next)} data-testid={`dnd-${channel}`} />
+            ) : <span>{t(on.has(channel) ? 'records.value.yes' : 'records.value.no')}</span>}
           </div>
         ))}
-        <p className="pt-1 text-small text-text-muted">{t('crm.dnd.note', { name })}</p>
-        <OptedOut contactId={row.id} />
+        {mayShow(may, 'consent.list') ? <OptedOut contactId={row.id} /> : null}
         {optOuts.length ? (
           <Notice tone="info" data-testid="dnd-opt-outs" title={t('crm.dnd.optOutsStay', { name, channels: format.list(optOuts.map((c) => t(channelWord(c)))) })} />
         ) : null}
@@ -109,7 +116,7 @@ export function DndCard({ row, name, onChanged }: { row: RecordRow; name: string
   );
 }
 
-export function PrivacyMenuItems({ row, onErase }: { row: RecordRow; onErase: () => void }) {
+export function PrivacyMenuItems({ row, canExport, onErase }: { row: RecordRow; canExport: boolean; onErase: (() => void) | null }) {
   const { t } = useApp();
   const api = useApi();
   const toast = useToast();
@@ -125,14 +132,18 @@ export function PrivacyMenuItems({ row, onErase }: { row: RecordRow; onErase: ()
   };
   return (
     <>
-      <MenuItem onSelect={() => void exportData()} data-testid="contact-export-data">
-        <Icon icon={Download} size="sm" />
-        {t('crm.privacy.export')}
-      </MenuItem>
-      <MenuItem className="text-danger" onSelect={onErase} data-testid="contact-erase">
-        <Icon icon={Eraser} size="sm" />
-        {t('crm.privacy.erase')}
-      </MenuItem>
+      {canExport ? (
+        <MenuItem onSelect={() => void exportData()} data-testid="contact-export-data">
+          <Icon icon={Download} size="sm" />
+          {t('crm.privacy.export')}
+        </MenuItem>
+      ) : null}
+      {onErase ? (
+        <MenuItem className="text-danger" onSelect={onErase} data-testid="contact-erase">
+          <Icon icon={Eraser} size="sm" />
+          {t('crm.privacy.erase')}
+        </MenuItem>
+      ) : null}
     </>
   );
 }

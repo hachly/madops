@@ -67,7 +67,7 @@ function SourceDialog({ source, numbers, taken, onClose }: { source: Source | nu
   const ready = name.trim().length > 0 && (source !== null || numberId !== '');
   return (
     <Dialog open onOpenChange={(open) => (open ? null : onClose())}>
-      <DialogContent title={source ? t('messaging.tracking.edit', { name: source.name }) : t('messaging.tracking.new')} description={t('messaging.tracking.dialogDescription')} closeLabel={t('shell.close')} data-testid="tracking-dialog">
+      <DialogContent title={source ? t('messaging.tracking.edit', { name: source.name }) : t('messaging.tracking.new')} closeLabel={t('shell.close')} data-testid="tracking-dialog">
         <form
           className="flex flex-col gap-3"
           onSubmit={(e) => {
@@ -97,7 +97,6 @@ function SourceDialog({ source, numbers, taken, onClose }: { source: Source | nu
               </SelectContent>
             </Select>
           </FieldRow>
-          {source ? <p className="text-small text-text-muted">{t('messaging.tracking.renameHint')}</p> : null}
           <div className="flex justify-end gap-2">
             <Button variant="ghost" onClick={onClose}>
               {t('messaging.tracking.cancel')}
@@ -133,7 +132,6 @@ export function CallTrackingSection() {
     <SettingsSection width="form" data-testid="settings-call-tracking">
       <SectionHeader
         title={t('settings.section.call-tracking')}
-        description={t('settings.section.call-tracking.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setEditing('new')} data-testid="tracking-new">
             <Icon icon={Plus} size="sm" />
@@ -147,7 +145,7 @@ export function CallTrackingSection() {
       {!list.data && !list.error ? (
         <Skeleton className="m-4 h-16" />
       ) : list.data && sources.length === 0 ? (
-        <EmptyState icon={Signpost} title={t('messaging.tracking.empty')} description={t('messaging.tracking.emptyDescription')} data-testid="tracking-empty" />
+        <EmptyState icon={Signpost} title={t('messaging.tracking.empty')} data-testid="tracking-empty" />
       ) : (
         <ul className="flex flex-col divide-y divide-border" aria-label={t('settings.section.call-tracking')}>
           {sources.map((s) => {

@@ -181,9 +181,8 @@ export default {
       const reported = sent(h, m).filter((c) => c.prompt.includes(name)).at(-1)?.prompt ?? '';
       for (const id of clientIds) expect.ok(reported.includes(id), `the rollup the Routine read covers client ${id}: ${reported.slice(0, 600)}`);
       const got = (await mailTo(h, mail, emailOf(h, OWNER))).filter((e) => e.subject.includes(name));
-      const { rows: brands } = await h.pools.migrator.query<{ name: string }>('SELECT name FROM brands WHERE account_id = $1', [h.world.account('Harbor').id]);
       expect.equal(got.length, 1, `the Owner receives one email about it: ${JSON.stringify(got.map((e) => e.subject))}`);
-      expect.ok(brands.some((b) => got[0]?.subject === `Routine '${name}' (${b.name})`), `its subject names the Routine and the Brand: ${got[0]?.subject ?? ''}`);
+      expect.equal(got[0]?.subject, `Routine '${name}' finished`, 'its subject names the Routine and says it finished');
       expect.ok((got[0]?.text ?? '').includes(words), `it carries the Routine's report: ${JSON.stringify(got[0]?.text ?? '')}`);
       const entries = (await byAgent(h, 'routine', ownerId)).filter((e) => e.principalId === routine.grant.id);
       expect.ok(entries.length > 0, `the Activity log has the Routine's work, done for the Owner: ${JSON.stringify((await byAgent(h, 'routine', ownerId)).map((e) => [e.action, e.principalId]))}`);

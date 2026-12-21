@@ -3,24 +3,10 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import type { AttackChecks } from '../../tests/src/acceptance/attacks.ts';
-import type { Bindings, Feature, Step } from '../../tests/src/acceptance/types.ts';
 import * as C from '../contracts/contacts.ts';
-import bulkBound, { failing as bulkFailing } from '../reputation/requests-bulk.spec.ts';
-import manualBound, { failing as manualFailing } from '../reputation/manual-reviews.spec.ts';
-import stepBound, { failing as stepFailing } from '../workflows/action-review-request.spec.ts';
-import overviewBound, { failing as overviewFailing } from '../reputation/overview.spec.ts';
 import { ADMIN, BIRCH_ADMIN, M, P, SAM, assistantOf, call, connectSite, done, ident, pageSlug, readyToAsk, requestSlug, rest, smsTo, visitor } from '../reputation/helpers.ts';
 import { OWNER } from '../_support/steps.ts';
 import { approve } from '../_support/steps.ts';
-
-function parked(bindings: Bindings, key: string): AttackChecks[string] {
-  return async ({ h, expect }) => {
-    const run = bindings[key];
-    if (!run) throw new Error(`the parked binding of ${key} is gone`);
-    const at = key.lastIndexOf('.');
-    await run({ h, expect, feature: { id: key.slice(0, at) } as Feature, step: { id: key.slice(at + 1) } as Step });
-  };
-}
 
 const checks: AttackChecks = {
   async "another Sub-account's page records no pick on Acme's request"({ h, expect }) {
@@ -66,11 +52,6 @@ const checks: AttackChecks = {
       await done(expect, rest(h, ADMIN), P.SendLimitSet, { limit: 'off' }, "turning Acme's Send limit off");
     }
   },
-  'a bulk run of review requests waits when the Wallet runs out': parked({ ...bulkBound, ...bulkFailing }, 'reputation.review-request.bulk.ac3'),
-  'a review added by hand shows in a widget': parked({ ...manualBound, ...manualFailing }, 'reputation.review.add.ac4'),
-  'a review request step with no review site connected is skipped': parked({ ...stepBound, ...stepFailing }, 'workflows.action.review-request.ac3'),
-  'a review request step skips a Contact asked lately': parked({ ...stepBound, ...stepFailing }, 'workflows.action.review-request.ac4'),
-  "Reputation's figures need view in Reputation": parked({ ...overviewBound, ...overviewFailing }, 'reputation.overview.ac2'),
 };
 
 export default checks;

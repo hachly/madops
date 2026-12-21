@@ -118,11 +118,11 @@ export function restDriver(base: DriverContext): Driver {
 
 const manifests = new WeakMap<Registry, CliManifest>();
 
-export function primeCli(registry: Registry): void {
-  manifestOf(registry);
+export function primeCli(registry: Registry, manifest?: CliManifest): void {
+  manifests.set(registry, manifest ?? cliManifest(registry));
 }
 
-function manifestOf(registry: Registry): CliManifest {
+export function manifestOf(registry: Registry): CliManifest {
   const made = manifests.get(registry);
   if (made) return made;
   const manifest = cliManifest(registry);
@@ -224,6 +224,11 @@ function withNulls(schema: unknown, value: unknown, depth = 0): unknown {
   if (def.type === 'object' && isPlain(value)) {
     const out: Record<string, unknown> = { ...value };
     const shape = def['shape'] as Record<string, unknown>;
+    if (isSchema(def['catchall'])) {
+      for (const [key, item] of Object.entries(out)) {
+        if (!Object.hasOwn(shape, key)) out[key] = withNulls(def['catchall'], item, depth + 1);
+      }
+    }
     for (const [key, field] of Object.entries(shape)) {
       if (out[key] === undefined) {
         const empty = emptyFor(field);
@@ -276,6 +281,7 @@ export function mcpDriver(ctx: DriverContext): Driver {
     surface: 'mcp',
     async call(tool, input, options = {}) {
       const definition = ctx.registry.get(tool);
+      const route = ctx.client.ROUTES[tool];
       const ids = {
         ...(options.operationId === undefined ? {} : { operation_id: options.operationId }),
         ...(options.approvalId === undefined ? {} : { approval_id: options.approvalId }),
@@ -288,9 +294,9 @@ export function mcpDriver(ctx: DriverContext): Driver {
         ...ids,
       };
       const params =
-        definition?.mcp?.core === true
+        (route?.core ?? definition?.mcp?.core) === true
           ? { name: mcpName(tool), arguments: { ...((input ?? {}) as Record<string, unknown>), ...ids } }
-          : { name: definition !== undefined && definition.actionClass !== 'read' ? 'actions_run_write' : 'actions_run_read', arguments: args };
+          : { name: (route?.changes ?? (definition !== undefined && definition.actionClass !== 'read')) ? 'actions_run_write' : 'actions_run_read', arguments: args };
       if (options.loseFirstReply) await send(params);
       const { status, body } = await send(params);
       if (status !== 200) {
@@ -311,11 +317,11 @@ export function mcpDriver(ctx: DriverContext): Driver {
   };
 }
 
-export function internalDriver(ctx: { registry: Registry; runtime: Runtime; tenant: () => Promise<TenantContext>; surface: Surface }): Driver {
+export function internalDriver(ctx: { registry: Registry; client?: GeneratedClientModule; runtime: Runtime; tenant: () => Promise<TenantContext>; surface: Surface }): Driver {
   return {
     surface: 'internal',
     async call(tool, input, options = {}) {
-      const write = (ctx.registry.get(tool)?.actionClass ?? 'read') !== 'read';
+      const write = ctx.client?.ROUTES[tool]?.changes ?? ((ctx.registry.get(tool)?.actionClass ?? 'read') !== 'read');
       const operationId = options.operationId ?? (write ? uuidv7() : undefined);
       const run = async () =>
         ctx.runtime.run(tool, input ?? {}, {

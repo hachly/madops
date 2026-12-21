@@ -177,7 +177,7 @@ describe('an install with no Google app of its own', () => {
       expect(out.refused, 'connecting Google Business Profile').toMatchObject({ code: 'invalid_input', fields: ['site'] });
       expect(out.refused?.message, 'why').toMatch(/google-business cannot be connected here/);
       expect(out.unavailable, `the Google profile tab's Connect says Google's sign-in is not set up; it says: ${out.unavailableSays}`).toBe(true);
-      expect(out.unavailableSays, 'in words naming Google and who can turn it on').toMatch(/Google sign-in is not set up yet.*runs it for your agency can turn it on/);
+      expect(out.unavailableSays, 'in words naming Google and who can turn it on').toMatch(/Google sign-in is not set up yet.*runs this platform to turn it on/);
       expect(out.profileDialog, 'no connect dialog opens').toBe(false);
       expect(out.noneOffered, `Settings › Review sites says no review site can be connected yet; it says: ${out.noneSays}`).toBe(true);
       expect(out.googleCard, 'no Google card to connect').toBe(false);

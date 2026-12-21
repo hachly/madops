@@ -172,10 +172,11 @@ async function replyWithCopies(h: Harness, expect: Expect): Promise<void> {
   try {
     page = await emailComposer(h, expect, t, words);
     const picker = page.getByTestId('sender-select');
-    expect.ok((await picker.innerText()).includes('Default sender'), `the From picker starts on "Default sender": '${await picker.innerText()}'`);
+    const shown = await picker.innerText();
+    expect.ok(shown.includes('@') && !shown.includes('Default sender'), `the From picker names the address the reply goes from: '${shown}'`);
     await picker.click();
     const options = (await page.getByRole('option').allInnerTexts()).map((o) => o.trim());
-    expect.ok(options.includes('Default sender'), `the picker offers the default: ${JSON.stringify(options)}`);
+    expect.ok(!options.includes('Default sender'), `the picker offers addresses, not a hidden default: ${JSON.stringify(options)}`);
     expect.ok(options.some((o) => o.includes(CAST_SENDER)) && options.some((o) => o.includes(BOOKINGS)), `the picker offers Acme's ready senders: ${JSON.stringify(options)}`);
     expect.ok(!options.some((o) => o.includes(BIRCH_SENDER)), `the picker never offers Birch's sender: ${JSON.stringify(options)}`);
     await page.getByRole('option').filter({ hasText: BOOKINGS }).click();

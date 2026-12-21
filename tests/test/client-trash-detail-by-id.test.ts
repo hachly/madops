@@ -51,7 +51,7 @@ it('opens the correct archived business from a saved phone link beyond the first
     await page.getByTestId('client-actions').click();
     await page.getByTestId('client-restore').waitFor();
     await page.reload();
-    await page.getByText('In the trash and paused. Restore it to change it.', {exact:true}).waitFor();
+    await page.getByText('In the trash and paused', {exact:true}).waitFor();
   } finally { await page.close(); }
 }, 100_000);
 

@@ -97,7 +97,13 @@ async function studioPage(h: Harness, expect: Expect, type: string | null, who =
   return { ...app, studio };
 }
 
-async function editorOn(expect: Expect, page: BrowserPage): Promise<Frame> {
+async function editorOn(expect: Expect, page: BrowserPage) {
+  expect.ok(await shows(page.getByTestId('site-canvas'), 60_000), `the page editor opens (${await words(page)})`);
+  expect.ok(await shows(page.getByTestId('site-page'), WAIT), 'the selected page is visible');
+  return page;
+}
+
+async function legacyEditorOn(expect: Expect, page: BrowserPage): Promise<Frame> {
   expect.ok(await shows(page.locator('[data-testid="editor-frame"]'), 60_000, 'attached'), `the editor opens (the page shows: ${await words(page)})`);
   const status = statusOf(page).filter({ hasText: /\S/ }).filter({ hasNotText: /^Loading/ });
   expect.ok(await shows(status, 120_000), `the editor reads its page (it shows: ${await words(page.frameLocator('[data-testid="editor-frame"]'))})`);
@@ -106,8 +112,8 @@ async function editorOn(expect: Expect, page: BrowserPage): Promise<Frame> {
   return editor;
 }
 
-const draftCard = (editor: Frame) => askAi(editor).locator('.ed-draft');
-const cardStatus = async (editor: Frame) => (await draftCard(editor).first().getAttribute('data-status', { timeout: 2_000 }).catch(() => null)) ?? '';
+const draftCard = (editor: BrowserPage) => editor.getByTestId('draft-progress');
+const cardStatus = async (editor: BrowserPage) => (await draftCard(editor).first().getAttribute('data-status', { timeout: 2_000 }).catch(() => null)) ?? '';
 
 async function focusShows(page: BrowserPage): Promise<{ id: string; look: string; tag: string }> {
   return page.evaluate(() => {
@@ -187,9 +193,8 @@ async function formFromStudio(h: Harness, expect: Expect, type: 'form' | 'survey
   const { page, at } = app;
   await page.goto(at(`sites/studio?type=${type}`));
   expect.ok(await shows(page.getByTestId('ai-studio'), WAIT), `the Studio opens on ${type}s (the page shows: ${await words(page)})`);
-  const note = page.getByTestId('studio-cost');
-  expect.ok(/opens in its builder/i.test(await note.innerText()), `the ${type} says it opens in its builder, with no cost (${await note.innerText()})`);
   await page.getByTestId('studio-prompt').fill(description);
+  expect.equal(await page.getByTestId('studio-cost').count(), 0, `the ${type} shows no cost`);
   const m = mark(h);
   const start = page.getByTestId('studio-start');
   expect.ok(await until(async () => start.isEnabled(), 5_000), `Start can be pressed for a ${type}`);
@@ -208,20 +213,73 @@ async function formFromStudio(h: Harness, expect: Expect, type: 'form' | 'survey
   return app;
 }
 
+async function checkPrivateEditor(h: Harness, expect: Expect) {
+  const made = await home(h, expect, WHO);
+  const { page, at } = await appPage(h, WHO);
+  const scope = { projectId: made.site.id, pageId: made.pageId };
+  const source = expect.done<{ elements: { field: string; id: string }[] }>(await rest(h, WHO).call('sites.canvas.read', scope), 'read the headline');
+  const target = source.elements.find(e => e.field === 'headline')?.id;
+  expect.ok(!!target, 'the headline is editable');
+  const edit = (value: string) => ({ tool: 'sites.work.edit', input: { operations: [{ op: 'set', target, value }] } });
+  const pause = gate();
+  try {
+    await page.goto(at(`sites/${made.site.id}/editor`));
+    await editorOn(expect, page);
+    const canvas = page.frameLocator('[data-testid="site-page"]');
+    const work = page.getByTestId('site-work');
+    const ask = async (prompt: string) => {
+      await canvas.getByText(HERO_WORDS, { exact: true }).first().click({ timeout: WAIT });
+      await page.getByRole('button', { name: 'Ask', exact: true }).click({ timeout: WAIT });
+      await page.locator('.site-pop textarea').fill(prompt);
+      await page.locator('.site-pop').getByRole('button', { name: 'Send' }).click();
+    };
+    const before = mark(h);
+    script(h, [{ ...edit('Late answer'), wait: pause.wait },
+      { tool: 'sites.work.ask', input: { question: 'When are you open?', options: ['Open on Sundays', 'Weekdays only'] } },
+      edit('Open on Sundays'), { text: 'I updated the headline.' }]);
+    await ask('Change the heading');
+    const stop = work.getByRole('button', { name: 'Stop', exact: true });
+    expect.ok(await shows(stop, WAIT), 'Stop shows while the edit runs');
+    expect.ok(await until(async () => mark(h) > before, WAIT), 'the model is working');
+    await stop.click();
+    expect.ok(await until(async () => await work.getAttribute('data-status') === 'stopped', WAIT), 'Stop halts this edit');
+    pause.open();
+    await work.getByRole('button', { name: 'Discard' }).click();
+    await work.waitFor({ state: 'hidden', timeout: WAIT });
+    expect.equal((await getProject(h, expect, made.site.id, WHO)).version, made.version, 'Stop kept the original');
+    await ask('Mention opening hours');
+    const option = work.getByRole('button', { name: 'Open on Sundays' });
+    expect.ok(await shows(option, WAIT), 'the agent asks a question about the change');
+    await option.click();
+    const accept = work.getByRole('button', { name: 'Accept', exact: true });
+    expect.ok(await shows(accept, 60_000), `the change passes its checks (${await words(page)})`);
+    expect.ok(await shows(canvas.getByText('Open on Sundays'), WAIT), 'the private change is visible');
+    expect.equal((await getProject(h, expect, made.site.id, WHO)).version, made.version, 'the change is still private');
+    await accept.click();
+    await work.waitFor({ state: 'hidden', timeout: WAIT });
+    expect.equal((await getProject(h, expect, made.site.id, WHO)).version, made.version + 1, 'accept saves one version');
+  } finally {
+    pause.open();
+    h.fakes.ai.reset();
+    await page.context().close();
+  }
+}
+
 const checks: AttackChecks = {
-  async 'every door opens the AI Studio on its type'({ h, expect }) {
+  async 'Sites opens the Build with AI dialog on the chosen type'({ h, expect }) {
     const { page, at } = await appPage(h, WHO);
     try {
-      const studio = page.getByTestId('ai-studio');
+      const dialog = page.getByRole('dialog', { name: 'Build with AI' });
+      const studio = dialog.getByTestId('ai-studio');
       for (const type of [null, 'website', 'funnel', 'form', 'survey', 'quiz', 'store', 'blog'] as const) {
         await page.goto(at(type ? `sites?type=${type}` : 'sites'));
         const door = page.getByTestId('build-with-ai');
         expect.ok(await shows(door, WAIT), `the Sites list${type ? ` of ${type}s` : ''} offers Build with AI beside New (the page shows: ${await words(page)})`);
         await door.click();
-        expect.ok(await shows(studio, WAIT), `Build with AI${type ? ` on ${type}s` : ''} opens the AI Studio (the page shows: ${await words(page)})`);
+        expect.ok(await shows(studio, WAIT), `Build with AI${type ? ` on ${type}s` : ''} opens the Build with AI dialog (the page shows: ${await words(page)})`);
         expect.equal(await typeOf(studio), type ?? 'website', `on the list's type (${type ?? 'all, which starts on a website'})`);
         expect.equal(await page.getByTestId(`studio-type-${type ?? 'website'}`).getAttribute('aria-checked'), 'true', 'its chip chosen');
-        expect.ok(new URL(page.url()).pathname.endsWith('/sites/studio'), `at Sites › AI Studio (${page.url()})`);
+        expect.ok(new URL(page.url()).pathname.endsWith('/sites'), `staying on the Sites list (${page.url()})`);
       }
       for (const route of ['sites?type=chat-widget', 'sites/chat-widgets']) {
         await page.goto(at(route));
@@ -242,7 +300,7 @@ const checks: AttackChecks = {
       const empty = page.getByTestId('empty-build-with-ai');
       if (await shows(empty, 10_000)) {
         await empty.click();
-        expect.ok(await shows(studio, WAIT), 'the empty list of blogs opens the AI Studio');
+        expect.ok(await shows(studio, WAIT), 'the empty list of blogs opens the Build with AI dialog');
         expect.equal(await typeOf(studio), 'blog', 'on blogs');
       } else {
         expect.ok((await page.locator('[data-testid="project-row"]').count()) > 0, `with no blog the list offers Build with AI in its empty state (the page shows: ${await words(page)})`);
@@ -254,43 +312,39 @@ const checks: AttackChecks = {
         await page.getByTestId('create-project-dialog').waitFor({ state: 'visible', timeout: WAIT });
         await page.getByTestId('choice-ai').click({ timeout: WAIT });
         await page.getByTestId('create-project-next').click({ timeout: WAIT });
-        expect.ok(await shows(studio, WAIT), `New, Create with AI on ${list} opens the AI Studio (the page shows: ${await words(page)})`);
+        expect.ok(await shows(studio, WAIT), `New, Create with AI on ${list} opens the Build with AI dialog (the page shows: ${await words(page)})`);
         expect.equal(await typeOf(studio), type, `on ${type === 'funnel' ? "the list's type" : 'a website, from the whole list'}`);
         expect.equal(await page.getByTestId('studio-prompt').inputValue(), '', 'with the box empty');
       }
       await page.goto(at('sites'));
-      await page.goto(at('sites/studio?type=funnel'));
-      expect.ok(await shows(studio, WAIT), 'the Studio opens again');
+      await page.getByTestId('build-with-ai').click({ timeout: WAIT });
+      expect.ok(await shows(studio, WAIT), 'the dialog opens again');
       expect.equal(await page.getByTestId('studio-prompt').inputValue(), '', 'a later opening starts with an empty box');
-
-      const tabs = page.locator('[data-testid^="module-tab-"]:not([data-testid^="module-tab-menu-"]):not([data-testid="module-tab-more"])');
-      expect.ok(await until(async () => (await tabs.count()) > 1, 15_000), `Sites has a tab row (the page shows: ${await words(page)})`);
-      const ids = await tabs.evaluateAll((all) => all.map((el) => (el as unknown as { getAttribute(n: string): string | null }).getAttribute('data-testid') ?? ''));
-      expect.equal(ids.slice(0, 2), ['module-tab-sites', 'module-tab-sites-studio'], `AI Studio is second in the Sites tab row (${ids.join(', ')})`);
-      await page.goto(at('sites'));
-      await page.getByTestId('module-tab-sites-studio').locator('a').first().click({ timeout: WAIT });
-      expect.ok(await shows(studio, WAIT), `the tab opens the AI Studio (the page shows: ${await words(page)})`);
-
-      await page.goto(at('sites'));
-      expect.ok(await shows(page.getByTestId('build-with-ai'), WAIT), 'the Sites list shows');
+      await page.keyboard.press('Escape');
+      await dialog.waitFor({ state: 'hidden' });
+      expect.ok(await shows(page.getByTestId('module-tab-sites'), WAIT), 'the Sites tab stays available');
+      expect.equal(await page.getByTestId('module-tab-sites-studio').count(), 0, 'there is no separate Studio tab');
       await page.keyboard.press('ControlOrMeta+k');
       const palette = page.getByRole('dialog').first();
       expect.ok(await shows(palette, 10_000), '⌘K opens the search');
-      await page.keyboard.type('AI Studio');
-      const found = palette.getByRole('option', { name: /AI Studio/ }).first();
-      expect.ok(await shows(found, 10_000), `⌘K finds AI Studio (it shows: ${await words(page)})`);
+      await page.keyboard.type('Websites');
+      const found = palette.getByRole('option', { name: /Websites/ }).first();
+      expect.ok(await shows(found, 10_000), `⌘K finds Websites (it shows: ${await words(page)})`);
       await found.click();
-      expect.ok(await shows(studio, WAIT), `picking it opens the AI Studio (the page shows: ${await words(page)})`);
+      await page.getByTestId('build-with-ai').click({ timeout: WAIT });
+      expect.ok(await shows(studio, WAIT), 'Build with AI opens the dialog after keyboard navigation');
+      expect.equal(await typeOf(studio), 'website', 'the Website chip is chosen');
     } finally {
       await page.context().close();
     }
   },
 
-  async 'a website described and started opens in the editor, whose Ask AI ticks off the pages as they fill in'({ h, expect }) {
+  async 'the page editor tracks each page as the website is drafted'({ h, expect }) {
     await funded(h, expect);
     const business = 'Kirkgate Plumbing';
     const writing = gate();
     const { page, studio } = await studioPage(h, expect, 'website');
+    let turn: Promise<void> | undefined;
     const generationReads: number[] = [];
     page.on('request', (request) => {
       if (new URL(request.url()).pathname.endsWith('/api/sites/generations/get')) generationReads.push(Date.now());
@@ -303,7 +357,7 @@ const checks: AttackChecks = {
       const box = page.getByTestId('studio-prompt');
       await box.fill(describe(business));
       const cost = page.getByTestId('studio-cost');
-      expect.ok(await until(async () => /Costs at most/.test(await cost.innerText()), 20_000), `the cost shows before Start (${await cost.innerText()})`);
+      expect.ok(await until(async () => /Up to/.test(await cost.innerText()), 20_000), `the cost shows before Start (${await cost.innerText()})`);
       expect.equal(textCalls(h, since).length, 0, 'the cost asks the model nothing');
       const start = page.getByTestId('studio-start');
       expect.ok(await start.isEnabled(), 'Start can be pressed');
@@ -318,37 +372,38 @@ const checks: AttackChecks = {
       await page.waitForTimeout(5_000);
       expect.ok(generationReads.length - readsFrom >= 2, `it reads the draft every 2 s meanwhile (${generationReads.length - readsFrom} reads in 5 s)`);
       expect.ok(await studio.isVisible(), 'and stays in the Studio');
-      await h.clock.advance(PAST_BACKOFF_MS);
+      turn = h.clock.advance(PAST_BACKOFF_MS);
       expect.ok(await until(async () => /\/sites\/[0-9a-f-]+\/editor/.test(new URL(page.url()).pathname), 60_000), `once the draft has a project the editor opens (at ${page.url()}; the page shows: ${await words(page)})`);
       const editor = await editorOn(expect, page);
       const card = draftCard(editor);
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'running', 30_000), `Ask AI shows the draft being written (the panel shows: ${await panelText(editor)})`);
-      const plan = card.locator('.ed-plan li');
+      expect.ok(await until(async () => (await cardStatus(editor)) === 'running', 30_000), `The editor shows the draft being written (the panel shows: ${await words(editor)})`);
+      const plan = card.locator('.site-steps [data-state]');
       expect.ok(await until(async () => (await plan.count()) === PAGES.length, 15_000), `its plan lists every page (${await card.innerText().catch(() => '')})`);
-      const titles = (await plan.locator('.ed-plan-title').allInnerTexts()).map((t) => t.trim());
+      const titles = (await plan.allInnerTexts()).map((t) => t.trim());
       expect.equal(titles, PAGES.map((p) => p.title), 'by name, in order');
       expect.ok(await until(async () => (await plan.first().getAttribute('data-state')) === 'writing', 15_000), `Home is being written (${await plan.first().getAttribute('data-state')})`);
       expect.equal(await plan.first().getAttribute('aria-current'), 'page', 'and is the page open here');
-      const canvas0 = editor.frameLocator('#preview-frame');
+      const canvas0 = editor.frameLocator('[data-testid="site-page"]');
       expect.ok(await until(async () => /being written with AI/i.test(await words(canvas0, 4_000)), 20_000), `the page in view holds its placeholder until it is written (the canvas shows: ${await words(canvas0)})`);
       expect.ok(await textCalls(h, since).length >= 2, 'the model was asked for the outline again and then for Home');
-      const ask = askAi(editor).locator('textarea');
-      expect.ok(/once the draft is written/i.test((await ask.getAttribute('placeholder')) ?? ''), `the box says asks wait until the draft is written (${await ask.getAttribute('placeholder')})`);
+      const ask = editor.getByRole('button', { name: 'Ask for a change…' });
+      expect.equal(await ask.count(), 0, 'there is no way to start an edit while the first draft is being written');
       const asksSent: string[] = [];
       page.on('request', (request) => {
-        if (new URL(request.url()).pathname.endsWith('/api/sites/studio/ask')) asksSent.push(request.url());
+        if (new URL(request.url()).pathname.endsWith('/api/sites/work/open')) asksSent.push(request.url());
       });
-      await ask.fill('Make the hero say open on Sundays');
-      expect.ok(await askAi(editor).getByRole('button', { name: 'Send', exact: true }).isDisabled(), 'Send is off while the draft is written');
-      await ask.press('Enter');
-      await page.waitForTimeout(2_000);
-      expect.equal(asksSent, [], 'and Enter sends nothing');
-      await ask.fill('');
+      await page.keyboard.press('ControlOrMeta+k');
+      const commands = page.locator('.site-pop');
+      expect.ok(await shows(commands, WAIT), 'the command menu opens');
+      expect.equal(await commands.getByRole('button', { name: 'Ask', exact: true }).count(), 0, 'the keyboard cannot start a competing edit');
+      await page.keyboard.press('Escape');
+      expect.equal(asksSent, [], 'no edit started');
       await shoot(page, 'editor-running', async () => until(async () => (await cardStatus(editor)) === 'running', 60_000));
 
       writing.open();
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'done', 120_000), `the draft ends done (the panel shows: ${await panelText(editor)})`);
-      const canvas = editor.frameLocator('#preview-frame');
+      await turn;
+      expect.ok(await until(async () => (await cardStatus(editor)) === 'done', 120_000), `the draft ends done (the panel shows: ${await words(editor)})`);
+      const canvas = editor.frameLocator('[data-testid="site-page"]');
       expect.ok(
         await until(async () => {
           const shown = await words(canvas, 4_000);
@@ -356,22 +411,24 @@ const checks: AttackChecks = {
         }, 30_000),
         `the page in view fills in with what was written (the canvas shows: ${await words(canvas)})`,
       );
-      expect.ok(/drafted/i.test(await card.innerText()), `Ask AI says the site is drafted (${await card.innerText()})`);
-      await ask.fill('Make the hero say open on Sundays');
-      expect.ok(await until(async () => askAi(editor).getByRole('button', { name: 'Send', exact: true }).isEnabled(), 10_000), 'and the box takes asks again (Send is on)');
-      await ask.fill('');
+      expect.ok(/Ready/i.test(await card.innerText()), `the editor says the site is ready (${await card.innerText()})`);
+      await shoot(page, 'editor-done', async () => shows(page.getByTestId('site-page'), WAIT));
+      if (await card.isVisible()) await card.getByRole('button', { name: 'Close' }).click();
+      await ask.click({ timeout: WAIT });
+      await editor.locator('.site-pop textarea').fill('Make the hero say open on Sundays');
+      expect.ok(await editor.locator('.site-pop').getByRole('button', { name: 'Send', exact: true }).isEnabled(), 'the editor takes asks again');
       const asked = textCalls(h, since).map((c) => {
         const page = /Write the [a-z-]+ page "([^"]+)"/.exec(c.prompt)?.[1];
         return [c.result, page ?? (c.prompt.includes('Here is a drafted ') ? 'review' : c.prompt.slice(0, 30))];
       });
       console.log(`NOTE the website draft's text calls: ${JSON.stringify(asked)}`);
-      await shoot(page, 'editor-done', async () => until(async () => (await cardStatus(editor)) === 'done', 60_000));
       const projectId = /\/sites\/([0-9a-f-]+)\/editor/.exec(new URL(page.url()).pathname)?.[1] ?? '';
       const site = await getProject(h, expect, projectId, WHO);
       expect.equal(site.pages.map((p) => p.path), PAGES.map((p) => p.path), 'the website has the pages planned');
       expect.equal(site.type, 'website', 'as a website');
     } finally {
       writing.open();
+      await turn;
       h.fakes.ai.reset();
       await page.context().close();
     }
@@ -385,7 +442,7 @@ const checks: AttackChecks = {
       script(h, [{ fail: true }, outlineOf(business, PAGES), ...pagesFrom(0)]);
       await page.getByTestId('studio-prompt').fill(describe(business));
       const cost = page.getByTestId('studio-cost');
-      expect.ok(await until(async () => /Costs at most/.test(await cost.innerText()), 20_000), `the cost shows (${await cost.innerText()})`);
+      expect.ok(await until(async () => /Up to/.test(await cost.innerText()), 20_000), `the cost shows (${await cost.innerText()})`);
       await page.getByTestId('studio-start').click();
       const planning = page.getByTestId('studio-planning');
       expect.ok(await shows(planning, 60_000), `the Studio shows the website being planned (the page shows: ${await words(page)})`);
@@ -443,7 +500,7 @@ const checks: AttackChecks = {
     const { page, at } = await appPage(h, WHO);
     try {
       for (const { type, template, paths } of [
-        { type: 'website', template: 'Local business', paths: ['/', '/services', '/contact'] },
+        { type: 'website', template: 'Local service', paths: ['/', '/services', '/contact'] },
         { type: 'funnel', template: 'Lead magnet funnel', paths: ['/', '/thank-you'] },
       ] as const) {
         await page.goto(at(`sites/studio?type=${type}`));
@@ -472,14 +529,14 @@ const checks: AttackChecks = {
     }
   },
 
-  async "a stopped draft's Retry and Discard work in the editor"({ h, expect }) {
+  async "a stopped draft's Retry and Discard work on the canvas"({ h, expect }) {
     const retried = await stoppedDraft(h, expect, 'Roundhay Roofing');
     const { page, at } = await appPage(h, WHO);
     try {
       await page.goto(at(`sites/${retried.projectId}/editor`));
       const editor = await editorOn(expect, page);
       const card = draftCard(editor);
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 30_000), `Ask AI says the draft stopped (the panel shows: ${await panelText(editor)})`);
+      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 30_000), `The editor says the draft stopped (the panel shows: ${await words(editor)})`);
       expect.ok(/too long|stopped|could not/i.test(await card.innerText()), `in plain words, saying why (${await card.innerText()})`);
       expect.ok(/Home/.test(await card.innerText()), 'and what was kept');
       const retry = card.getByRole('button', { name: 'Retry', exact: true });
@@ -488,8 +545,8 @@ const checks: AttackChecks = {
       await shoot(page, 'editor-stopped', async () => until(async () => (await cardStatus(editor)) === 'failed', 60_000));
       script(h, pagesFrom(1));
       await retry.click();
-      expect.ok(await until(async () => ['running', 'done'].includes(await cardStatus(editor)), 30_000), `Retry goes on with the draft (the panel shows: ${await panelText(editor)})`);
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'done', 120_000), `until it is done (the panel shows: ${await panelText(editor)})`);
+      expect.ok(await until(async () => ['running', 'done'].includes(await cardStatus(editor)), 30_000), `Retry goes on with the draft (the panel shows: ${await words(editor)})`);
+      expect.ok(await until(async () => (await cardStatus(editor)) === 'done', 120_000), `until it is done (the panel shows: ${await words(editor)})`);
       expect.equal((await draftOf(h, expect, retried.id)).status, 'done', 'the draft is done');
     } finally {
       h.fakes.ai.reset();
@@ -501,9 +558,9 @@ const checks: AttackChecks = {
     try {
       await second.page.goto(second.at(`sites/${dropped.projectId}/editor`));
       const editor = await editorOn(expect, second.page);
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 30_000), `Ask AI says the draft stopped (the panel shows: ${await panelText(editor)})`);
+      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 30_000), `The editor says the draft stopped (the panel shows: ${await words(editor)})`);
       await draftCard(editor).getByRole('button', { name: 'Discard', exact: true }).click();
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'discarded', 30_000), `Discard lets the draft go (the panel shows: ${await panelText(editor)})`);
+      expect.ok(await until(async () => !(await draftCard(editor).isVisible()), 30_000), `Discard lets the draft go (the panel shows: ${await words(editor)})`);
       expect.equal((await draftOf(h, expect, dropped.id)).status, 'discarded', 'the draft is discarded');
       expect.ok(!(await draftsListed(h, expect)).some((g) => g.id === dropped.id), 'and off the recent drafts');
       const kept = await getProject(h, expect, dropped.projectId, WHO);
@@ -551,7 +608,7 @@ const checks: AttackChecks = {
     expect.ok(!/\b(and|or|so|but)\.(\s|$)/.test(error), `why it stopped is a whole sentence, never cut after a joining word (${error})`);
   },
 
-  async "a stopped draft's card agrees with the draft on what is charged"({ h, expect }) {
+  async "a stopped draft's canvas card explains what was charged"({ h, expect }) {
     const stopped = await stoppedDraft(h, expect, 'Farsley Fencing');
     h.fakes.ai.reset();
     const error = (await draftOf(h, expect, stopped.id)).error ?? '';
@@ -559,10 +616,11 @@ const checks: AttackChecks = {
     try {
       await page.goto(at(`sites/${stopped.projectId}/editor`));
       const editor = await editorOn(expect, page);
-      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 30_000), `Ask AI says the draft stopped (the panel shows: ${await panelText(editor)})`);
+      expect.ok(await until(async () => (await cardStatus(editor)) === 'failed', 30_000), `The editor says the draft stopped (the panel shows: ${await words(editor)})`);
       const said = (await draftCard(editor).innerText()).replace(/\s+/g, ' ');
       const charged = /(saved and charged|is charged|kept and charged)/i.test(error);
       expect.ok(charged, `given a stop whose words say what it kept was charged (${error})`);
+      expect.ok(/charged/i.test(said), `the card explains the charge (${said})`);
       expect.ok(!/Nothing is charged until the draft is delivered/i.test(said), `the card does not then say nothing is charged (${said})`);
     } finally {
       await page.context().close();
@@ -579,7 +637,7 @@ const checks: AttackChecks = {
         script(h, [{ fail: true }, { tooLong: true }]);
         await box.fill(words_);
         const cost = page.getByTestId('studio-cost');
-        expect.ok(await until(async () => /Costs at most/.test(await cost.innerText()), 20_000), `${what}: the cost shows (${await cost.innerText()})`);
+        expect.ok(await until(async () => /Up to/.test(await cost.innerText()), 20_000), `${what}: the cost shows (${await cost.innerText()})`);
         await page.getByTestId('studio-start').click();
         const planning = page.getByTestId('studio-planning');
         expect.ok(await shows(planning, 60_000), `${what}: the Studio shows the draft being planned (the page shows: ${await words(page)})`);
@@ -603,18 +661,19 @@ const checks: AttackChecks = {
     }
   },
 
-  async "the editor's box is drawn as every AI box is"({ h, expect }) {
+  async "the page editor frames its Ask box with rounded corners"({ h, expect }) {
     const made = await home(h, expect, WHO);
     const { page, at } = await appPage(h, WHO);
     try {
       await page.goto(at(`sites/${made.site.id}/editor`));
       const editor = await editorOn(expect, page);
-      const box = askAi(editor).locator('textarea');
+      await editor.getByRole('button', { name: 'Ask for a change…' }).click({ timeout: WAIT });
+      const box = editor.locator('.site-pop textarea');
       expect.ok(await shows(box, 15_000), 'the Ask AI box shows');
       const look = await box.evaluate((el) => {
         type El = { parentElement: El | null };
         const view = globalThis as unknown as { getComputedStyle(e: El): { borderTopWidth: string; borderTopStyle: string; borderTopLeftRadius: string; fontSize: string } };
-        const frame = (el as unknown as El).parentElement;
+        const frame = el as unknown as El;
         const outer = frame ? view.getComputedStyle(frame) : null;
         return { border: outer ? `${outer.borderTopWidth} ${outer.borderTopStyle}` : '', radius: outer?.borderTopLeftRadius ?? '', font: view.getComputedStyle(el as unknown as El).fontSize };
       });
@@ -679,13 +738,14 @@ const checks: AttackChecks = {
     expect.ok(!read.ok && read.error.code === 'not_found', `reading Acme's draft from Birch is not found (${JSON.stringify(read).slice(0, 200)})`);
   },
 
-  async "the editor's box keeps its pictures, picked parts, Stop and questions back"({ h, expect }) {
+  async "the page editor stops and reviews private changes and the legacy editor keeps picture and microphone controls"({ h, expect }) {
+    await checkPrivateEditor(h, expect);
     const made = await home(h, expect, WHO);
     const { page, at } = await appPage(h, WHO);
     let release: () => void = () => undefined;
     try {
-      await page.goto(at(`sites/${made.site.id}/editor`));
-      const editor = await editorOn(expect, page);
+      await page.goto(at(`sites/${made.site.id}/editor?legacy=1`));
+      const editor = await legacyEditorOn(expect, page);
       const panel = askAi(editor);
       const box = panel.locator('textarea');
       const chips = panel.getByTestId('ed-ask-chip');
@@ -767,8 +827,8 @@ const checks: AttackChecks = {
     const blocked = await appPage(h, WHO);
     await blocked.page.addInitScript({ content: microphone({ deny: 'NotAllowedError' }) });
     try {
-      await blocked.page.goto(blocked.at(`sites/${made.site.id}/editor`));
-      const editor = await editorOn(expect, blocked.page);
+      await blocked.page.goto(blocked.at(`sites/${made.site.id}/editor?legacy=1`));
+      const editor = await legacyEditorOn(expect, blocked.page);
       const panel = askAi(editor);
       const box = panel.locator('textarea');
       await box.fill('Make the hero calmer');
@@ -786,7 +846,7 @@ const checks: AttackChecks = {
     try {
       await page.getByTestId('studio-prompt').fill('A family plumber in Leeds with a quote form.');
       const cost = page.getByTestId('studio-cost');
-      expect.ok(await until(async () => /Costs at most/.test(await cost.innerText()), 20_000), `the cost shows (${await cost.innerText()})`);
+      expect.ok(await until(async () => /Up to/.test(await cost.innerText()), 20_000), `the cost shows (${await cost.innerText()})`);
       await page.getByRole('heading', { name: 'AI Studio' }).first().click({ force: true }).catch(() => undefined);
       await page.locator('body').focus().catch(() => undefined);
       const stops: { id: string; look: string; tag: string }[] = [];

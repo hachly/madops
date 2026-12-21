@@ -558,7 +558,7 @@ const bound = {
       const says = async (where: string) => {
         const shown = await page.getByText(NO_NETWORK).first().waitFor({ state: 'visible', timeout: WAIT }).then(() => true, () => false);
         const text = (await page.locator('body').textContent()) ?? '';
-        expect.ok(shown && /whoever runs this platform sets up/i.test(text), `${where} says no ad network is set up on this platform yet, and who sets it up`);
+        expect.ok(shown && /whoever runs this platform to set up/i.test(text), `${where} says no ad network is set up on this platform yet, and who sets it up`);
       };
       await page.getByTestId('ads-settings-empty').waitFor({ state: 'visible', timeout: WAIT });
       await says("'Settings'");

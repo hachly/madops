@@ -7,6 +7,7 @@ import { Link } from '@tanstack/react-router';
 import { Bell, Plus, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { ReadCache, useApi, useToolQuery } from '../api/api-context.tsx';
+import { useAllowed } from '../api/boot.ts';
 import { useApp } from '../app-context.tsx';
 import { useChange } from '../records/page/side-cards.tsx';
 import { taskKind } from '../records/kinds.ts';
@@ -19,17 +20,19 @@ export function StatusCard({ task, onSaved }: { task: Task; onSaved: (task: Task
   const { t, format } = useApp();
   const api = useApi();
   const change = useChange();
+  const { allowed } = useAllowed(['tasks.update']);
   const statuses = useToolQuery('tasks.statuses.get', task.projectId ? { projectId: task.projectId } : {});
   const after = (result: Task | null) => {
     api.cache.invalidate(...TASK_READS);
     onSaved(result);
   };
   return (
-    <Card title={t('records.task.field.status')} data-testid="status-card">
+    <Card data-testid="status-card">
       <div className="flex flex-col px-3 py-2">
         <FieldRow label={t('records.task.field.status')} htmlFor="task-status">
           {statuses.data ? (
             <Select
+              disabled={!allowed?.has('tasks.update')}
               value={task.statusId}
               onValueChange={(statusId) => {
                 const status = statuses.data?.statuses.find((s) => s.id === statusId);
@@ -65,6 +68,7 @@ export function AssigneesCard({ task, onSaved }: { task: Task; onSaved: (task: T
   const { t } = useApp();
   const api = useApi();
   const change = useChange();
+  const { allowed } = useAllowed(['tasks.update']);
   const me = api.session.userId;
   const current = task.assigneeIds;
   if (current === undefined) return null;
@@ -76,22 +80,24 @@ export function AssigneesCard({ task, onSaved }: { task: Task; onSaved: (task: T
         <span data-testid="assignees">
           <UserIdsValue ids={current} />
         </span>
-        <Button
-          size="sm"
-          onClick={() =>
-            void change({
-              tool: 'tasks.update',
-              input: { id: task.id, version: task.version, assigneeIds },
-              done: mine ? t('tasks.unassigned') : t('tasks.assigned'),
-              after: (result) => {
-                api.cache.invalidate(...TASK_READS);
-                onSaved(result);
-              },
-            })
-          }
-        >
-          {mine ? t('tasks.unassignMe') : t('records.owner.assignMe')}
-        </Button>
+        {allowed?.has('tasks.update') ? (
+          <Button
+            size="sm"
+            onClick={() =>
+              void change({
+                tool: 'tasks.update',
+                input: { id: task.id, version: task.version, assigneeIds },
+                done: mine ? t('tasks.unassigned') : t('tasks.assigned'),
+                after: (result) => {
+                  api.cache.invalidate(...TASK_READS);
+                  onSaved(result);
+                },
+              })
+            }
+          >
+            {mine ? t('tasks.unassignMe') : t('records.owner.assignMe')}
+          </Button>
+        ) : null}
       </div>
     </Card>
   );
@@ -101,6 +107,8 @@ export function WaitsCard({ task, subAccountId, onSaved }: { task: Task; subAcco
   const { t, format } = useApp();
   const api = useApi();
   const change = useChange();
+  const { allowed } = useAllowed(['tasks.dependencies.add', 'tasks.dependencies.remove']);
+  const canAdd = allowed?.has('tasks.dependencies.add');
   const [waits, setWaits] = useState<{ on: Awaited<ReturnType<typeof seenWaits>>; blocks: Awaited<ReturnType<typeof seenWaits>> } | null>(null);
   const [adding, setAdding] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -150,7 +158,7 @@ export function WaitsCard({ task, subAccountId, onSaved }: { task: Task; subAcco
         {w.title}
       </Link>
       <Badge tone={w.done ? 'success' : 'warning'}>{w.done ? t('tasks.state.done') : t('tasks.state.open')}</Badge>
-      {removable ? (
+      {removable && allowed?.has('tasks.dependencies.remove') ? (
         <Button variant="ghost" size="icon-sm" aria-label={t('tasks.waits.remove', { title: w.title ?? '' })} onClick={() => remove(w)} data-testid="wait-remove">
           <Icon icon={X} size="sm" />
         </Button>
@@ -168,14 +176,14 @@ export function WaitsCard({ task, subAccountId, onSaved }: { task: Task; subAcco
     <Card
       title={t('tasks.waits.title')}
       data-testid="waits-card"
-      actions={
+      actions={canAdd ? (
         <Button variant="ghost" size="icon-sm" aria-label={t('tasks.waits.add')} aria-expanded={adding} onClick={() => setAdding((open) => !open)} data-testid="wait-add">
           <Icon icon={Plus} size="sm" />
         </Button>
-      }
+      ) : null}
     >
       <div className="flex flex-col gap-2 p-1">
-        {adding ? (
+        {canAdd && adding ? (
           <div className="flex flex-col gap-1 px-2 pt-1">
             <RecordPicker kind={pickKind} value={null} onChange={(id) => add(id === task.id ? null : id)} label={t('tasks.waits.pick')} id="wait-pick" />
             {error ? <p className="text-small text-danger" role="alert">{error}</p> : null}
@@ -220,6 +228,8 @@ export function RemindersCard({ task, onSaved }: { task: Task; onSaved: (result:
   const { t, format } = useApp();
   const api = useApi();
   const change = useChange();
+  const { allowed } = useAllowed(['tasks.reminders.set']);
+  const canSet = allowed?.has('tasks.reminders.set');
   const current = [...(task.reminders ?? [])].sort((a, b) => a.minutesBefore - b.minutesBefore);
   const free = REMINDER_CHOICES.filter((m) => !current.some((r) => r.minutesBefore === m));
   const [choice, setChoice] = useState<string>('');
@@ -253,22 +263,24 @@ export function RemindersCard({ task, onSaved }: { task: Task; onSaved: (result:
               <li key={r.minutesBefore} className="flex h-row items-center gap-2" data-testid="reminder">
                 <Icon icon={Bell} size="sm" className="text-text-muted" />
                 <span className="min-w-0 flex-1 truncate text-body text-text">{words(r.minutesBefore)}</span>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={t('tasks.reminders.remove', { when: words(r.minutesBefore) })}
-                  onClick={() => set(current.filter((x) => x.minutesBefore !== r.minutesBefore), t('tasks.reminders.removed', { when: words(r.minutesBefore) }))}
-                  data-testid="reminder-remove"
-                >
-                  <Icon icon={X} size="sm" />
-                </Button>
+                {canSet ? (
+                  <Button
+                    variant="ghost"
+                    size="icon-sm"
+                    aria-label={t('tasks.reminders.remove', { when: words(r.minutesBefore) })}
+                    onClick={() => set(current.filter((x) => x.minutesBefore !== r.minutesBefore), t('tasks.reminders.removed', { when: words(r.minutesBefore) }))}
+                    data-testid="reminder-remove"
+                  >
+                    <Icon icon={X} size="sm" />
+                  </Button>
+                ) : null}
               </li>
             ))}
           </ul>
         ) : (
           <p className="text-small text-text-muted">{t('tasks.reminders.none')}</p>
         )}
-        {free.length && current.length < 10 ? (
+        {canSet && free.length && current.length < 10 ? (
           <Select
             value={choice}
             onValueChange={(value) => {
@@ -311,6 +323,7 @@ export function RepeatCard({ task }: { task: Task }) {
   const { zone } = useBusinessZone();
   const api = useApi();
   const change = useChange();
+  const { allowed } = useAllowed(['tasks.recurrences.create', 'tasks.recurrences.update', 'tasks.recurrences.delete']);
   const key = ReadCache.key('tasks.series.made', { taskId: task.id });
   const [, rerender] = useState(0);
   useEffect(() => api.cache.subscribe(key, () => rerender((n) => n + 1)), [api.cache, key]);
@@ -318,6 +331,7 @@ export function RepeatCard({ task }: { task: Task }) {
   const [frequency, setFrequency] = useState<Frequency>('WEEKLY');
   const [startsOn, setStartsOn] = useState(() => new Date().toISOString().slice(0, 10));
 
+  if (!series && !allowed?.has('tasks.recurrences.create')) return null;
   const keep = (result: Series | null) => api.cache.set(key, result && result.deletedAt === null ? result : null);
   const frequencyOf = (rule: string) => FREQUENCIES.find((f) => rule.startsWith(`FREQ=${f}`)) ?? 'WEEKLY';
 
@@ -335,33 +349,37 @@ export function RepeatCard({ task }: { task: Task }) {
               <Mono data-testid="series-next">{series.nextAt ? format.dateTime(new Date(series.nextAt)) : t('tasks.repeat.noNext')}</Mono>
             </p>
             <div className="flex gap-1">
-              <Button
-                size="sm"
-                onClick={() =>
-                  void change({
-                    tool: 'tasks.recurrences.update',
-                    input: { id: series.id, active: !series.active },
-                    done: series.active ? t('tasks.repeat.pausedDone') : t('tasks.repeat.resumedDone'),
-                    after: (result) => keep(result ?? { ...series }),
-                  })
-                }
-              >
-                {series.active ? t('tasks.repeat.pause') : t('tasks.repeat.resume')}
-              </Button>
-              <Button
-                size="sm"
-                variant="ghost"
-                onClick={() =>
-                  void change({
-                    tool: 'tasks.recurrences.delete',
-                    input: { id: series.id },
-                    done: t('tasks.repeat.stopped'),
-                    after: (result) => keep(result ? null : series),
-                  })
-                }
-              >
-                {t('tasks.repeat.stop')}
-              </Button>
+              {allowed?.has('tasks.recurrences.update') ? (
+                <Button
+                  size="sm"
+                  onClick={() =>
+                    void change({
+                      tool: 'tasks.recurrences.update',
+                      input: { id: series.id, active: !series.active },
+                      done: series.active ? t('tasks.repeat.pausedDone') : t('tasks.repeat.resumedDone'),
+                      after: (result) => keep(result ?? { ...series }),
+                    })
+                  }
+                >
+                  {series.active ? t('tasks.repeat.pause') : t('tasks.repeat.resume')}
+                </Button>
+              ) : null}
+              {allowed?.has('tasks.recurrences.delete') ? (
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  onClick={() =>
+                    void change({
+                      tool: 'tasks.recurrences.delete',
+                      input: { id: series.id },
+                      done: t('tasks.repeat.stopped'),
+                      after: (result) => keep(result ? null : series),
+                    })
+                  }
+                >
+                  {t('tasks.repeat.stop')}
+                </Button>
+              ) : null}
             </div>
           </>
         ) : (

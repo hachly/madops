@@ -10,14 +10,8 @@ import { ModulePage } from '../pages/module-page.tsx';
 export function ConversationsScreen() {
   const { subAccountId } = useParams({ from: '/s/$subAccountId/conversations' });
   const { to } = useSearch({ from: '/s/$subAccountId/conversations' });
+  const selected = useParams({ from: '/s/$subAccountId/conversations/$conversationId', shouldThrow: false });
   const api = useOptionalApi();
   if (!api) return <ModulePage module="conversations" />;
-  return <ConversationsPage key={subAccountId} subAccountId={subAccountId} conversationId={null} newFor={to ?? null} />;
-}
-
-export function ConversationScreen() {
-  const { subAccountId, conversationId } = useParams({ from: '/s/$subAccountId/conversations/$conversationId' });
-  const api = useOptionalApi();
-  if (!api) return <ModulePage module="conversations" />;
-  return <ConversationsPage key={subAccountId} subAccountId={subAccountId} conversationId={conversationId} />;
+  return <ConversationsPage key={subAccountId} subAccountId={subAccountId} conversationId={selected?.conversationId ?? null} newFor={selected ? null : to ?? null} />;
 }

@@ -3,7 +3,7 @@
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
 import { Button, Checkbox, Dialog, DialogContent, EmptyState, FieldRow, Icon, Input, Label, Menu, MenuContent, MenuItem, MenuTrigger, Notice, Select, SelectContent, SelectItem, SelectTrigger, SelectValue, Skeleton, Switch, Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@mados/ui';
-import { Copy, DoorOpen, Layers, MoreHorizontal, Trash2 } from 'lucide-react';
+import { Copy, MoreHorizontal, Trash2 } from 'lucide-react';
 import { useState, type ReactNode } from 'react';
 import { useToolQuery } from '../../api/api-context.tsx';
 import type { ToolCallError } from '../../api/tools.ts';
@@ -86,7 +86,7 @@ export function TrashList() {
   const restore = (cal: CalendarRow) => void change({ tool: 'calendars.restore', input: { id: cal.id }, manage: true, done: () => t('calendars.extras.restored', { name: cal.name }), refresh: REFRESH });
   if (query.error) return <ReadError error={query.error} onRetry={() => void query.refresh()} />;
   if (!query.data) return <Skeleton className="h-24 w-full" />;
-  if (query.data.calendars.length === 0) return <EmptyState icon={Trash2} title={t('calendars.extras.trashEmpty')} description={t('calendars.extras.trashEmptyDescription')} data-testid="calendar-trash-empty" />;
+  if (query.data.calendars.length === 0) return <EmptyState icon={Trash2} title={t('calendars.extras.trashEmpty')} data-testid="calendar-trash-empty" />;
   return (
     <div className="overflow-x-auto">
       <Table aria-label={t('calendars.extras.trash')}>
@@ -131,7 +131,6 @@ export function GroupsList({ calendars, creating, onClosed }: { calendars: reado
     <>
       {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       {!query.data && !query.error ? <Skeleton className="h-24 w-full" /> : null}
-      {query.data && query.data.groups.length === 0 ? <EmptyState icon={Layers} title={t('calendars.extras.groupsEmpty')} description={t('calendars.extras.groupsEmptyDescription')} data-testid="calendar-groups-empty" /> : null}
       {query.data && query.data.groups.length > 0 ? (
         <div className="overflow-x-auto">
           <Table aria-label={t('calendars.extras.groups')}>
@@ -250,7 +249,6 @@ export function ResourcesList({ creating, onClosed }: { creating: boolean; onClo
     <>
       {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
       {!query.data && !query.error ? <Skeleton className="h-24 w-full" /> : null}
-      {query.data && query.data.resources.length === 0 ? <EmptyState icon={DoorOpen} title={t('calendars.extras.resourcesEmpty')} description={t('calendars.extras.resourcesEmptyDescription')} data-testid="calendar-resources-empty" /> : null}
       {query.data && query.data.resources.length > 0 ? (
         <div className="overflow-x-auto">
           <Table aria-label={t('calendars.extras.resources')}>
@@ -335,7 +333,7 @@ function ResourceDialog({ open, resource, onClose }: { open: boolean; resource: 
         <Input id="resource-name" autoFocus value={name} onChange={(e) => setName(e.target.value)} data-testid="resource-name" />
       </FieldRow>
       <span className="text-small text-text-muted">{t('calendars.extras.hoursIn', { zone: hours.timeZone })}</span>
-      <WeeklyWindows hours={hours} onChange={setHours} idPrefix="resource-day" />
+      <WeeklyWindows hours={hours} onChange={setHours} schedule={name.trim() || t('calendars.extras.newResource')} idPrefix="resource-day" />
     </FormDialog>
   );
 }
@@ -386,22 +384,33 @@ const ANY_ACCOUNT = 'any';
 export function ChannelAccountPicker({ channel, value, onChange, label, testId }: { channel: string; value: string | null; onChange: (id: string | null) => void; label: string; testId?: string }) {
   const { t } = useApp();
   const accounts = useToolQuery('channel-accounts.list', channel === 'email' ? null : { channel });
-  const list = accounts.data?.channelAccounts ?? [];
-  if (channel === 'email' || (list.length === 0 && value === null)) return null;
+  if (channel === 'email') return null;
+  if (accounts.error) return <ReadError error={accounts.error} onRetry={() => void accounts.refresh()} />;
+  if (!accounts.data) return null;
+  const list = accounts.data.channelAccounts.filter((a) => channel !== 'sms' || (a.status === 'healthy' && a.abilities.includes('sms')));
+  if (list.length === 0 && value === null && channel !== 'sms') return null;
+  const unavailable = value !== null && !list.some((a) => a.id === value);
   return (
-    <Select value={value ?? ANY_ACCOUNT} onValueChange={(v) => onChange(v === ANY_ACCOUNT ? null : v)}>
-      <SelectTrigger className="w-full sm:w-56" aria-label={label} {...(testId ? { 'data-testid': testId } : {})}>
-        <SelectValue />
-      </SelectTrigger>
-      <SelectContent>
-        <SelectItem value={ANY_ACCOUNT}>{t('calendars.extras.anyAccount')}</SelectItem>
-        {value !== null && !list.some((a) => a.id === value) ? <SelectItem value={value}>{t('calendars.extras.savedAccount')}</SelectItem> : null}
-        {list.map((a) => (
-          <SelectItem key={a.id} value={a.id}>
-            {a.address ? t('calendars.extras.accountAt', { name: a.displayName ?? a.name, address: a.address }) : (a.displayName ?? a.name)}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </Select>
+    <>
+      <Select disabled={list.length === 0 && value === null} value={value ?? ANY_ACCOUNT} onValueChange={(v) => onChange(v === ANY_ACCOUNT ? null : v)}>
+        <SelectTrigger className="w-full sm:w-56" aria-label={label} {...(testId ? { 'data-testid': testId } : {})}>
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectItem value={ANY_ACCOUNT}>{t('calendars.extras.anyAccount')}</SelectItem>
+          {unavailable ? <SelectItem value={value}>{t('calendars.extras.savedAccount')}</SelectItem> : null}
+          {list.map((a) => (
+            <SelectItem key={a.id} value={a.id}>
+              {a.address ? t('calendars.extras.accountAt', { name: a.displayName ?? a.name, address: a.address }) : (a.displayName ?? a.name)}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {channel === 'sms' && (list.length === 0 || unavailable) ? (
+        <div className="w-full" role="alert">
+          <Notice tone="warning" title={t(list.length === 0 ? 'calendars.extras.noSmsAccount' : 'calendars.extras.unavailableSmsAccount')} />
+        </div>
+      ) : null}
+    </>
   );
 }

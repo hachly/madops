@@ -2,9 +2,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createHash, randomBytes, randomInt } from 'node:crypto';
+import { createHash } from 'node:crypto';
 import { RelayRefusal, defineSeam, type RelayConnector } from '@mados/relay';
-import { monthPrice } from './prices.ts';
 import type { Ability, NumberType } from './schemas.ts';
 
 export interface OfferedNumber {
@@ -37,21 +36,6 @@ export interface ReviewAnswer {
   unknown?: true;
   mock?: true;
   inPlace?: true;
-}
-
-export interface ReviewProblem {
-  errorCode: string | null;
-  description: string;
-  fields: string[];
-}
-
-export interface CampaignLimit {
-  carrier: string;
-  perSecond: number | null;
-  perMinute: number | null;
-  perDay: number | null;
-  tier: string | null;
-  shared: boolean;
 }
 
 export interface CallLegRequest {
@@ -289,68 +273,6 @@ export function relayCarrier(connector: RelayConnector, options: RelayCarrierOpt
   return carrier as unknown as Carrier;
 }
 
-const COUNTRIES: readonly [string, string][] = [
-  ['353', 'IE'],
-  ['351', 'PT'],
-  ['358', 'FI'],
-  ['420', 'CZ'],
-  ['971', 'AE'],
-  ['972', 'IL'],
-  ['20', 'EG'],
-  ['27', 'ZA'],
-  ['30', 'GR'],
-  ['31', 'NL'],
-  ['32', 'BE'],
-  ['33', 'FR'],
-  ['34', 'ES'],
-  ['36', 'HU'],
-  ['39', 'IT'],
-  ['40', 'RO'],
-  ['41', 'CH'],
-  ['43', 'AT'],
-  ['44', 'GB'],
-  ['45', 'DK'],
-  ['46', 'SE'],
-  ['47', 'NO'],
-  ['48', 'PL'],
-  ['49', 'DE'],
-  ['51', 'PE'],
-  ['52', 'MX'],
-  ['54', 'AR'],
-  ['55', 'BR'],
-  ['56', 'CL'],
-  ['57', 'CO'],
-  ['60', 'MY'],
-  ['61', 'AU'],
-  ['62', 'ID'],
-  ['63', 'PH'],
-  ['64', 'NZ'],
-  ['65', 'SG'],
-  ['66', 'TH'],
-  ['81', 'JP'],
-  ['82', 'KR'],
-  ['84', 'VN'],
-  ['86', 'CN'],
-  ['90', 'TR'],
-  ['91', 'IN'],
-  ['1', 'US'],
-  ['7', 'KZ'],
-];
-
-
-
-export function countryOf(number: string): string | null {
-  const digits = number.replace(/^\+/, '');
-  for (const [code, country] of COUNTRIES) if (digits.startsWith(code)) return country;
-  return null;
-}
-
-const TOLL_FREE = /^\+18(00|33|44|55|66|77|88)/;
-
-export function numberTypeOf(number: string): NumberType {
-  return TOLL_FREE.test(number) ? 'toll-free' : countryOf(number) !== 'US' && /^\+447/.test(number) ? 'mobile' : 'local';
-}
-
 const SIMULATED_DOCUMENTS: Readonly<Record<string, { label: string; description: string }>> = {
   'proof-of-address': { label: 'Proof of address', description: 'A utility bill or bank statement for the business address from the last 3 months.' },
   'business-registration': { label: 'Business registration', description: "The business's registration certificate or an extract from the business register." },
@@ -368,128 +290,5 @@ export function simulatedRequirements(country: string): BundleRequirements | nul
     }),
     nameField: null,
     addressIn: country,
-  };
-}
-
-export interface SimulatedCarrierOptions {
-  reviews?: 'approve' | 'pending';
-  unavailable?: readonly string[];
-}
-
-export function simulatedCarrier(options: SimulatedCarrierOptions = {}): Carrier {
-  const unavailable = new Set(options.unavailable ?? []);
-  const codes = new Map<string, string>();
-  const verifications = new Map<string, string>();
-  const ref = (prefix: string) => `${prefix}_${randomBytes(8).toString('hex')}`;
-  const sold = new Map<string, { number: string; account: string }>();
-  const holding = new Map<string, string>();
-  const senderNames = new Map<string, { name: string; ref: string }>();
-  const offered = (number: string): OfferedNumber | null => {
-    if (!/^\+[1-9]\d{6,14}$/.test(number) || unavailable.has(number)) return null;
-    const country = countryOf(number);
-    if (country === null) return null;
-    const type = numberTypeOf(number);
-    const abilities: Ability[] = type === 'toll-free' ? ['sms', 'voice'] : ['sms', 'mms', 'voice'];
-    return { number, country, type, abilities, region: null, monthlyPriceMicros: monthPrice(type) };
-  };
-  return {
-    provider: 'simulated',
-    openAccount: (subAccountId) => Promise.resolve({ account: `AC_${subAccountId.replace(/-/g, '')}`, secret: randomBytes(24).toString('hex') }),
-    search(query) {
-      const out: OfferedNumber[] = [];
-      const code = COUNTRIES.find(([, country]) => country === query.country)?.[0];
-      if (code === undefined || query.locality !== undefined) return Promise.resolve(out);
-      const area = query.type === 'toll-free' ? '833' : (query.areaCode ?? (code === '1' ? '202' : '20'));
-      for (let n = 0; out.length < query.limit && n < 9000; n++) {
-        const tail = String(123 + n).padStart(4, '0');
-        const number = code === '1' ? `+1${area}555${tail}` : `+${code}${area}7123${tail}`;
-        const found = offered(number);
-        if (!found) continue;
-        if (query.contains !== undefined && !number.includes(query.contains.replace(/\D/g, ''))) continue;
-        if (query.type !== undefined && found.type !== query.type) continue;
-        if (query.abilities?.some((a) => !found.abilities.includes(a))) continue;
-        out.push(found);
-      }
-      return Promise.resolve(out);
-    },
-    offered: (number) => Promise.resolve(offered(number)),
-    buy(number, { account }) {
-      const held = holding.get(number);
-      if (held !== undefined) return Promise.resolve(sold.get(held)?.account === account ? { ok: true as const, ref: held } : { ok: false as const, reason: 'The carrier has already sold this number.' });
-      if (!offered(number)) return Promise.resolve({ ok: false as const, reason: 'The carrier does not offer this number.' });
-      const id = ref('PN');
-      sold.set(id, { number, account });
-      holding.set(number, id);
-      return Promise.resolve({ ok: true as const, ref: id });
-    },
-    release(id) {
-      const found = sold.get(id);
-      if (found && holding.get(found.number) === id) holding.delete(found.number);
-      return Promise.resolve();
-    },
-    restore(id) {
-      const found = sold.get(id);
-      if (!found) return Promise.resolve(true);
-      const held = holding.get(found.number);
-      if (held !== undefined && held !== id) return Promise.resolve(false);
-      holding.set(found.number, id);
-      return Promise.resolve(true);
-    },
-    move(id, account) {
-      const found = sold.get(id);
-      if (found) found.account = account;
-      return Promise.resolve({ ok: true as const, ref: id });
-    },
-    emergencyAddress: () => Promise.resolve({ ok: true as const }),
-    withdraw: () => Promise.resolve({ ok: true as const }),
-    submit(kind) {
-      const id = ref(kind.replace(/[^a-z]/g, '').slice(0, 6).toUpperCase());
-      if (kind === 'a2p-brand') codes.set(id, String(randomInt(100000, 999999)));
-      const status = options.reviews === 'pending' || kind === 'port' ? 'pending' : 'approved';
-      return Promise.resolve({ ref: id, status, reason: null, field: null });
-    },
-    requirements: ({ country }) => Promise.resolve(simulatedRequirements(country)),
-    confirm: (_kind, id, code) => Promise.resolve(codes.get(id) === code || options.reviews !== 'pending'),
-    brand(id, ask) {
-      const pending = options.reviews === 'pending';
-      switch (ask.kind) {
-        case 'resend-code':
-          codes.set(id, String(randomInt(100000, 999999)));
-          return Promise.resolve({ ok: true as const, facts: { status: 'pending' as const, confirmation: 'sent' as const } });
-        case 'vet':
-          return Promise.resolve({ ok: true as const, facts: pending ? { status: 'approved' as const, vetting: 'pending' as const } : { status: 'approved' as const, vetting: 'vetted' as const, score: 75, identity: 'vetted-verified' as const } });
-        case 'retry-authentication':
-          return Promise.resolve({ ok: true as const, facts: { status: pending ? ('in-review' as const) : ('approved' as const), authentication: pending ? ('pending' as const) : ('verified' as const) } });
-        case 'appeal':
-          return Promise.resolve({ ok: true as const, facts: null });
-        case 'delete':
-          return Promise.resolve({ ok: true as const, facts: { status: 'deleted' as const } });
-      }
-    },
-    lookup: (phone) => Promise.resolve({ lineType: /^\+[1-9]\d{6,14}$/.test(phone) ? 'mobile' : 'invalid', carrier: 'Simulated Mobile' }),
-    call: () => Promise.resolve({ ok: true as const, ref: ref('CA') }),
-    whatsAppNumber: () => Promise.resolve({ ok: true as const, ref: ref('WA') }),
-    whatsAppCallPermission: () => Promise.resolve(true),
-    requestWhatsAppCallPermission: () => Promise.resolve({ ok: true as const }),
-    control: () => Promise.resolve({ ok: true as const }),
-    drop: () => Promise.resolve({ ok: true as const, ref: ref('DR') }),
-    verificationCall(phone) {
-      const code = String(randomInt(100000, 999999));
-      const id = ref('VN');
-      verifications.set(id, phone);
-      return Promise.resolve({ ref: id, code });
-    },
-    portOutPin: (ref) => Promise.resolve(String(1000 + (parseInt(createHash('sha256').update(ref).digest('hex').slice(0, 8), 16) % 9000))),
-    senderName(account, name) {
-      if (name === null) {
-        senderNames.delete(account);
-        return Promise.resolve({ ok: true as const, ref: '' });
-      }
-      const held = senderNames.get(account);
-      if (held?.name === name) return Promise.resolve({ ok: true as const, ref: held.ref });
-      const made = { name, ref: ref('AI') };
-      senderNames.set(account, made);
-      return Promise.resolve({ ok: true as const, ref: made.ref });
-    },
   };
 }

@@ -211,7 +211,3 @@ export const STARTERS: readonly Starter[] = [
   },
   ...READY_EMAILS,
 ];
-
-export function starter(id: string): Starter | undefined {
-  return STARTERS.find((s) => s.id === id);
-}

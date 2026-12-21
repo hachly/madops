@@ -26,6 +26,7 @@ export interface ComboboxProps {
   text: { label: string; placeholder: string; search: string; empty: string; loading?: string; clear?: string };
   onQueryChange?: (query: string) => void;
   onOpen?: () => void;
+  onClose?: () => void;
   loading?: boolean;
   valueLabel?: string;
   footer?: ReactNode;
@@ -35,7 +36,7 @@ export interface ComboboxProps {
   testId?: string;
 }
 
-export function Combobox({ options, value, onValueChange, text, onQueryChange, onOpen, loading = false, valueLabel, footer, disabled, className, id, testId }: ComboboxProps) {
+export function Combobox({ options, value, onValueChange, text, onQueryChange, onOpen, onClose, loading = false, valueLabel, footer, disabled, className, id, testId }: ComboboxProps) {
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const [active, setActive] = useState(0);
@@ -53,6 +54,7 @@ export function Combobox({ options, value, onValueChange, text, onQueryChange, o
     setOpen(true);
   };
   const close = () => {
+    onClose?.();
     setOpen(false);
     setQuery('');
     setActive(0);
@@ -90,7 +92,7 @@ export function Combobox({ options, value, onValueChange, text, onQueryChange, o
         }}
         data-slot="combobox-trigger"
         className={cn(
-          'inline-flex h-control w-full min-w-0 items-center justify-between gap-2 rounded-sm border border-border-strong bg-surface px-3 text-body text-text shadow-xs transition-colors focus-visible:border-accent focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
+          'inline-flex h-control w-full min-w-0 items-center justify-between gap-2 rounded-md border border-border-strong bg-surface px-3 text-body text-text shadow-xs transition-colors focus-visible:border-accent focus-visible:shadow-focus focus-visible:outline-none disabled:cursor-not-allowed disabled:opacity-50',
           className,
         )}
       >
@@ -102,7 +104,7 @@ export function Combobox({ options, value, onValueChange, text, onQueryChange, o
           align="start"
           sideOffset={4}
           data-slot="combobox-content"
-          className="z-50 flex w-(--radix-popover-trigger-width) min-w-60 flex-col overflow-hidden glass rounded-md border border-border text-text"
+          className="z-50 flex w-(--radix-popover-trigger-width) min-w-60 flex-col overflow-hidden glass rounded-lg border border-border text-text"
         >
           <div className="flex h-control items-center gap-2 border-b border-border px-2.5">
             <Icon icon={Search} size="sm" className="text-text-muted" />
@@ -138,7 +140,7 @@ export function Combobox({ options, value, onValueChange, text, onQueryChange, o
                   aria-selected={option.id === value}
                   onMouseMove={() => setActive(results.indexOf(option))}
                   onClick={() => choose(option)}
-                  className={cn('flex min-h-control cursor-default items-center gap-2 rounded-sm px-2 py-1 text-body', highlighted && 'bg-hover')}
+                  className={cn('flex min-h-control cursor-default items-center gap-2 rounded-mark px-2 py-1 text-body', highlighted && 'bg-hover')}
                 >
                   {option.lead ?? (option.icon ? <Icon icon={option.icon} className="text-text-muted" /> : null)}
                   <span className="flex min-w-0 flex-1 flex-col">

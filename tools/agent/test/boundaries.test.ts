@@ -18,7 +18,7 @@ const pkg = (dir: string, name: string, manifest: Record<string, unknown> = {}) 
 });
 const workspace = [
   pkg('apps/web', '@mados/web'),
-  pkg('apps/api', '@mados/api'),
+  pkg('apps/voice-worker', '@mados/voice-worker'),
   pkg('packages/client', '@mados/client'),
   pkg('packages/shared', '@mados/shared'),
   pkg('packages/modules/contacts', '@mados/contacts'),
@@ -36,7 +36,7 @@ const importer = (dir: string, name: string, deps: string[]) => ({
 describe('kindOf', () => {
   it('gives each package folder its kind', () => {
     expect(kindOf(rules, 'apps/web')).toBe('web');
-    expect(kindOf(rules, 'apps/api')).toBe('app');
+    expect(kindOf(rules, 'apps/voice-worker')).toBe('app');
     expect(kindOf(rules, 'packages/modules/contacts')).toBe('module');
     expect(kindOf(rules, 'packages/platform/tools/runtime')).toBe('platform');
     expect(kindOf(rules, 'packages/unknown')).toBeUndefined();
@@ -44,7 +44,7 @@ describe('kindOf', () => {
 });
 
 describe('checkImport', () => {
-  const web = importer('apps/web', '@mados/web', ['@mados/client', '@mados/shared', '@mados/api']);
+  const web = importer('apps/web', '@mados/web', ['@mados/client', '@mados/shared', '@mados/voice-worker']);
 
   it('lets the web app import the client and shared code', () => {
     expect(checkImport(rules, web, '@mados/client', byName)).toBeNull();
@@ -52,8 +52,8 @@ describe('checkImport', () => {
   });
 
   it('stops the web app importing the API, and says to use the client', () => {
-    expect(checkImport(rules, web, '@mados/api', byName)).toBe(
-      'imports @mados/api, an app package. web may import only client and shared packages. ' +
+    expect(checkImport(rules, web, '@mados/voice-worker', byName)).toBe(
+      'imports @mados/voice-worker, an app package. web may import only client and shared packages. ' +
         'The web app is only a client of the tool layer: call the API through @mados/client.',
     );
   });
@@ -82,12 +82,12 @@ describe('checkImport', () => {
 describe('checkManifests', () => {
   it('reports package.json dependencies that break the rules, and packages with no kind', () => {
     const problems = checkManifests(rules, [
-      pkg('apps/web', '@mados/web', { dependencies: { '@mados/api': 'workspace:*' } }),
-      pkg('apps/api', '@mados/api'),
+      pkg('apps/web', '@mados/web', { dependencies: { '@mados/voice-worker': 'workspace:*' } }),
+      pkg('apps/voice-worker', '@mados/voice-worker'),
       pkg('packages/stray', '@mados/stray'),
     ]);
     expect(problems.map((p) => p.pkg)).toEqual(['web', 'stray']);
-    expect(problems[0]?.detail).toMatch(/^package.json depends on @mados\/api, an app package\. web may import only/);
+    expect(problems[0]?.detail).toMatch(/^package.json depends on @mados\/voice-worker, an app package\. web may import only/);
     expect(problems[1]?.detail).toBe('packages/stray matches no kind in tools/agent/boundaries.json. Add it there');
   });
 });
@@ -101,14 +101,14 @@ describe('the ESLint rule', () => {
       .map((m) => `${m.line} ${m.message}`);
 
   it('reports a forbidden import at its line, in this repo', () => {
-    expect(lint('apps/web/src/example.js', "import { x } from '@mados/client';\nimport { health } from '@mados/api';\n")).toEqual([
-      expect.stringMatching(/^2 imports @mados\/api, an app package\./),
+    expect(lint('apps/web/src/example.js', "import { x } from '@mados/client';\nimport { health } from '@mados/voice-worker';\n")).toEqual([
+      expect.stringMatching(/^2 imports @mados\/voice-worker, an app package\./),
     ]);
   });
 
   it('reports a relative import that leaves the package', () => {
-    expect(lint('apps/web/src/example.js', "export * from '../../api/src/index.ts';\n")).toEqual([
-      '1 imports ../../api/src/index.ts, which is outside web. Import the other package by its name, if tools/agent/boundaries.json allows it',
+    expect(lint('apps/web/src/example.js', "export * from '../../voice-worker/src/index.ts';\n")).toEqual([
+      '1 imports ../../voice-worker/src/index.ts, which is outside web. Import the other package by its name, if tools/agent/boundaries.json allows it',
     ]);
   });
 });

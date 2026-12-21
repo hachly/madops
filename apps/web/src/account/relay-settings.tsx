@@ -19,8 +19,8 @@ type Connection = ToolOutput<'relay-connection.get'>;
 const READ = 'relay-connection.get';
 export const RELAY_SETUP_FLAG = 'madops.setup.relay';
 
-export function useRelaySection(): boolean {
-  return useToolQuery(READ, {}).data?.available === true;
+export function useRelaySection(active = true): boolean {
+  return useToolQuery(READ, active ? {} : null).data?.available === true;
 }
 
 const hostOf = (address: string): string => {
@@ -66,7 +66,7 @@ export function RelaySection() {
 
   return (
     <div className="flex max-w-200 flex-col gap-4" data-testid="settings-relay">
-      <SectionHeader title={t('settings.section.relay')} description={t('relay.description')} />
+      <SectionHeader title={t('settings.section.relay')} />
       {problem !== null ? <Notice tone="danger" title={t('relay.failed')} description={problem} data-testid="relay-problem" /> : null}
       {finishing ? <Notice tone="info" title={t('relay.finishing')} data-testid="relay-finishing" /> : null}
       <Loaded query={connection} rows={3}>
@@ -122,11 +122,7 @@ function Choose({ data, onProblem }: { data: Connection; onProblem: (problem: st
               {busy ? t('relay.connecting') : t('relay.connect')}
             </Button>
           </div>
-        ) : (
-          <p className="text-body text-text-secondary" data-testid="relay-own-note">
-            {t('relay.ownNote')}
-          </p>
-        )}
+        ) : null}
       </fieldset>
     </Card>
   );
@@ -164,14 +160,13 @@ function Connected({ data, onProblem }: { data: Connection; onProblem: (problem:
         }
       >
         <div className="flex flex-col gap-3 px-3 py-3">
-          <p className="text-body text-text-secondary">{fixed ? t('relay.fromSettings') : data.connectedAt !== null ? t('relay.since', { when: format.dateTime(new Date(data.connectedAt)) }) : null}</p>
+          {fixed ? <p className="text-body text-text-secondary">{t('relay.fromSettings')}</p> : null}
           {data.suspended !== null ? <Notice tone="danger" title={t('relay.suspended')} description={data.suspended} data-testid="relay-suspended" /> : null}
           {data.balance !== null ? (
             <p className="text-body text-text" data-testid="relay-balance">
               {t('relay.balance', { amount: format.micros(data.balance.micros, data.balance.currency) })}
             </p>
           ) : null}
-          <p className="text-small text-text-muted">{t('relay.balanceHint')}</p>
           <div className="flex flex-wrap items-center gap-2">
             {data.account !== null ? (
               <Button asChild variant="secondary">

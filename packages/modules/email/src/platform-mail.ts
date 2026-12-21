@@ -5,8 +5,6 @@
 import type { Pool } from 'pg';
 import { parseNotice, type Notice } from './notices.ts';
 
-export const PLATFORM_MAIL_CONNECTION = 'ses:platform';
-
 export async function platformMailNotice(system: Pick<Pool, 'query'>, payload: string): Promise<void> {
   const notice = parseNotice(payload);
   if (notice !== null && (notice.type === 'bounced' || notice.type === 'complained')) await suppressPlatformMail(system, notice);

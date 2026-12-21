@@ -41,11 +41,12 @@ import {
 import { useParams, useSearch } from '@tanstack/react-router';
 import { ArrowDown, ArrowUp, ChevronRight, GripVertical, MoreHorizontal, Plus, Target, Trash2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
-import { useApi, useToolQuery } from '../api/api-context.tsx';
+import { useApi, useOptionalApi, useToolQuery } from '../api/api-context.tsx';
 import type { ToolCallError } from '../api/tools.ts';
 import { useApp } from '../app-context.tsx';
 import type { MessageKey } from '../i18n/translator.ts';
 import { AddPanelDialog } from '../opportunities/add-panel.tsx';
+import { ModulePage } from '../pages/module-page.tsx';
 import { DealOwners } from './deal-owners.tsx';
 import { SmartTagsSettings } from '../opportunities/smart-tags.tsx';
 import { DealRisk } from './deal-risk.tsx';
@@ -89,6 +90,16 @@ const REFRESH = ['pipelines.list', 'pipelines.get', 'opportunities.list', 'oppor
 
 let drafts = 0;
 const draftKey = () => `new-${++drafts}`;
+
+export function PipelinesScreen() {
+  const api = useOptionalApi();
+  if (!api) return <ModulePage module="opportunities" />;
+  return (
+    <div className="px-4 pt-3 pb-8 md:px-6" data-testid="opportunities-pipelines-tab">
+      <PipelinesSection />
+    </div>
+  );
+}
 
 export function PipelinesSection() {
   const { t, format } = useApp();
@@ -159,7 +170,6 @@ export function PipelinesSection() {
         <TabsContent value="pipelines" className="flex min-w-0 flex-col gap-6 pt-6">
       <SectionHeader
         title={t('settings.section.pipelines')}
-        description={t('settings.section.pipelines.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setEditing('new')} data-testid="new-pipeline">
             <Icon icon={Plus} size="sm" />
@@ -341,7 +351,7 @@ export function PipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | 'ne
   const valid = name.trim() !== '' && stages.length > 0 && stages.every((d) => d.name.trim() !== '');
   return (
     <Dialog open={pipeline !== null} onOpenChange={(open) => (open ? undefined : onClose())}>
-      <DialogContent title={current ? t('settings.pipelines.editTitle', { name: current.name }) : t('settings.pipelines.addTitle')} description={t('settings.pipelines.dialogDescription')} closeLabel={t('shell.close')} className="max-w-2xl" data-testid="pipeline-dialog">
+      <DialogContent title={current ? t('settings.pipelines.editTitle', { name: current.name }) : t('settings.pipelines.addTitle')} closeLabel={t('shell.close')} className="max-w-2xl" data-testid="pipeline-dialog">
         <form
           className="flex flex-col gap-2"
           onSubmit={(e) => {
@@ -358,7 +368,6 @@ export function PipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | 'ne
               htmlFor="pipeline-own-probability"
               control={<Checkbox id="pipeline-own-probability" checked={ownProbability} onCheckedChange={(v) => setOwnProbability(v === true)} data-testid="pipeline-own-probability" />}
               label={t('settings.pipelines.ownProbability')}
-              hint={t('settings.pipelines.ownProbabilityHint')}
             />
           ) : null}
           <div className="flex flex-col gap-1">
@@ -454,7 +463,6 @@ export function PipelineDialog({ pipeline, onClose }: { pipeline: Pipeline | 'ne
           </div>
           {removed.length && kept.length ? (
             <div className="flex flex-col gap-1 rounded-md border border-border p-2">
-              <p className="text-small text-text-muted">{t('settings.pipelines.moveHint')}</p>
               {removed.map((stage) => (
                 <FieldRow key={stage.id} label={t('settings.pipelines.moveFrom', { stage: stage.name })}>
                   <Select value={moveTo[stage.id] ?? ''} onValueChange={(to) => setMoveTo((m) => ({ ...m, [stage.id]: to }))}>
@@ -626,7 +634,7 @@ function LostReasons({ readOnly }: { readOnly: boolean }) {
     });
 
   return (
-    <SettingsCard title={t('settings.lostReasons.title')} description={t('settings.lostReasons.description')} className="max-w-200" data-testid="lost-reasons">
+    <SettingsCard title={t('settings.lostReasons.title')} className="max-w-200" data-testid="lost-reasons">
       <div className="flex flex-col gap-3 p-6">
         {query.error ? <ReadError error={query.error} onRetry={() => void query.refresh()} /> : null}
         <ol className="flex flex-col">

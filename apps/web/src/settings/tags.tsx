@@ -96,7 +96,7 @@ function TagDialog({ tag, categories, onClose }: { tag: LibraryTag | 'new' | nul
 
   return (
     <Dialog open={tag !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={current ? t('settings.tags.edit', { tag: current.name }) : t('settings.tags.new')} description={t('settings.tags.dialogDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={current ? t('settings.tags.edit', { tag: current.name }) : t('settings.tags.new')} closeLabel={t('shell.close')}>
         <form
           className="flex flex-col gap-1"
           data-testid="tag-dialog"
@@ -158,7 +158,7 @@ function DeleteTagDialog({ tag, onClose }: { tag: LibraryTag | null; onClose: ()
     const result = await change({
       tool: 'tags.delete',
       input: { id: tag.id },
-      done: (out) => t('settings.tags.deleted', { tag: tag.name, count: format.number(out.removedFrom) }),
+      done: () => t('settings.tags.deleted', { tag: tag.name }),
       refresh: REFRESH,
       onError: (caught) => {
         setError(caught.message);
@@ -171,7 +171,7 @@ function DeleteTagDialog({ tag, onClose }: { tag: LibraryTag | null; onClose: ()
 
   return (
     <Dialog open={tag !== null} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('settings.tags.deleteTitle', { tag: tag?.name ?? '' })} description={t('settings.tags.deleteDescription')} closeLabel={t('shell.close')}>
+      <DialogContent title={t('settings.tags.deleteTitle', { tag: tag?.name ?? '' })} closeLabel={t('shell.close')}>
         <div className="flex flex-col gap-3" data-testid="delete-tag-dialog">
           {error ? <Notice tone="danger" title={t('settings.refusedTitle')} description={error} /> : null}
           <p className="text-body text-text" data-testid="tag-delete-count">
@@ -209,7 +209,6 @@ export function TagsSection() {
     <SettingsSection data-testid="settings-tags">
       <SectionHeader
         title={t('settings.section.tags')}
-        description={t('settings.section.tags.description')}
         actions={
           <Button variant="primary" disabled={readOnly} onClick={() => setEditing('new')} data-testid="new-tag">
             <Icon icon={Plus} size="sm" />
@@ -263,7 +262,7 @@ export function TagsSection() {
                 ))}
           </TableBody>
         </Table>
-        {query.data && shown.length === 0 ? <EmptyState icon={Tags} title={words ? t('settings.tags.noMatches') : t('settings.tags.none')} description={t('settings.tags.noneDescription')} /> : null}
+        {query.data && shown.length === 0 ? <EmptyState icon={Tags} title={words ? t('settings.tags.noMatches') : t('settings.tags.none')} /> : null}
       </SettingsList>
       <TagDialog tag={editing} categories={categories} onClose={() => setEditing(null)} />
       <DeleteTagDialog tag={deleting} onClose={() => setDeleting(null)} />

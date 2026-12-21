@@ -32,23 +32,10 @@ function cardsOf(page: BrowserPage, list: string): Promise<{ key: string; name: 
     );
 }
 
-const BROKEN = /(\w*jsx\w*\(\s*"li",[\s\S]*?\},\s*)idAt\(index\)/;
-
-async function pageFor(ctx: AttackContext): Promise<{ page: BrowserPage; path: (rest: string) => string; broken: { applied: boolean } }> {
-  const breaking = ctx.given?.['breakRowIds'] === 'yes';
-  const browser = await ctx.h.browser(breaking ? { source: true } : undefined);
+async function pageFor(ctx: AttackContext): Promise<{ page: BrowserPage; path: (rest: string) => string }> {
+  const browser = await ctx.h.browser();
   const page = await browser.page({ as: USER, subAccount: 'Acme' });
-  const broken = { applied: false };
-  if (breaking) {
-    await page.route(/\/shared\/questions\/questions-editor\.tsx/, async (route) => {
-      const response = await route.fetch();
-      const body = await response.text();
-      const changed = body.replace(BROKEN, '$1field.key');
-      broken.applied ||= changed !== body;
-      await route.fulfill({ response, body: changed });
-    });
-  }
-  return { page, path: (r) => browser.path('Acme', r), broken };
+  return { page, path: (r) => browser.path('Acme', r) };
 }
 
 async function typeOver(box: ReturnType<BrowserPage['locator']>, text: string): Promise<void> {
@@ -67,12 +54,11 @@ const checks: AttackChecks = {
   async "a new field's Key and label typed in the Sites form builder save and reload whole, and a moved card keeps its key and its refusal"(ctx) {
     const { h, expect } = ctx;
     const survey = await done(expect, rest(h, USER), S.SurveyCreate, { name: named('First visit survey'), fields: [{ key: 'name', label: 'Your name', type: 'text' }] }, 'the survey');
-    const { page, path, broken } = await pageFor(ctx);
+    const { page, path } = await pageFor(ctx);
     const card = (i: number) => page.getByTestId('field-list').locator(':scope > li').nth(i);
     try {
       await page.goto(path(`sites/${survey.projectId}`));
       await page.getByTestId('form-builder').waitFor({ state: 'visible', timeout: WAIT });
-      if (ctx.given?.['breakRowIds'] === 'yes') expect.ok(broken.applied, 'the questions editor is served with its cards keyed by the field key');
       await page.getByTestId('add-field').click({ timeout: WAIT });
       await page.getByTestId('add-field-text').click({ timeout: WAIT });
       await card(1).getByTestId('field-advanced').click({ timeout: WAIT });

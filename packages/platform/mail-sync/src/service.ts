@@ -306,14 +306,33 @@ export function createMailSync(options: MailSyncOptions): MailSync {
     }
   }
 
-  async function setWatch(row: SignInRow): Promise<void> {
+  const creating = new Map<string, Promise<void>>();
+
+  function setWatch(row: SignInRow): Promise<void> {
+    if (row.watch_id !== null) return installWatch(row);
+    const running = creating.get(row.ref);
+    if (running) return running;
+    const work = installWatch(row).finally(() => creating.delete(row.ref));
+    creating.set(row.ref, work);
+    return work;
+  }
+
+  async function installWatch(row: SignInRow): Promise<void> {
     const provider = providers[row.provider];
     if (!provider) return;
-    const watch = await withAccess(row, (token) => provider.watch(token, { id: row.watch_id, until: row.watch_until?.getTime() ?? null }, now()));
-    await system.query(
-      'UPDATE mail_sync.sign_ins SET watch_id = $2, watch_until = $3, client_state_sha256 = coalesce($4, client_state_sha256) WHERE ref = $1',
-      [row.ref, watch.id, new Date(watch.until), watch.clientState === null ? null : sha256(watch.clientState)],
+    const { token, watch } = await withAccess(row, async (token) => ({
+      token,
+      watch: await provider.watch(token, { id: row.watch_id, until: row.watch_until?.getTime() ?? null }, now()),
+    }));
+    // A different worker may have installed or released the subscription.
+    const { rowCount } = await system.query(
+      `UPDATE mail_sync.sign_ins SET watch_id = $2, watch_until = $3, client_state_sha256 = coalesce($4, client_state_sha256)
+       WHERE ref = $1 AND status = 'live' AND watch_id IS NOT DISTINCT FROM $5`,
+      [row.ref, watch.id, new Date(watch.until), watch.clientState === null ? null : sha256(watch.clientState), row.watch_id],
     );
+    if (rowCount === 0 && row.provider === 'outlook' && watch.id !== null && watch.id !== row.watch_id && (await load(row.ref))?.watch_id !== watch.id) {
+      await provider.unwatch(token, watch.id, now());
+    }
     watchRetry.delete(row.ref);
   }
 
@@ -767,7 +786,10 @@ export function createMailSync(options: MailSyncOptions): MailSync {
         media: request.media,
         answers: request.answers,
       };
-      const hooks = { record, mayWrite: sendOptions.mayWrite };
+      const discard = async (match: string) => {
+        await system.query('DELETE FROM mail_sync.sends WHERE sign_in = $1 AND ref = $2 AND match = $3 AND provider_id IS NULL', [row.ref, request.ref, match]);
+      };
+      const hooks = { record, discard, mayWrite: sendOptions.mayWrite };
       let outcome: SendOutcome;
       try {
         if (row.provider === 'imap') {

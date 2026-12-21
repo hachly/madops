@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Additional terms: see LICENSE-EXCEPTION.md and NOTICE
 
-import { createPermissionCheck } from '@mados/roles';
+import { fixturePermissionCheck } from '../src/rust-permissions.ts';
 import type { AnyTool, PermissionCheck } from '@mados/tools';
 import { afterEach, describe, expect, it } from 'vitest';
 import { defaultTools, type Harness, type ToolDeps } from '../src/index.ts';
@@ -57,7 +57,7 @@ function switchesForgotten(h: () => Harness | null): (inner: PermissionCheck) =>
       if (request.tenant.principal.kind !== 'user') return inner.check(request);
       const harness = h();
       if (!harness) throw new Error('the harness is not booted');
-      made ??= createPermissionCheck({ db: harness.db, sources: { switches: { off: () => Promise.resolve([]) } } });
+      made ??= fixturePermissionCheck({ db: harness.db, sources: { switches: { off: () => Promise.resolve([]) } } });
       return made.check(request);
     },
   });

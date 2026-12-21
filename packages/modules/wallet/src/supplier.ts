@@ -27,11 +27,6 @@ export type SupplierRead = {
   failed: { scope: string; why: string }[];
 };
 
-export interface SupplierRates {
-  readonly provider: string;
-  read(): Promise<SupplierRead>;
-}
-
 export type SupplierPricing = {
   marginBps: { usage: number; fees: number };
   freshForMs: number;

@@ -5,7 +5,7 @@
 import { Button, Icon, Input, Notice } from '@mados/ui';
 import { Trash2 } from 'lucide-react';
 import { useApp } from '../../app-context.tsx';
-import { panelKindAbout, panelKindName } from './forms/about.ts';
+import { panelKindName } from './forms/about.ts';
 import { Field, StepPlace, SwitchRow } from './forms/fields.tsx';
 import { useApi } from '../../api/api-context.tsx';
 import { WalletSendNotice } from '../../conversations/not-sent.tsx';
@@ -48,10 +48,9 @@ export function StepPanel({ step, definition, workflowId, onChange, onLeave, onD
   const { t } = useApp();
   const { accountScope } = useApi();
   const name = t(panelKindName(step));
-  const about = panelKindAbout(step);
   const set = (change: Record<string, unknown>, soon = true) => onChange({ ...step, ...change }, soon);
   return (
-    <PanelFrame title={name} {...(about ? { description: t(about) } : {})} icon={stepIcon(step)} onClose={onClose} testId="step-panel">
+    <PanelFrame title={name} icon={stepIcon(step)} onClose={onClose} testId="step-panel">
       <WorkflowMergeFields definition={definition} stepId={step.id}>
         <div className="flex flex-col gap-3" onBlur={onLeave}>
           {refusal ? (

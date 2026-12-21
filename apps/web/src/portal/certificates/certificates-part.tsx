@@ -92,12 +92,11 @@ export function CertificatesPart() {
           </Button>
         }
       >
-        {templates.data && templates.data.templates.length === 0 ? <p className="p-3 text-body text-text-muted">{t('portal.certificate.noTemplates')}</p> : null}
         <ul className="flex flex-col">
           {(templates.data?.templates ?? []).map((tpl) => (
             <li key={tpl.id} className="flex flex-wrap items-center gap-2 border-b border-border px-3 py-2 last:border-b-0" data-testid="template-row">
               <span className="min-w-0 flex-1 truncate text-body-medium text-text">{tpl.name}</span>
-              <span className="text-small text-text-muted">{tpl.expiresDays ? t('portal.certificate.lasts', { days: tpl.expiresDays }) : t('portal.certificate.noExpiry')}</span>
+              {tpl.expiresDays ? <span className="text-small text-text-muted">{t('portal.certificate.lasts', { days: tpl.expiresDays })}</span> : null}
               <Button size="sm" variant="ghost" onClick={() => setEditing(tpl)}>
                 {t('portal.edit')}
               </Button>
@@ -293,7 +292,7 @@ function IssueDialog({ open, templates, cards, onClose }: { open: boolean; templ
   };
   return (
     <Dialog open={open} onOpenChange={(next) => (next ? null : onClose())}>
-      <DialogContent title={t('portal.certificate.issue')} description={t('portal.certificate.issueHint')} closeLabel={t('shell.close')} data-testid="issue-dialog">
+      <DialogContent title={t('portal.certificate.issue')} closeLabel={t('shell.close')} data-testid="issue-dialog">
         {error ? <Notice tone="danger" title={t('portal.refused')} description={error.message} /> : null}
         <FieldRow label={t('portal.certificate.template')} htmlFor="issue-template">
           <TemplateField id="issue-template" type="certificate" value={cards.find((c) => c.id === templateId) ?? null} onChange={(card) => setTemplateId(card?.id ?? '')} testId="issue-template" />

@@ -216,6 +216,8 @@ export function googleCalendar(options: GoogleOptions): Driver {
   };
 }
 
+export const MEET_UNCONFIRMED = 'Google Meet may already have created a space for this booking.';
+
 export function googleMeet(options: GoogleOptions): Driver {
   const { caller, approvalUrl, grant, access } = signIn(options, GOOGLE_MEET_SCOPES);
   return {
@@ -224,7 +226,8 @@ export function googleMeet(options: GoogleOptions): Driver {
     approvalUrl,
     grant,
     access,
-    async meeting(auth) {
+    async meeting(auth, _booking, again) {
+      if (again) throw new Trouble('refused', MEET_UNCONFIRMED);
       let answer = await caller({ method: 'POST', url: `${MEET}/spaces`, headers: { authorization: auth }, json: { config: { accessType: 'OPEN' } } });
       if (answer.status === 400 || answer.status === 403) answer = await caller({ method: 'POST', url: `${MEET}/spaces`, headers: { authorization: auth }, json: {} });
       if (answer.status < 200 || answer.status >= 300) throw troubleOf(answer, 'Google Meet space');
