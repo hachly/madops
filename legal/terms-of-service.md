@@ -1,6 +1,6 @@
 # Terms of service
 
-Effective 28 November 2026. Updated 30 December 2026.
+Effective 28 November 2026. Updated 1 January 2027.
 
 These terms are the agreement between Hachly Limited and the business that opens an Account on madOps™ (formerly madOS), the hosted service at madops.ai. Please read them. They are written in plain English on purpose.
 
@@ -46,7 +46,7 @@ These terms are the agreement between Hachly Limited and the business that opens
 
 3.4. **Taxes.** Prices exclude VAT and other sales taxes unless the pricing page says otherwise. You pay any tax that applies. If you provide a valid VAT or tax registration number, we may rely on it and apply reverse-charge rules where the law allows.
 
-3.5. **Changing Plan.** An upgrade starts at once, and you pay the difference for the rest of the period. A downgrade starts at the next renewal. Moving to a smaller Plan can remove features or data limits. We will warn you before that happens.
+3.5. **Changing Plan.** A change of Plan applies at once. Moving to a dearer Plan charges the difference for the rest of the period. Moving to a cheaper Plan takes the difference off your next invoice; nothing is refunded to the card. Moving to a smaller Plan can remove features or data limits. We will warn you before that happens.
 
 3.6. **Changes to Plans.** We may change Plan prices, what a Plan includes and its limits, add or withdraw Plans (including the Free Plan), and introduce new fees, at any time. We may do so for all customers or only for some, such as new customers. If you already pay for a Plan, a higher price or a new recurring fee for that Plan applies from your next renewal after we tell you. If you do not agree, cancel before that renewal. If we remove a main feature from a Plan you have paid for in advance, you may cancel, and we will refund the unused period. This section does not raise a founding rate while section 3.3 protects it.
 

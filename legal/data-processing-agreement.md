@@ -1,6 +1,6 @@
 # Data processing agreement
 
-Effective 28 November 2026. Updated 24 December 2026.
+Effective 28 November 2026. Updated 1 January 2027.
 
 This agreement forms part of our terms of service. It applies whenever Hachly Limited processes personal data for you in the madOps™ (formerly madOS) hosted service. It is written to meet Article 28 of the UK GDPR and the EU GDPR.
 
@@ -162,7 +162,7 @@ If a court, regulator or police authority asks us for Customer Personal Data, we
 
 ## 14. International transfers
 
-14.1. **Where data goes.** At launch we store Customer Personal Data in the United States, on Google Cloud. Our sub-processors may process it in the countries named in our privacy policy. You authorise these transfers.
+14.1. **Where data goes.** We store Customer Personal Data in the United States, on Google Cloud. Our sub-processors may process it in the countries named in our privacy policy. You authorise these transfers.
 
 14.2. **Our safeguards.** For each transfer of Customer Personal Data from us to a sub-processor outside the UK, we use a safeguard data protection law accepts. Examples are the UK-US data bridge where the recipient is certified, the UK international data transfer agreement, or the EU SCCs with the UK Addendum.
 

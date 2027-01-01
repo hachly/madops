@@ -1,6 +1,6 @@
 # Privacy policy
 
-Effective 28 November 2026. Updated 25 December 2026.
+Effective 28 November 2026. Updated 1 January 2027.
 
 madOps™ (formerly madOS) is run by Hachly Limited.
 
@@ -262,7 +262,7 @@ Some services are not on this list because we run them ourselves inside our Goog
 
 ## 7. Where your data is stored, and international transfers
 
-At launch, madOps stores data in one region: the United States, on Google Cloud. A copy is kept in a second US region for recovery. An EU region may follow later.
+madOps stores data in one region: the United States, on Google Cloud. A copy is kept in a second US region for recovery.
 
 So personal data moves from the UK and the EU to the United States. Some providers also handle data in other countries. We protect these transfers with one of the following:
 
