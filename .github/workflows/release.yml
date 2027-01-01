@@ -155,7 +155,10 @@ jobs:
       - name: Is this version on npm already
         id: npm
         working-directory: tools/n8n-node
+        env:
+          NPM_TOKEN: ${{ secrets.NPM_TOKEN }}
         run: |
+          if [ -z "$NPM_TOKEN" ]; then echo "::notice::No NPM_TOKEN: n8n-nodes-madops is not published."; exit 0; fi
           version=$(node -p "require('./package.json').version")
           echo "version=$version" >> "$GITHUB_OUTPUT"
           status=$(curl --silent --show-error --retry 3 --output /dev/null --write-out '%{http_code}' "https://registry.npmjs.org/n8n-nodes-madops/$version")
